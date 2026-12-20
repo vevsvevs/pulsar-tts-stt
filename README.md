@@ -1,7 +1,5 @@
 # Pulsar TTS/STT
 
-<img src="pulsar_tts_stt_beta/icon.png" alt="Логотип Pulsar TTS/STT" width="128">
-
 Легковесное приложение для локального синтеза и распознавания русской речи, предназначенное для круглосуточной работы на домашних серверах. Приоритет — минимальное потребление оперативной памяти в рамках используемых моделей.
 
 **Основные возможности:**
@@ -22,5 +20,4 @@
 Особая благодарность [Morvex885 и проекту Pulsar Voices](https://github.com/Morvex885/pulsar-voices) за создание модели голоса Alisa, а также всем авторам и участникам проектов, благодаря которым стала возможна локальная работа с русской речью.
 
 [Репозиторий проекта](https://github.com/vevsvevs/pulsar-tts-stt) · [Примеры звучания](https://github.com/vevsvevs/pulsar-tts-stt/releases/latest/download/Audio.zip) · [Лицензии](https://github.com/vevsvevs/pulsar-tts-stt/blob/main/THIRD_PARTY_NOTICES)
-
-[Исходный код установленной сборки](https://github.com/vevsvevs/pulsar-tts-stt/tree/3b1ddad5923702f6762be7ec9a78f8020ea651a0)
+[Исходный код](https://github.com/vevsvevs/pulsar-tts-stt/tree/a64e0efb8dc13bf9195a88655457fb0a07805d26)
