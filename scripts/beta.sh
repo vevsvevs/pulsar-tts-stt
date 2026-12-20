@@ -34,7 +34,6 @@ else
   git -C channel commit -qm "Pulsar TTS/STT Beta $beta"
 fi
 [[ $beta == "$VERSION"-rc.* && $beta =~ ^[0-9.]+-rc\.[0-9]+$ ]]
-cp channel/beta.json beta.json
 ref=$(cat image.txt)
 echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 if ! docker manifest inspect "$IMAGE:$beta" >/dev/null 2>&1; then
@@ -56,7 +55,7 @@ if ! gh release view "v$beta" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
     cat notes
   } > beta-notes
   gh release create "v$beta" --prerelease --latest=false --target "$head" --title "Pulsar TTS/STT Beta $beta" \
-    --notes-file beta-notes image.txt beta.json release/Audio.zip release/report.md
+    --notes-file beta-notes release/Audio.zip
 fi
 gh api "$api/releases/tags/v$beta" | jq -e '.prerelease and (.draft|not)'
 test "$(gh api "$api/commits/v$beta" --jq .sha)" = "$head"

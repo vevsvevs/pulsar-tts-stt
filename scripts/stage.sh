@@ -70,21 +70,18 @@ if [[ -n ${DRAFT_ID:-} ]]; then
   gh api "$endpoint" | jq -e --arg old "$OLD_REV" --arg rev "$REV" --arg tag "v$VERSION" '
     .draft and (.target_commitish==$old or .target_commitish==$rev)
     and .tag_name==$tag and .author.login=="github-actions[bot]"'
-  gh release upload "v$VERSION" --clobber image.txt beta.json release/Audio.zip release/report.md
+  gh release upload "v$VERSION" --clobber release/Audio.zip
   # GitHub can reset a draft to untagged-* when PATCH omits tag_name.
   gh api -X PATCH "$endpoint" -f tag_name="v$VERSION" -f name="Pulsar TTS/STT $VERSION" \
     -f target_commitish="$REV" -F body=@notes -F draft=true |
     jq -er --arg rev "$REV" --arg tag "v$VERSION" '
       select(.draft and .target_commitish==$rev and .tag_name==$tag) | .html_url'
 else
-  gh release create "v$VERSION" --draft --target "$REV" --title "Pulsar TTS/STT $VERSION" --notes-file notes image.txt beta.json release/Audio.zip release/report.md
+  gh release create "v$VERSION" --draft --target "$REV" --title "Pulsar TTS/STT $VERSION" --notes-file notes release/Audio.zip
 fi
 mkdir verify
-gh release download "v$VERSION" -D verify -p image.txt -p beta.json -p Audio.zip -p report.md
-cmp image.txt verify/image.txt
-cmp beta.json verify/beta.json
+gh release download "v$VERSION" -D verify -p Audio.zip
 cmp release/Audio.zip verify/Audio.zip
-cmp release/report.md verify/report.md
 echo "Draft assets verified"
 if ! docker manifest inspect "$IMAGE@$digest" >/dev/null; then
   echo "::warning::Сделайте пакет pulsar-tts-stt публичным в настройках GHCR до публикации черновика."

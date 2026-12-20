@@ -60,19 +60,13 @@ grep -Fx "version: \"$version\"" "$tmp/config"
 grep -Fx "image: $image" "$tmp/config"
 if grep -Fq aarch64 "$tmp/config"; then multi=true; else multi=false; fi
 if [[ $state == installed ]]; then cmp "$config" "$tmp/config"; fi
-gh release download "$TAG" -p image.txt -D "$tmp"
-ref=$(cat "$tmp/image.txt")
+find_manifest "$api" "$version" "$rev" "$tmp"
+ref=$(jq -er .image "$tmp/manifest")
+beta=$(jq -er .beta "$tmp/manifest")
 [[ $ref =~ ^ghcr\.io/vevsvevs/pulsar-tts-stt@sha256:[a-f0-9]{64}$ ]]
 if [[ $multi == true ]]; then bash scripts/check-index.sh "$ref"; fi
-if [[ $state == promote ]] || jq -e 'any(.assets[]; .name=="beta.json")' "$metadata" >/dev/null; then
-  gh release download "$TAG" -p beta.json -D "$tmp"
-  beta=$(jq -er --arg rev "$rev" --arg image "$ref" 'select(.revision==$rev and .image==$image)|.beta' "$tmp/beta.json")
-  [[ $beta == "$version"-rc.* && $beta =~ ^[0-9.]+-rc\.[0-9]+$ ]]
-  gh api "$api/releases/tags/v$beta" | jq -e '.prerelease and (.draft|not)'
-  gh api "$api/contents/beta.json?ref=v$beta" --jq .content | base64 -d | cmp "$tmp/beta.json" -
-  test "$(docker buildx imagetools inspect "$image:$beta" | awk '/^Digest:/ {print $2}')" = "${ref#*@}"
-  summary "Подтверждён образ беты $beta"
-fi
+test "$(docker buildx imagetools inspect "$image:$beta" | awk '/^Digest:/ {print $2}')" = "${ref#*@}"
+summary "Подтверждён образ беты $beta"
 docker pull "$ref" || { echo "::error::Проверьте публичность GHCR и повторите задание."; exit 1; }
 test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$rev"
 test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$ref")" = "$version"

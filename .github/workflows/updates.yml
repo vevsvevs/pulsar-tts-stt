@@ -14,7 +14,7 @@ on:
         default: false
   push:
     branches: [main]
-    paths: ['.github/workflows/updates.yml', 'pulsar/initial.yaml', 'lite/watch.py', 'scripts/stage.sh']
+    paths: ['pulsar/initial.yaml', 'lite/watch.py']
 concurrency:
   group: prepare-multiarch-release
   cancel-in-progress: false
@@ -185,5 +185,4 @@ jobs:
           for arch in amd64 arm64; do
             gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
           done
-          gh run download "$GITHUB_RUN_ID" -n review -D release
           bash scripts/stage.sh
