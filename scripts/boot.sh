@@ -1,0 +1,30 @@
+#!/bin/bash
+set -euo pipefail
+image=$1
+channel=${2:-stable}
+name="Pulsar TTS"
+if [[ $channel == beta ]]; then name+=" Beta"; fi
+state=$(mktemp -d)
+chmod 755 "$state"
+echo '{"threads":1}' >"$state/options.json"
+for net in bridge none; do
+  cid=$(docker run -e "PULSAR_CHANNEL=$channel" -e "EXPECTED_TTS=$name" -d --network "$net" --memory=1g -v "$state:/data" -v "$PWD/tests:/tests:ro" "$image")
+  trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
+  docker exec "$cid" python -c '
+import socket,time
+for _ in range(240):
+    try:
+        socket.create_connection(("127.0.0.1",10200),1).close()
+        break
+    except OSError:
+        time.sleep(1)
+else: raise TimeoutError()'
+  docker exec "$cid" python /tests/smoke.py --timeout 60
+  docker exec "$cid" test ! -e /data/gigaam
+  docker exec "$cid" du -sh /data/assets-v1
+  docker stop -t 10 "$cid" >/dev/null
+  test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+  bash scripts/check-logs.sh "$cid"
+  docker rm "$cid"
+  trap - EXIT
+done

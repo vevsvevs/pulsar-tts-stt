@@ -1,0 +1,279 @@
+"""Per-connection Wyoming input, shared lazy CPU recognizer."""
+
+import asyncio
+import gc
+import logging
+import os
+import time
+
+import gigaam
+import replacements
+from wyoming.asr import Transcribe, Transcript
+from wyoming.audio import AudioChunk, AudioStart, AudioStop
+from wyoming.error import Error
+from wyoming.info import AsrModel, AsrProgram, Attribution, Info
+
+NAME = "Pulsar STT Beta" if os.environ.get("PULSAR_CHANNEL") == "beta" else "Pulsar STT"
+PCM_SECOND = 16000 * 2
+WINDOW = 20 * PCM_SECOND
+
+
+def split_point(pcm):
+    """Quietest 200 ms between seconds 14 and 19. Keep at least a second."""
+    import numpy as np
+
+    start = 14 * PCM_SECOND
+    frames = np.frombuffer(pcm, dtype="<i2", offset=start, count=5 * 16000)
+    blocks = frames.reshape(-1, 3200).astype(np.float32)
+    energy = np.sum(blocks * blocks, axis=1)
+    # Prefer later pauses on a tie. Never skip or repeat PCM samples.
+    block = len(energy) - 1 - int(np.argmin(energy[::-1]))
+    return start + block * 6400 + 3200
+LOG = logging.getLogger("pulsar.stt")
+
+
+class Engine:
+    def __init__(self, label, folder, threads, idle, rows=None):
+        self.loading = None
+        self.correct = replacements.build(rows or [])
+        self.label = label
+        self.key = gigaam.MODELS[label]
+        self.folder = folder
+        self.threads = threads
+        self.idle = idle
+        self.lock = asyncio.Lock()
+        self.timer = None
+        self.model = None
+
+    def describe(self, event):
+        if not Info.is_type(event.type):
+            return event
+        info = Info.from_event(event)
+        model = AsrModel(
+            name=self.label,
+            description=self.label + " INT8",
+            version="3",
+            installed=True,
+            languages=["ru"],
+            attribution=Attribution(
+                name="GigaChat Team", url="https://huggingface.co/istupakov/gigaam-v3-onnx"
+            ),
+        )
+        info.asr = [
+            AsrProgram(
+                name=NAME,
+                description=NAME,
+                version="3",
+                installed=True,
+                attribution=Attribution(
+                    name="Pulsar TTS/STT", url="https://github.com/vevsvevs/pulsar-tts-stt"
+                ),
+                models=[model],
+                requires_external_vad=True,
+            )
+        ]
+        return info.event()
+
+    def unload(self):
+        self.timer = None
+        self.model = None
+        gc.collect()
+        # ONNX releases native weights, but glibc can retain ~250 MiB in
+        # fragmented arenas. Trim only on idle, never in the request path.
+        import ctypes
+
+        trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+        if trim is not None:
+            trim.argtypes = [ctypes.c_size_t]
+            trim(0)
+        print(NAME, "· модель выгружена из памяти после простоя")
+
+    def reset_timer(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
+        if self.idle and self.model is not None and not self.lock.locked():
+            self.timer = asyncio.get_running_loop().call_later(self.idle, self.unload)
+
+    def start_recording(self):
+        # The timer still runs if a client disconnects without AudioStop.
+        if self.model is not None:
+            self.reset_timer()
+        elif self.loading is None:
+            self.loading = asyncio.create_task(self.preload())
+
+    async def preload(self):
+        try:
+            async with self.lock:
+                if self.model is None:
+                    await self.worker(self.load)
+        except Exception:
+            LOG.exception("Pulsar STT · сбой предварительной загрузки, повтор при распознавании")
+        finally:
+            self.loading = None
+            self.reset_timer()
+
+    @staticmethod
+    async def worker(func, *args):
+        # Keep the lock until the native call finishes even if the client leaves.
+        task = asyncio.create_task(asyncio.to_thread(func, *args))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+
+    def load(self):
+        if self.model is None:
+            start = time.monotonic()
+            self.model = gigaam.load(self.key, self.folder, self.threads)
+            print(
+                NAME,
+                "· модель загружена в память ·",
+                self.label,
+                f"· {time.monotonic() - start:.3f} с",
+            )
+
+    def infer(self, pcm):
+        import numpy as np
+
+        self.load()
+        audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+        audio *= 1 / 32768
+        return self.model.recognize(audio, sample_rate=16000)
+
+    async def recognize(self, pcm):
+        if not pcm or not any(pcm):
+            return ""
+        start = time.monotonic()
+        if self.loading is not None:
+            await asyncio.shield(self.loading)
+        try:
+            async with self.lock:
+                self.reset_timer()
+                return await self.worker(self.infer, pcm)
+        finally:
+            self.reset_timer()
+            print(
+                NAME,
+                f"· аудио {len(pcm) / 32000:.2f} с · обработка фрагмента {time.monotonic() - start:.3f} с",
+            )
+
+
+def configure(settings):
+    enabled = settings.get("stt", False)
+    label = settings.get("stt_model", gigaam.DEFAULT)
+    threads = settings.get("stt_threads", 2)
+    mins = settings.get("stt_idle", 0)
+    if (
+        type(enabled) is not bool
+        or type(threads) is not int
+        or not 1 <= threads <= 16
+        or type(mins) is not int
+        or not 0 <= mins <= 1440
+        or label not in gigaam.MODELS
+    ):
+        raise ValueError("Неверные параметры Pulsar STT")
+    try:
+        folder = gigaam.prepare(gigaam.MODELS[label], enabled)
+    except Exception as exc:  # noqa: BLE001 - optional downloads must not disable TTS
+        print(
+            NAME,
+            "· ошибка загрузки",
+            type(exc).__name__,
+            "· работает только синтез. Проверьте сеть и перезапустите приложение.",
+        )
+        return None
+    if not enabled:
+        print(NAME, "· выключен")
+        return None
+    print(
+        NAME,
+        "·",
+        label,
+        "INT8 · потоков",
+        threads,
+        f"· выгрузка через {mins} мин" if mins else "· выгрузка отключена",
+    )
+    return Engine(label, folder, threads, mins * 60, settings.get("stt_replacements", []))
+
+
+def with_stt(base, engine):
+    class Handler(base):
+        _stt_pcm = None
+        _stt_context = None
+        _stt_parts = None
+
+        async def feed_audio(self, data):
+            view = memoryview(data)
+            while view:
+                take = min(WINDOW - len(self._stt_pcm), len(view))
+                self._stt_pcm.extend(view[:take])
+                view = view[take:]
+                if len(self._stt_pcm) == WINDOW:
+                    end = split_point(self._stt_pcm)
+                    part = await engine.recognize(self._stt_pcm[:end])
+                    del self._stt_pcm[:end]
+                    if part:
+                        self._stt_parts.append(part.strip())
+
+
+        async def write_event(self, event):
+            await super().write_event(engine.describe(event) if engine else event)
+
+        async def reject(self, code):
+            self._stt_parts = None
+            self._stt_pcm = None
+            self._stt_context = None
+            await self.write_event(Error(text=code, code=code).event())
+            return False
+
+        async def handle_event(self, event):
+            if Transcribe.is_type(event.type):
+                if not engine:
+                    return await self.reject("stt_disabled")
+                request = Transcribe.from_event(event)
+                if (request.language or "ru").replace("_", "-").split("-")[0].lower() != "ru":
+                    return await self.reject("unsupported_language")
+                if request.name and request.name != engine.label:
+                    return await self.reject("unknown_model")
+                self._stt_parts = []
+                self._stt_pcm = bytearray()
+                self._stt_context = request.context
+                return True
+            if AudioStart.is_type(event.type) or AudioChunk.is_type(event.type):
+                if self._stt_pcm is None:
+                    return await self.reject("expected_transcribe")
+                fmt = (
+                    AudioStart.from_event(event)
+                    if AudioStart.is_type(event.type)
+                    else AudioChunk.from_event(event)
+                )
+                if (fmt.rate, fmt.width, fmt.channels) != (16000, 2, 1):
+                    return await self.reject("expected_pcm16_mono_16000")
+                if not self._stt_pcm:
+                    engine.start_recording()
+                if isinstance(fmt, AudioChunk):
+                    try:
+                        await self.feed_audio(fmt.audio)
+                    except Exception:
+                        LOG.exception("Ошибка обработки фрагмента Pulsar STT")
+                        return await self.reject("stt_failed")
+                return True
+            if AudioStop.is_type(event.type):
+                if self._stt_pcm is None or len(self._stt_pcm) % 2:
+                    return await self.reject("invalid_audio")
+                pcm, self._stt_pcm = self._stt_pcm, None
+                ctx, self._stt_context = self._stt_context, None
+                try:
+                    parts, self._stt_parts = self._stt_parts, None
+                    parts.append((await engine.recognize(pcm)).strip())
+                    text = engine.correct(" ".join(filter(None, parts)))
+                except Exception:
+                    LOG.exception("Ошибка Pulsar STT")
+                    return await self.reject("stt_failed")
+                await self.write_event(Transcript(text=text, language="ru", context=ctx).event())
+                return True
+            return await super().handle_event(event)
+
+    return Handler

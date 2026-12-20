@@ -1,0 +1,189 @@
+name: Candidate
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      retry:
+        description: Группы повторной проверки (автоматически, обычно оставьте пустым)
+        type: string
+        default: ''
+      patch:
+        description: Подготовить выпуск даже без изменений зависимостей
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['.github/workflows/updates.yml', 'pulsar/initial.yaml', 'lite/watch.py', 'scripts/stage.sh']
+concurrency:
+  group: prepare-multiarch-release
+  cancel-in-progress: false
+permissions:
+  contents: read
+env:
+  IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt
+jobs:
+  prepare:
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    outputs:
+      plans: ${{ steps.scan.outputs.plans }}
+      draft: ${{ steps.commit.outputs.draft }}
+      old_rev: ${{ steps.commit.outputs.old_rev }}
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.commit.outputs.version }}
+      arm_previous: ${{ steps.commit.outputs.arm_previous }}
+      previous: ${{ steps.commit.outputs.previous }}
+      identity: ${{ steps.commit.outputs.identity }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - id: scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RETRY_PLANS: ${{ inputs.retry }}
+          FORCE_PATCH: ${{ inputs.patch }}
+        run: PYTHONPATH=tools python3 lite/watch.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: review
+          path: report.md
+      - if: steps.scan.outputs.errors == 'true'
+        run: exit 1
+      - id: commit
+        if: steps.scan.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.patch }}
+        run: bash scripts/prepare.sh
+  test:
+    needs: prepare
+    if: needs.prepare.outputs.sha != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            hass: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            hass: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      ARCH: ${{ matrix.arch }}
+      HASS_ARCH: ${{ matrix.hass }}
+      SKIP_REFERENCE: ${{ matrix.arch == 'arm64' && needs.prepare.outputs.arm_previous != 'true' }}
+      PREVIOUS: ${{ needs.prepare.outputs.previous }}
+      PREVIOUS_NAME: ${{ needs.prepare.outputs.identity }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          ref: ${{ needs.prepare.outputs.sha }}
+      - name: Fetch and verify inputs
+        run: |
+          version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          python3 -m unittest discover -s tests -p test_archive.py
+          PYTHONPATH=tools python3 lite/fetch.py
+          PYTHONPATH=tools python3 lite/check_cache.py
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Build and verify FP32 export
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: pulsar/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          build-args: |
+            HASS_ARCH=${{ matrix.hass }}
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ needs.prepare.outputs.sha }}
+          cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
+          cache-to: type=gha,scope=pulsar-${{ matrix.arch }},mode=max,ignore-error=true
+      - name: Check single-model cache offline
+        run: PYTHONPATH=runtime python3 tests/cache_stt.py
+      - name: Offline Wyoming and memory checks
+        run: |
+          test "$(docker inspect --format '{{.Architecture}}' "$IMAGE:$VERSION")" = "$ARCH"
+          test "$(docker inspect --format '{{index .Config.Labels "io.hass.arch"}}' "$IMAGE:$VERSION")" = "$HASS_ARCH"
+          bash lite/test.sh
+      - name: Wyoming STT, model switch and offline reload
+        run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
+      - name: Cold boot and offline restart
+        run: |
+          bash scripts/boot.sh "$IMAGE:$VERSION"
+          bash scripts/boot.sh "$IMAGE:$VERSION" beta
+      - name: Save tested image and audio
+        run: |
+          mkdir release
+          docker save -o release/image.tar "$IMAGE:$VERSION"
+          if [[ $ARCH == amd64 ]]; then
+            mkdir release/audio
+            cp samples/{lite,resample48,hybrid}-0.wav release/audio/
+          fi
+          docker run --rm --network none -i --entrypoint python "$IMAGE:$VERSION" -c '
+          import silero_stress, sys
+          stress = silero_stress.load_accentor()
+          for line in sys.stdin:
+              print(stress(line.strip()))' < tests/phrases.txt > release/stress.txt
+          test -s release/stress.txt
+          cp samples/memory.md release/
+          awk '/^## / && ++n==2 {exit} {print}' pulsar/CHANGELOG.md > release/changes.md
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: tested-${{ matrix.arch }}
+          path: release/
+          retention-days: 2
+          compression-level: 1
+          if-no-files-found: error
+  retry:
+    needs: [prepare, test]
+    if: failure() && needs.test.result == 'failure' && needs.prepare.outputs.plans != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Recheck dependency groups separately
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLANS: ${{ needs.prepare.outputs.plans }}
+        run: |
+          [[ $PLANS =~ ^[DPWSO,]+$ ]]
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) != "$GITHUB_SHA" ]]; then exit 0; fi
+          gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main -f retry="$PLANS"
+  draft:
+    needs: [prepare, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Stage tested digest and create draft
+        env:
+          DRAFT_ID: ${{ needs.prepare.outputs.draft }}
+          OLD_REV: ${{ needs.prepare.outputs.old_rev }}
+          REV: ${{ needs.prepare.outputs.sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for arch in amd64 arm64; do
+            gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
+          done
+          gh run download "$GITHUB_RUN_ID" -n review -D release
+          bash scripts/stage.sh

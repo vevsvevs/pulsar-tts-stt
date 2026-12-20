@@ -1,0 +1,86 @@
+Pulsar TTS/STT на базе Pulsar Voices — состав и условия распространения
+
+Собственные скрипты и обработчики: Copyright (c) 2026 Morvex885,
+GNU AGPL-3.0-only, см. LICENSE. Это не лицензия на
+чужой код, словари, данные или веса. Поставку, объединяющую код с Piper,
+следует распространять с соблюдением GPLv3, в том числе требований к
+соответствующим исходным текстам и инструкциям по сборке. Не удаляйте
+уведомления авторов из Python-пакетов, модели, образа и исходных архивов.
+
+1. Синтез, словари, фонемизация
+
+* Piper TTS 1.9.2, Michael Hansen и участники, GPL-3.0-or-later:
+  https://github.com/OHF-Voice/piper1-gpl/tree/d38c23a6bfcd8f35341a01f44136883a622402bd
+  При наличии модуля piper_tts используется оригинальный wheel с исправлением
+  владения ссылками. Для модуля piper применяется патч runtime/native/.
+  Архив исходников Piper включён в образ. Контрольные суммы в lite/sources.json
+  или tools/prepare.py и requirements/runtime-{amd64,arm64}.lock.
+* eSpeak NG, Jonathan Duddington, Reece H. Dunn и участники, GPL-3.0-or-later:
+  https://github.com/espeak-ng/espeak-ng/tree/724808c5a83f9ef95fdd0db886ba7ba537ff224a
+  Это версия движка из Piper, НЕ установленная ревизия сборки русских таблиц.
+* mitrokun — модифицированные бинарные данные eSpeak NG, правила и форк
+  wyoming_piper_accent/2.0+ (включая нормализаторы, омографы и ёфикацию):
+  https://github.com/mitrokun/espeak-ng-data/tree/ee2e19b3cd16cde72cab0e67b7c131adf74e05d5
+  По сведениям автора проекта получено разрешение mitrokun на распространение
+  его доработок. Это не общая лицензия на всё содержимое репозитория.
+  Изменения в поставке: собственный user.txt, пустой внешний каталог голосов,
+  дополнительные правила установлены во время запуска. Исходные ru_rules и
+  ph_russian приложены, но не подтверждена полнота исходников для получения
+  пяти бинарных файлов. При сборке с движком из Piper совпала секция правил
+  ru_dict, но не словарные записи и не таблицы фонем. Исходники движка в
+  релизе не следует считать подтверждёнными исходниками этих таблиц.
+* Wyoming 1.12.0 и Wyoming Piper 2.5.7 — Michael Hansen, MIT:
+  https://github.com/OHF-Voice/wyoming и https://github.com/OHF-Voice/wyoming-piper
+* Silero Stress 1.5 — Silero Team, MIT согласно дистрибутиву:
+  https://pypi.org/project/silero-stress/1.5/
+* num2words 0.5.14 — LGPL, см. COPYING в дистрибутиве, исходный архив в образе.
+  https://pypi.org/project/num2words/0.5.14/
+* English-to-IPA 0.0.2 — Mike Phillips, MIT, см. licenses/English-to-IPA.txt.
+  В сборке Pulsar TTS исправлена запись семи регулярных выражений (lite/fix_ipa.py). Значения строк сохранены.
+  https://github.com/archiba/English-to-IPA/tree/c57c909ac7442cabdb29a3a860a36725dc3963c3
+  Словарь CMUdict: Carnegie Mellon University, условия в licenses/CMUdict.txt.
+
+2. Библиотеки и системная основа
+
+Версии и SHA-256 дистрибутивов для каждой платформы — в requirements/*.lock.
+Тексты уведомлений в образе сохраняются в /usr/local/lib/python3.12/site-packages
+(включая *.dist-info/licenses и onnxruntime/ThirdPartyNotices.txt).
+ONNX Runtime — MIT; PyTorch CPU (только этап сборки) и NumPy — BSD и условия включённых компонентов;
+SymPy, mpmath, NetworkX, fsspec, Jinja2, MarkupSafe, protobuf — семейство BSD;
+FlatBuffers (Google), sentence-stream — Apache-2.0; packaging — Apache-2.0 или
+BSD-2-Clause; regex — Apache-2.0 AND CNRI-Python; typing-extensions — PSF-2.0;
+filelock, pathvalidate, docopt, pip, setuptools — MIT, см. также уведомления
+включённых библиотек. Тексты Apache-2.0 и GPLv3 находятся в licenses/.
+
+CPython — PSF и включённые лицензии; образ Debian Bookworm — лицензии отдельных
+пакетов, см. /usr/share/doc/*/copyright и debian-sources.tsv. Для поиска точных
+исходных версий: https://snapshot.debian.org/ и https://www.python.org/downloads/source/.
+Рецепт сборки, исходники Piper, eSpeak NG, num2words и патч: в образе в
+/usr/share/doc/pulsar-tts-stt/ и в репозитории по ревизии из метки OCI.
+Перед выпуском проверить доступность полных соответствующих исходников для
+каждой архитектуры, включая системные пакеты. Одних ссылок на главные страницы
+недостаточно. См. docs/haos.md.
+
+3. Веса и материалы
+
+См. voices/alisa/NOTICE. Сведения карточки исходного mari.ckpt не подтверждают
+лицензию всей цепочки. Вклад Morvex885 в веса Alisa — AGPL-3.0-only. Условия исходных
+записей и синтезированных демонстраций не переносятся на программный код.
+Обучающие данные, исходные записи, чекпойнты и демонстрации не поставляются.
+
+4. FlashSR
+
+FlashSR by Yatharth Sharma, ONNX conversion by Xenova, Apache License 2.0.
+https://github.com/ysharma3501/FlashSR
+https://huggingface.co/YatharthS/FlashSR/tree/3e19cc92e655c2e0661e6268efdade60f42fd0b8
+Unmodified onnx/model.onnx, installed as /app/flash.onnx. Pulsar TTS uses only
+the estimated high band. See licenses/Apache-2.0.txt for the license.
+
+Pulsar TTS/STT — дополнительные компоненты распознавания речи
+* onnx-asr 0.13.0, Ilya Stupakov, MIT, https://github.com/istupakov/onnx-asr
+  Лицензия поставляется в метаданных установленного пакета.
+* GigaAM v3, Copyright (c) 2024 GigaChat Team, MIT.
+  https://huggingface.co/ai-sage/GigaAM-v3
+  INT8 ONNX by istupakov, https://huggingface.co/istupakov/gigaam-v3-onnx/tree/7f6d12bba540bd0b3bb1c198ad18d7e5b0f043c2
+  Выбранный вариант загружается по запросу вместе с LICENSE.txt.
+  SHA-256 и состав файлов закреплены в runtime/gigaam.py.

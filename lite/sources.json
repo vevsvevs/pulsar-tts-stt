@@ -1,0 +1,22 @@
+{
+  "normalizer": {
+    "rev": "397534d7f35c9abd83c850cca93e75520e5d29ac",
+    "sha": "9c290dd694583b5a156140b9513063894f6608274a25f8074f0c3e8b8036bfea"
+  },
+  "previous": {
+    "version": "alisa-v1",
+    "voice": "b5ffa3ed30a214784771e03abfa62130215eabab067995f2b5ef8dd218bc0a87",
+    "normalizer": {
+      "rev": "ee2e19b3cd16cde72cab0e67b7c131adf74e05d5",
+      "sha": "921e00310def000771f57b67b1d2b4d9c0250b848e60b6c25984a60b4530435b"
+    }
+  },
+  "flashsr": {
+    "revision": "3e19cc92e655c2e0661e6268efdade60f42fd0b8",
+    "sha": "e255c76b227f16f7f392cc43677c38bd2c5aa129f042a2ba3eb03fb29e470c7a"
+  },
+  "piper": {
+    "rev": "d38c23a6bfcd8f35341a01f44136883a622402bd",
+    "sha": "e607ccdc4f5eff11b7c85ba45f229c6fe1d4ee53aecf66cc9c7c4ae694362261"
+  }
+}
