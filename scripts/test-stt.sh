@@ -7,6 +7,7 @@ cp -r assets "$state/assets-v1"
 mkdir "$state/config"
 echo '[{"heard":"дома","replace_with":"низкий приоритет"},{"heard":"закрой двери","replace_with":"ДвериФайл"}]' > "$state/config/stt-replacements.json"
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_recognition.py
+codes=(ctc e2e_ctc rnnt e2e_rnnt 'GigaAM v3 E2E RNN-T')
 index=0
 for label in "GigaAM v3 CTC" "GigaAM v3 E2E CTC" "GigaAM v3 RNN-T" "GigaAM v3 E2E RNN-T" "GigaAM v3 E2E RNN-T"; do
   index=$((index+1))
@@ -14,7 +15,7 @@ for label in "GigaAM v3 CTC" "GigaAM v3 E2E CTC" "GigaAM v3 RNN-T" "GigaAM v3 E2
   channel=stable
   expected="Pulsar TTS"
   if [[ $index == 5 ]]; then net=none; channel=beta; expected+=" Beta"; fi
-  printf '{"threads":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "$label" > "$state/options.json"
+  printf '{"threads":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "${codes[index-1]}" > "$state/options.json"
   cid=$(docker run -d --memory=1500m --network "$net" -v "$state:/data" -v "$state/config:/config:ro" -e CHECK_REPLACEMENTS=1 -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" \
     -e "PULSAR_CHANNEL=$channel" -e "EXPECTED_TTS=$expected" -e "CHECK_MODEL=$label" "$image")
   trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT

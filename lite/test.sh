@@ -17,8 +17,13 @@ for kind in "${modes[@]}"; do
     if [[ $kind == resample48 || $kind == hybrid ]]; then
         mode="Пересчёт · 48 000 Гц"
         if [[ $kind == hybrid ]]; then mode="Гибрид FlashSR · 48 000 Гц"; fi
-        printf '{"threads":1,"mode":"%s"}\n' "$mode" >settings/options.json
         tests=tests48
+    fi
+    if [[ $kind != reference ]]; then
+        code=native
+        if [[ $kind == resample48 ]]; then code=resample48; fi
+        if [[ $kind == hybrid ]]; then code=flashsr48; fi
+        printf '{"threads":1,"mode":"%s"}\n' "$code" >settings/options.json
         options=(-v "$PWD/settings/options.json:/data/options.json:ro")
     fi
     image=$IMAGE:$VERSION

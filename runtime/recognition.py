@@ -163,6 +163,7 @@ class Engine:
 def configure(settings):
     enabled = settings.get("stt", False)
     label = settings.get("stt_model", gigaam.DEFAULT)
+    label = gigaam.ALIASES.get(label, label)
     threads = settings.get("stt_threads", 2)
     mins = settings.get("stt_idle", 0)
     if (

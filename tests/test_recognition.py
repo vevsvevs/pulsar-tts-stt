@@ -15,6 +15,36 @@ from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
 
 
+class DockerOptions(unittest.TestCase):
+    def test_modes(self):
+        import output_mode as output
+
+        for code, label in [
+            ("native", output.ORIGINAL),
+            ("resample48", output.RESAMPLE),
+            ("flashsr48", output.HYBRID),
+        ]:
+            for value in (code, label):
+                self.assertEqual(output.resolve_mode(value), label)
+
+    def test_models(self):
+        with patch.object(gigaam, "prepare") as prepare:
+            for code, label in [
+                ("ctc", "GigaAM v3 CTC"),
+                ("e2e_ctc", "GigaAM v3 E2E CTC"),
+                ("rnnt", "GigaAM v3 RNN-T"),
+                ("e2e_rnnt", "GigaAM v3 E2E RNN-T"),
+            ]:
+                for value in (code, label):
+                    engine = recognition.configure({"stt": True, "stt_model": value})
+                    self.assertEqual(engine.label, label)
+                    prepare.assert_called_with("v3_" + code, True)
+            prepare.reset_mock()
+            with self.assertRaises(ValueError):
+                recognition.configure({"stt": True, "stt_model": "unknown"})
+            prepare.assert_not_called()
+
+
 class Corrections(unittest.TestCase):
     def test_dictionary(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -30,6 +30,7 @@ MODELS = {
     "GigaAM v3 E2E RNN-T": "v3_e2e_rnnt",
 }
 DEFAULT = next(iter(MODELS))
+ALIASES = {key.removeprefix("v3_"): label for label, key in MODELS.items()}
 CACHE = Path("/data/gigaam")
 
 

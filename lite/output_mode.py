@@ -11,13 +11,22 @@ NAME = "Pulsar TTS Beta" if os.getenv("PULSAR_CHANNEL") == "beta" else "Pulsar T
 PACKET_BYTES = 4800 * 2  # 100 ms, PCM16 mono
 
 
+def resolve_mode(mode):
+    aliases = {
+        "native": ORIGINAL,
+        "resample48": RESAMPLE,
+        "flashsr48": HYBRID,
+        "Пересчёт без нейросети · 48 000 Гц": RESAMPLE,
+    }
+    return aliases.get(mode, mode)
+
+
 def activate(mode, threads=1):
     from wyoming.audio import AudioChunk, AudioStart
     from wyoming.info import Info
     from wyoming.server import AsyncEventHandler
 
-    if mode == "Пересчёт без нейросети · 48 000 Гц":
-        mode = RESAMPLE
+    mode = resolve_mode(mode)
     if mode == RESAMPLE:
         from resampler import convert
     elif mode == HYBRID:
