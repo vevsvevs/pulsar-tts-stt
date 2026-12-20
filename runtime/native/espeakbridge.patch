@@ -1,0 +1,46 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+Перенос исправления https://github.com/OHF-Voice/piper1-gpl/commit/e606ab8d1488841be651507fc1717c52021f91df на Piper 1.8.0.
+
+--- a/src/piper/espeakbridge.c
++++ b/src/piper/espeakbridge.c
+@@ -55,6 +55,9 @@ static PyObject *py_get_phonemes(PyObject *self, PyObject *args) {
+     }
+ 
+     PyObject *phonemes_and_terminators = PyList_New(0);
++    if (phonemes_and_terminators == NULL) {
++        return NULL;
++    }
+ 
+     while (text != NULL) {
+         int terminator = 0;
+@@ -81,12 +84,24 @@ static PyObject *py_get_phonemes(PyObject *self, PyObject *args) {
+             terminator_str = ";";
+         }
+ 
+-        PyList_Append(phonemes_and_terminators,
+-                      Py_BuildValue("(ssO)", phonemes, terminator_str,
+-                                    (terminator & CLAUSE_TYPE_SENTENCE) ==
+-                                            CLAUSE_TYPE_SENTENCE
+-                                        ? Py_True
+-                                        : Py_False));
++        // PyList_Append добавляет свою ссылку на кортеж, поэтому ссылку
++        // от Py_BuildValue нужно освободить после добавления в список.
++        PyObject *clause = Py_BuildValue(
++            "(ssO)", phonemes, terminator_str,
++            (terminator & CLAUSE_TYPE_SENTENCE) == CLAUSE_TYPE_SENTENCE
++                ? Py_True
++                : Py_False);
++        if (clause == NULL) {
++            Py_DECREF(phonemes_and_terminators);
++            return NULL;
++        }
++
++        int append_result = PyList_Append(phonemes_and_terminators, clause);
++        Py_DECREF(clause);
++        if (append_result < 0) {
++            Py_DECREF(phonemes_and_terminators);
++            return NULL;
++        }
+     }
+ 
+     return phonemes_and_terminators;

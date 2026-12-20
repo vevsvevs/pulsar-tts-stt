@@ -1,0 +1,24 @@
+{
+  "repository": "Morvex885/pulsar-voices",
+  "revision": "e932a10bfaea284a6447e834254fd87cf8551499",
+  "license": "AGPL-3.0-only",
+  "rules": [
+    "runtime/stress_fix_ru.py",
+    "runtime/units_ru.py",
+    "runtime/latin_ru.py"
+  ],
+  "files": {
+    "LICENSE": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+    "runtime/latin_ru.py": "0642457ab1ba09b942aa990755aee8a52f79496fda7f99ea916886073faf2fa9",
+    "runtime/native/CMakeLists.txt": "8c33a77edec30a794a7052f9167b887777891de3c6c51331d49f137065ebc3b6",
+    "runtime/native/build.sh": "2e4c81fc3c391e6bf57c2e4e7eb0f93d481e78dff9621d9682ef0698dc0158d4",
+    "runtime/native/espeakbridge.patch": "b5b76e69507871da6cafa08efdb2f679f0acf6699fba78aa010bf77f9e14aa44",
+    "runtime/run.py": "bf87b87d50e3aed861abe20a3a147911be3100cededb9751b6d28c4c53e6b0b6",
+    "runtime/stress_fix_ru.py": "20a0d171a07058fd153cc08b15bca2f951223c0a86ade37807ffbb9b9f286e0b",
+    "runtime/units_ru.py": "1d79c097b4f1f755f83a94c71b2622063b1bab812c9aadc12c3a6d3287c1f021",
+    "voices/alisa/user.txt": "4866b1644175d1c17acca1eee8e10bc484155de8fd6b4ae44972a32c47fdb0e6"
+  },
+  "local_overrides": {
+    "runtime/run.py": "f07e3af37ffa307a00870b7e16bebd8ecf4b50926bb16bf6d0c63e7a081b511e"
+  }
+}

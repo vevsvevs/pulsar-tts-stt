@@ -1,0 +1,23 @@
+Alisa, ru_RU-alisa-medium, alisa-v1 — Copyright (c) 2026 Morvex885.
+
+Только русская речь. Обучение: Piper medium, дообучение на синтезированной речи.
+Изменения весов при дообучении и итоговый экспорт автора: GNU Affero General
+Public License, version 3 only (AGPL-3.0-only), текст в LICENSE. Без гарантий.
+Код подготовки данных, обучения, экспорта и сборки:
+https://github.com/Morvex885/pulsar-voices/tree/alisa-v1
+Права на исходные записи, голос человека, имена и товарные знаки не передаются.
+Приватные записи, обучающие наборы и промежуточные чекпойнты не поставляются.
+
+Базовый checkpoint: https://huggingface.co/rraaww/ru_piper/blob/ba4a8c784ff536f71e4dd48bd6815092fb02cd65/mari.ckpt
+В карточке базы указана Apache-2.0 (licenses/Apache-2.0.txt). Веса изменены
+дообучением и экспортированы в ONNX. Лицензия на вклад Morvex885 не заменяет
+условия базы. Происхождение всех записей для mari не подтверждено автором:
+https://huggingface.co/rraaww/ru_piper/discussions/1
+
+Модифицированные данные eSpeak NG: mitrokun и авторы eSpeak NG, GPL-3.0-or-later.
+https://github.com/mitrokun/espeak-ng-data/tree/ee2e19b3cd16cde72cab0e67b7c131adf74e05d5
+Включены опубликованные ru_rules и ph_russian. Исходники движка из Piper 1.8.0
+доступны в релизе отдельно как espeak-ng-724808c5.tar.gz. Это не подтверждённая
+версия сборки таблиц mitrokun. Воспроизвести бинарный ru_dict из известных
+исходников не удалось; полнота соответствующих исходников не подтверждена.
+Независимая разработка, не является продуктом Яндекса и не подразумевает его одобрения.

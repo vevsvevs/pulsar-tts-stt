@@ -1,0 +1,46 @@
+name: Publish
+on:
+  release:
+    types: [published, released]
+  schedule:
+    - cron: '37 */3 * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish.yml', 'scripts/publish.sh', 'scripts/release-state.sh', 'scripts/cleanup-candidates.sh']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Тег стабильного выпуска, например v1.0
+        required: true
+permissions:
+  actions: read
+  pull-requests: read
+  contents: write
+  packages: write
+concurrency:
+  group: publish-haos
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check release policy
+        run: bash tests/release-state.sh
+      - id: publish
+        name: Verify release, promote image and update HAOS
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          ACTION: ${{ github.event.action }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish.sh
+      - name: Remove completed candidate branches
+        if: steps.publish.outputs.verified != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.publish.outputs.verified }}
+        run: bash scripts/cleanup-candidates.sh

@@ -1,0 +1,69 @@
+# syntax=docker/dockerfile:1
+ARG TARGETARCH
+FROM mirror.gcr.io/library/python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS python
+
+FROM python AS builder
+ARG TARGETARCH
+WORKDIR /src
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
+COPY requirements/ requirements/
+RUN python -m pip install --require-hashes -r requirements/build.lock && \
+    python -m pip install --prefix /stage --no-compile --ignore-installed --no-build-isolation \
+    --require-hashes -r "requirements/runtime-${TARGETARCH}.lock"
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential patch libsonic-dev
+COPY runtime/native/ runtime/native/
+COPY build/sources/piper.tar.gz build/sources/espeak.tar.gz build/sources/
+RUN --network=none set -eu; dest=/stage/lib/python3.12/site-packages/piper; \
+    if [ -d "$dest"_tts ]; then test -f "$(find "$dest"_tts -name 'espeakbridge*.so' -print -quit)"; else rm "$dest"/espeakbridge*.so; CMAKE_BUILD_PARALLEL_LEVEL=4 sh runtime/native/build.sh "$dest"; fi
+COPY lite/convert.lock ./
+RUN python -m pip install --no-deps --require-hashes -r convert.lock
+COPY lite/export.py lite/compare.py lite/backend.py tests/phrases.txt ./
+ENV PYTHONPATH=/stage/lib/python3.12/site-packages
+RUN --network=none python export.py /opt/stress && cp backend.py compare.py /opt/stress/ && python /opt/stress/compare.py phrases.txt && rm /opt/stress/backend.py /opt/stress/compare.py && \
+    cp backend.py /opt/stress/silero_stress.py && \
+    cd /stage/lib/python3.12/site-packages && \
+    cp silero_stress-*.dist-info/licenses/LICENSE /opt/stress/LICENSE && \
+    rm -rf torch torch-* torchgen functorch silero_stress silero_stress-* sympy* mpmath* networkx* fsspec* jinja2* markupsafe* filelock* /stage/bin/torch* && \
+    rm -rf /opt/stress/__pycache__
+
+FROM python
+ARG VERSION
+ARG REVISION
+ARG HASS_ARCH=amd64
+ARG TARGETARCH
+RUN case "$TARGETARCH/$HASS_ARCH" in amd64/amd64|arm64/aarch64) true ;; *) exit 1 ;; esac
+LABEL io.hass.arch="${HASS_ARCH}" io.hass.type="app" io.hass.version="${VERSION}" \
+    org.opencontainers.image.title="Pulsar TTS/STT" \
+    org.opencontainers.image.description="Local Alisa TTS and optional GigaAM v3 STT over Wyoming" \
+    org.opencontainers.image.source="https://github.com/vevsvevs/pulsar-tts-stt" \
+    org.opencontainers.image.version="${VERSION}" org.opencontainers.image.revision="${REVISION}"
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app:/opt/stress OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2 HOME=/tmp
+WORKDIR /usr/share/doc/pulsar-tts-stt
+COPY LICENSE THIRD_PARTY_NOTICES pulsar/Dockerfile ./
+COPY pulsar/config.yaml ./
+COPY lite/ lite/
+COPY voices/alisa/NOTICE ./MODEL-NOTICE
+COPY licenses/ licenses/
+COPY requirements/ requirements/
+COPY runtime/native/ runtime/native/
+COPY build/sources/piper.tar.gz build/sources/espeak.tar.gz build/sources/num2words.tar.gz build/sources/
+COPY --from=builder /opt/stress /opt/stress
+COPY --from=builder /stage/ /usr/local/
+RUN --network=none python lite/fix_ipa.py && python -W error::SyntaxWarning -c "import eng_to_ipa"
+RUN --network=none grep -Fx "version: \"$VERSION\"" config.yaml && test -n "$REVISION" && \
+    dpkg-query -W -f='${binary:Package}\t${source:Package}\t${source:Version}\n' > debian-sources.tsv && \
+    python -m pip check && python -m pip freeze --all > python-packages.txt
+WORKDIR /app
+COPY runtime/*.py voices/alisa/manifest.json ./
+COPY tools/prepare.py /tools/prepare.py
+COPY voices/alisa/manifest.json voices/alisa/SHA256SUMS voices/alisa/user.txt /voices/alisa/
+COPY lite/boot.py lite/cpu_threads.py lite/resampler.py lite/output_mode.py lite/flashsr.py lite/assets.py lite/sources.json build/flash.onnx ./
+RUN --network=none python -c "import json,hashlib,pathlib; assert hashlib.sha256(pathlib.Path('flash.onnx').read_bytes()).hexdigest()==json.load(open('sources.json'))['flashsr']['sha']" && \
+    sed -n 's/^silero-stress==\([^ ]*\).*/\1/p' /usr/share/doc/pulsar-tts-stt/requirements/common.lock > stress.version && test -s stress.version
+RUN --network=none python /usr/share/doc/pulsar-tts-stt/lite/check_resampler.py && \
+    for mode in ORIGINAL RESAMPLE HYBRID; do \
+      python -P -c 'import runpy; runpy.run_path("/usr/share/doc/pulsar-tts-stt/lite/check_output.py")' "$mode" || exit 1; \
+    done
+RUN --network=none python -c "import importlib.util, silero_stress as s; assert importlib.util.find_spec('torch') is None; assert importlib.util.find_spec('nvidia') is None; assert s.load_accentor()('Домой.')"
+EXPOSE 10200/tcp
+ENTRYPOINT ["python", "/app/boot.py"]

@@ -1,0 +1,80 @@
+{
+  "id": "ru_RU-alisa-medium",
+  "name": "Alisa",
+  "version": "alisa-v1",
+  "epoch": 1309,
+  "language": "ru",
+  "sample_rate": 22050,
+  "num_speakers": 1,
+  "espeak_voice": "ru",
+  "engine": {
+    "piper-tts": "1.8.0",
+    "wyoming-piper": "2.4.3",
+    "silero-stress": "1.5"
+  },
+  "dictionary": {
+    "repository": "https://github.com/mitrokun/espeak-ng-data",
+    "revision": "ee2e19b3cd16cde72cab0e67b7c131adf74e05d5"
+  },
+  "base": {
+    "id": "rraaww/ru_piper/mari.ckpt",
+    "sha256": "5239b36a1c18a200d707253a176e2044ae12896ccf85624a964dae35883e3967"
+  },
+  "author": "Morvex885",
+  "license": "AGPL-3.0-only",
+  "license_scope": "Morvex885 fine-tuning contribution; see NOTICE for base model and dictionaries",
+  "files": {
+    "LICENSE": {
+      "size": 34523,
+      "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+    },
+    "NOTICE": {
+      "size": 2291,
+      "sha256": "95340dd27c35ed67ef3e21924d4bdccd069adc200ed41dbd569c3e380cfcb272"
+    },
+    "dictionary-source/ph_russian": {
+      "size": 21629,
+      "sha256": "48d12b10fef35cdfaba9d2104c7db34d9d96a90c61707b7fc7b294e07cf37730"
+    },
+    "dictionary-source/ru_rules": {
+      "size": 19848,
+      "sha256": "54898288dc8e5b43c0780aebb420d6d4d034dddf5733d7a03c8a32a71a2666fa"
+    },
+    "espeak-ng-data/phondata": {
+      "size": 554740,
+      "sha256": "74f2f4f74e2e4fa2ff0848c9b183eb0cc105fac45634d2813e61e08a92872d1f"
+    },
+    "espeak-ng-data/phondata-manifest": {
+      "size": 21866,
+      "sha256": "d692a0f9fa209dfd1e82baf5a096046074bdbd7992732d0c8130401dd3dcc22a"
+    },
+    "espeak-ng-data/phonindex": {
+      "size": 48226,
+      "sha256": "5b11175c3e8a0063dbf9ce2fb7f72e8a525b0d53223193b1485e606d9e0e4ad7"
+    },
+    "espeak-ng-data/phontab": {
+      "size": 61740,
+      "sha256": "1bca6ff15224faf125a3545d7c991cca512150ba936eb2f92cecf23951d5f101"
+    },
+    "espeak-ng-data/ru_dict": {
+      "size": 9010923,
+      "sha256": "9ab99f6c5240f66b53f41b5ddfb5fe96b3c3157778f30b91a461be00a64090c1"
+    },
+    "licenses/Apache-2.0.txt": {
+      "size": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "licenses/GPL-3.0.txt": {
+      "size": 35148,
+      "sha256": "0ae0485a5bd37a63e63603596417e4eb0e653334fa6c7f932ca3a0e85d4af227"
+    },
+    "voice/ru_RU-alisa-medium.onnx": {
+      "size": 63516051,
+      "sha256": "f80f4fb1c8b89905c06d98b7da7f86013624a9091cd191dc59d26bed09ea8c83"
+    },
+    "voice/ru_RU-alisa-medium.onnx.json": {
+      "size": 3846,
+      "sha256": "1ce6370cf5b2d8d6c3fdd300ac23ebb8812ee7228a4bbf5912a2fcffd1c1b7c5"
+    }
+  }
+}
