@@ -63,28 +63,3 @@ while IFS=$'\t' read -r name sha; do
   git push --force-with-lease="$ref:$sha" origin ":$ref"
   echo "Удалена временная ветка $name" | tee -a "$GITHUB_STEP_SUMMARY"
 done < "$tmp/refs"
-
-# One-time migration of the already published 1.0.1 release.
-if [[ $VERSION == 1.0.1 ]]; then
-  test "$(gh api "$api/commits/v1.0.1" --jq .sha)" = a64e0efb8dc13bf9195a88655457fb0a07805d26
-  gh api "$api/releases/tags/v1.0.1" > "$tmp/stable"
-  jq -e '(.immutable!=true and .draft==false and .prerelease==false)
-    and any(.assets[]; .name=="Audio.zip" and .size>0)' "$tmp/stable"
-  # Only remove exact duplicates of the original build files.
-  for asset in beta.json image.txt report.md; do
-    if jq -e --arg name "$asset" 'any(.assets[]; .name==$name)' "$tmp/stable" >/dev/null; then
-      gh release download v1.0.1 -p "$asset" -D "$tmp/stable-files"
-      gh release download v1.0.1-rc.1 -p "$asset" -D "$tmp/rc-files"
-      cmp "$tmp/stable-files/$asset" "$tmp/rc-files/$asset"
-    fi
-  done
-  for asset in beta.json image.txt report.md; do
-    if [[ -f $tmp/stable-files/$asset ]]; then
-      id=$(jq -er --arg name "$asset" '.assets[]|select(.name==$name)|.id' "$tmp/stable")
-      [[ $id =~ ^[0-9]+$ ]]
-      gh api -X DELETE "$api/releases/assets/$id"
-    fi
-  done
-  gh api "$api/releases/tags/v1.0.1" | jq -e '[.assets[].name]==["Audio.zip"]'
-  echo 'v1.0.1 · Audio.zip verified'
-fi
