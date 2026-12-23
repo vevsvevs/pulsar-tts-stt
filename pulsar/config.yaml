@@ -1,7 +1,7 @@
 name: Pulsar Companion Realtime
 slug: pulsar_realtime
 description: Экспериментальный живой диалог Pulsar через Codex и локальные STT/TTS.
-version: "1.0.1-rt.6"
+version: "1.0.1-rt.7"
 url: https://github.com/vevsvevs/pulsar-tts-stt
 arch: [amd64, aarch64]
 startup: application
@@ -11,6 +11,7 @@ ingress: true
 ingress_port: 8099
 homeassistant_api: true
 hassio_api: true
+discovery: [wyoming]
 panel_icon: mdi:waveform
 ports:
   16053/tcp: 16053

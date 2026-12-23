@@ -4,6 +4,7 @@ image=$1
 channel=${2:-stable}
 name="Pulsar TTS"
 if [[ $channel == beta ]]; then name+=" Beta"; fi
+[[ $image != local:rt ]] || name+=" Realtime"
 state=$(mktemp -d)
 chmod 755 "$state"
 echo '{"threads":1}' >"$state/options.json"

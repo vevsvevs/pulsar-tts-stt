@@ -287,14 +287,14 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_commands(self):
         for phrase in (
-            "Стоп!",
+            "Стоп!", "Хватит", "Ну всё, спасибо, пока",
             "Заверши, пожалуйста, разговор",
             "Завершить разговор.",
             "Закончи диалог, пожалуйста.",
         ):
             call = Call(None, None, 1, None)
             call.transcript(phrase)
-            self.assertEqual(call.queue.get_nowait()[0], "end")
+            self.assertTrue(call.queue.empty())
         for phrase in (
             "Почему стоп?",
             "Стоп музыка",
@@ -304,6 +304,28 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
             call = Call(None, None, 1, None)
             call.transcript(phrase)
             self.assertTrue(call.queue.empty())
+
+    async def test_tool_scope(self):
+        client = Codex(asyncio.Event())
+        client.write = Mock()
+        a, b = asyncio.Queue(), asyncio.Queue()
+        client.events.update(a=a, b=b)
+        params = dict(threadId="a", tool="end_conversation", arguments={})
+        for change in (dict(threadId="old"), dict(tool="shell"), dict(namespace="x"),
+                       dict(arguments={"station": "b"})):
+            client.tool(1, "item/tool/call", params | change)
+            self.assertIn("error", client.write.call_args.args[0])
+        self.assertTrue(a.empty())
+        client.tool(2, "item/tool/call", params)
+        self.assertEqual(a.get_nowait(), ("end", {}))
+        self.assertTrue(b.empty())
+
+    def test_identity(self):
+        from identity import identify
+        event = Mock(type="info", data={"tts": [{}], "asr": [{}]})
+        identify(event)
+        self.assertEqual(event.data["tts"][0]["name"], "Pulsar TTS Realtime")
+        self.assertEqual(event.data["asr"][0]["name"], "Pulsar STT Realtime")
 
     async def test_log_window(self):
         from unittest.mock import patch
@@ -423,7 +445,9 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
                 await received.wait()
                 frame = await peer.getReceivers()[0].track.recv()
                 self.assertEqual(frame.sample_rate, 48000)
-                call.transcript("Заверши разговор")
+                Codex.tool(client, 1, "item/tool/call", dict(
+                    threadId="t", tool="end_conversation", arguments={}
+                ))
                 await task
                 link.play.assert_awaited_with(42, b"\2")
         finally:

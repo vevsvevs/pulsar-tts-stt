@@ -281,15 +281,7 @@ class Call:
         self.last = monotonic()
         if not text or self.handled:
             return
-        phrase = " ".join(re.findall(r"\w+", text.casefold()))
-        if re.fullmatch(
-            r"(?:пожалуйста )?(?:стоп|stop|(?:заверши|закончи|прекрати|завершить) (?:пожалуйста )?(?:разговор|диалог|беседу)|конец (?:разговора|диалога))(?: пожалуйста)?",
-            phrase,
-        ):
-            self.log("end command recognized")
-            self.handled = True
-            self.queue.put_nowait(("end", {}))
-        elif self.home and (request := command(text)):
+        if self.home and (request := command(text)):
             self.handled = True
             self.action = asyncio.create_task(self.invoke(request, self.generation))
 
@@ -346,7 +338,10 @@ class Call:
             thread = await self.client.thread()
             self.client.events[thread] = self.queue
             prompt = (
-                "Общайся естественно и кратко на русском языке. Не запускай инструменты. "
+                "Общайся естественно и кратко на русском языке. Для явной просьбы завершить беседу или прощания "
+                "делегируй Codex вызов end_conversation, сохрани точные слова пользователя. "
+                "Не делегируй отдельные Стоп и Хватит, цитаты, отрицания, команды устройствам "
+                "или любые другие запросы. "
                 "Не утверждай, что изменил состояние дома. "
             )
             if self.home:
@@ -363,7 +358,8 @@ class Call:
                     "threadId": thread,
                     "version": "v3",
                     "outputModality": "audio",
-                    "clientManagedHandoffs": True,
+                    "clientManagedHandoffs": False,
+                    "delegationAckFiller": False,
                     "includeStartupContext": False,
                     "prompt": prompt,
                     "transport": {"type": "webrtc", "sdp": pc.localDescription.sdp},
@@ -444,7 +440,7 @@ class Call:
                         {"threadId": thread, "text": args[1]},
                     )
                 elif kind == "end":
-                    self.log("end requested")
+                    self.log("end_conversation accepted")
                     break
                 elif kind in ("error", "closed"):
                     self.log(f"Codex realtime {kind} reason={reason(args)}")

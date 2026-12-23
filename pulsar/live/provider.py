@@ -112,15 +112,26 @@ class Codex:
         finally:
             self.pending.pop(seq, None)
 
+    def tool(self, seq, method, params):
+        queue = self.events.get(params.get("threadId"))
+        if (method == "item/tool/call" and queue is not None
+                and params.get("tool") == "end_conversation"
+                and params.get("namespace") is None
+                and params.get("arguments") == {}):
+            self.write({"id": seq, "result": {"success": True, "contentItems": [
+                {"type": "inputText", "text": "Ending this conversation."}
+            ]}})
+            queue.put_nowait(("end", {}))
+        else:
+            self.write({"id": seq, "error": {"code": -32601, "message": "Denied"}})
+
     async def read(self):
         try:
             while line := await self.process.stdout.readline():
                 data = json.loads(line)
                 seq, method = data.get("id"), data.get("method")
                 if method and seq is not None:
-                    self.write(
-                        {"id": seq, "error": {"code": -32601, "message": "Denied"}}
-                    )
+                    self.tool(seq, method, data.get("params") or {})
                 elif method:
                     p = data.get("params") or {}
                     if method == "account/login/completed":
@@ -203,8 +214,23 @@ class Codex:
                 "ephemeral": True,
                 "cwd": str(self.home / "empty"),
                 "environments": [],
-                "runtimeWorkspaceRoots": [],
+                "isolatedDynamicTools": True,
+                "developerInstructions": (
+                    "Call end_conversation only for a clear request to end this voice "
+                    "conversation or a final goodbye. Never for standalone Стоп or Хватит, "
+                    "quotes, examples, negations, interruptions or device commands."
+                ),
+                "dynamicTools": [{
+                    "type": "function",
+                    "name": "end_conversation",
+                    "description": "End only the current voice conversation.",
+                    "inputSchema": {"type": "object", "properties": {},
+                                    "additionalProperties": False},
+                }],
                 "baseInstructions": "Voice only. Never run commands or access local data.",
             },
         )
+        if r.get("isolatedDynamicTools") is not True:
+            await self.call("thread/unsubscribe", {"threadId": r["thread"]["id"]})
+            raise RuntimeError("Tool isolation unavailable")
         return r["thread"]["id"]
