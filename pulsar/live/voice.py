@@ -29,7 +29,16 @@ class Microphone(AudioStreamTrack):
 
     async def recv(self):
         await asyncio.sleep(max(0, self.next - monotonic()))
-        self.next = max(self.next + 0.020, monotonic())
+        self.next = max(self.next + 0.020, monotonic() + 0.018)
+        # Recover startup latency during quiet intervals without speeding up speech.
+        # Keep 100 ms of preroll, and never skip a non-quiet 20 ms frame.
+        while len(self.buffer) > 3840:
+            samples = memoryview(self.buffer)[:640].cast("h")
+            quiet = max(samples) < 96 and min(samples) > -96
+            samples.release()
+            if not quiet:
+                break
+            del self.buffer[:640]
         frame = av.AudioFrame(format="s16", layout="mono", samples=320)
         frame.sample_rate = 16000
         frame.time_base = Fraction(1, 16000)
@@ -133,8 +142,12 @@ class Call:
                 self.ids.add(ident)
             self.active = True
             self.last = monotonic()
-        elif kind == "response.cancelled" or part.get("status") == "cancelled":
-            if self.active:
+        elif kind == "response.cancelled" or part.get("status") in (
+            "cancelled",
+            "canceled",
+        ):
+            if self.active and (not ident or ident in self.ids):
+                self.active = False
                 await self.finish(True)
         elif (
             kind in ("output_audio_buffer.stopped", "response.done", "turn.done")
@@ -250,6 +263,11 @@ class Call:
                     and args["item"].get("type") == "handoff_request"
                 ):
                     self.transcript(args["item"].get("input_transcript"))
+                elif (
+                    kind == "itemAdded"
+                    and args["item"].get("type") == "response.cancelled"
+                ):
+                    await self.event(args["item"])
                 elif kind == "result" and args[0] == self.generation:
                     await self.client.call(
                         "thread/realtime/appendSpeech",
@@ -273,5 +291,5 @@ class Call:
                 for method in ("thread/realtime/stop", "thread/unsubscribe"):
                     try:
                         await self.client.call(method, {"threadId": thread}, timeout=2)
-                    except Exception:
-                        pass
+                    except (OSError, RuntimeError, TimeoutError):
+                        continue

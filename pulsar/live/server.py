@@ -10,7 +10,6 @@ from pathlib import Path
 from time import monotonic
 
 from aiohttp import ClientSession, ClientTimeout, web
-
 from provider import Codex
 from wire import Link, fields
 
@@ -36,7 +35,11 @@ def endpoint(network, info):
     for interface in sorted(network["interfaces"], key=lambda i: not i["primary"]):
         for addr in (interface.get("ipv4") or {}).get("address", []):
             ip = ipaddress.IPv4Interface(addr).ip
-            if interface["enabled"] and not (ip.is_loopback or ip.is_link_local):
+            if (
+                interface["enabled"]
+                and interface.get("connected", True)
+                and not (ip.is_loopback or ip.is_link_local)
+            ):
                 return f"{ip}:{port}"
     raise ValueError
 
@@ -203,7 +206,7 @@ class Bridge:
     async def refresh(self):
         check_saved = self.first and (self.client.home / "auth.json").exists()
         self.first = False
-        if not self.enabled and not self.client.login and not check_saved:
+        if not self.enabled and not check_saved and not self.client.alive:
             await self.close()
             await self.client.stop()
             return
@@ -277,7 +280,7 @@ class Bridge:
                     raise web.HTTPBadRequest()
                 temp = SETTINGS.with_suffix(".tmp")
                 temp.write_text(
-                    json.dumps(dict(enabled=self.enabled, control=self.control))
+                    json.dumps({"enabled": self.enabled, "control": self.control})
                 )
                 temp.replace(SETTINGS)
             except (RuntimeError, ConnectionError, OSError, TimeoutError):
@@ -289,21 +292,21 @@ class Bridge:
     async def status(self, request):
         login = self.client.login or {}
         return web.json_response(
-            dict(
-                enabled=self.enabled,
-                control=self.control,
-                logged=self.logged,
-                ready=self.ready(),
-                error=self.error,
-                code=login.get("userCode"),
-                url=login.get("verificationUrl"),
-                devices={
+            {
+                "enabled": self.enabled,
+                "control": self.control,
+                "logged": self.logged,
+                "ready": self.ready(),
+                "error": self.error,
+                "code": login.get("userCode"),
+                "url": login.get("verificationUrl"),
+                "devices": {
                     n: ("Разговор" if self.links[n].session else "Подключена")
                     if n in self.links
                     else "Ожидание"
                     for n in self.keys
                 },
-            ),
+            },
             headers={"Cache-Control": "no-store"},
         )
 

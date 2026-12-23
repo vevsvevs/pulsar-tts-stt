@@ -12,11 +12,10 @@ from aiortc import (
     RTCSessionDescription,
 )
 from noise.connection import NoiseConnection
-
 from provider import Codex
 from server import Bridge, endpoint, stations
 from voice import Call, command
-from wire import Link, SUITE, message, fields
+from wire import SUITE, Link, fields, message
 
 
 class Realtime(unittest.IsolatedAsyncioTestCase):
@@ -64,6 +63,48 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
             "Включи свет; открой дверь",
         ]:
             self.assertIsNone(command(text))
+
+    async def test_login_when_off(self):
+        bridge = Bridge()
+        bridge.client = Mock(alive=True, login=None)
+        bridge.client.start = AsyncMock()
+        bridge.client.stop = AsyncMock()
+        bridge.client.call = AsyncMock(return_value={"account": {"type": "chatgpt"}})
+        bridge.first = False
+        await bridge.refresh()
+        self.assertTrue(bridge.logged)
+        self.assertFalse(bridge.ready())
+        bridge.client.stop.assert_awaited_once()
+        bridge.enabled = True
+        bridge.client.available = AsyncMock(return_value=False)
+        bridge.discover = AsyncMock()
+        await bridge.refresh()
+        self.assertFalse(bridge.ready())
+        bridge.discover.assert_not_awaited()
+        bridge.client.available.return_value = True
+        await bridge.refresh()
+        self.assertTrue(bridge.ready())
+        bridge.discover.assert_awaited_once()
+        bridge.client.alive = False
+        self.assertFalse(bridge.ready())
+
+    async def test_assist_once(self):
+        assist = AsyncMock(return_value="Готово")
+        call = Call(None, None, 1, assist)
+        call.transcript("Выключи свет на кухне")
+        call.transcript("Выключи свет на кухне")
+        await call.action
+        assist.assert_awaited_once_with("выключи свет на кухне")
+        self.assertEqual(call.queue.get_nowait(), ("result", (0, "Готово")))
+
+    async def test_startup_buffer(self):
+        from voice import Microphone
+
+        mic = Microphone()
+        mic.feed(bytes(6400) + b"\x01\x10" * 3200)
+        frame = await mic.recv()
+        self.assertEqual(bytes(frame.planes[0]), b"\x01\x10" * 320)
+        self.assertEqual(len(mic.buffer), 5760)
 
     async def test_real_codex(self):
         with tempfile.TemporaryDirectory() as tmp:

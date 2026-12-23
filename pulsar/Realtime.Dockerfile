@@ -1,8 +1,8 @@
-FROM ghcr.io/vevsvevs/pulsar-tts-stt:1.0.1
+FROM ghcr.io/vevsvevs/pulsar-tts-stt:1.0.1@sha256:bf1e48df171d494b63ca3cf688d618a2cf7d5fbd3ab62bdb309851f5bb83b3f6
 COPY live/requirements.txt /opt/live/
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r /opt/live/requirements.txt && python -m pip check
 COPY live/install.py /opt/live/
 RUN python /opt/live/install.py && codex --version
 COPY live/ /opt/live/
-LABEL io.hass.version="1.0.1-rt.1" org.opencontainers.image.title="Pulsar Companion Realtime"
+LABEL io.hass.version="1.0.1-rt.2" org.opencontainers.image.title="Pulsar Companion Realtime"
 ENTRYPOINT ["python", "/opt/live/start.py"]

@@ -2,6 +2,7 @@ name: Realtime
 on:
   push:
     branches: [realtime]
+    paths-ignore: ["**/*.md", "*.md"]
 permissions:
   contents: read
   packages: write
@@ -44,6 +45,28 @@ jobs:
       - name: Noise, Codex and duplex WebRTC
         run: |
           docker run --rm -v "$PWD/tests:/tests:ro" -e PYTHONPATH=/opt/live --entrypoint python local:rt /tests/realtime.py -v
+      - name: Check ingress isolation and idle memory
+        run: |
+          docker run --rm --entrypoint python local:rt -c '
+          import os, subprocess, time, urllib.request, urllib.error
+          p = subprocess.Popen(["python", "/opt/live/server.py"])
+          try:
+              for _ in range(50):
+                  try:
+                      urllib.request.urlopen("http://127.0.0.1:8099/status", timeout=1)
+                  except urllib.error.HTTPError as e:
+                      assert e.code == 403
+                      break
+                  except OSError:
+                      time.sleep(.1)
+                  else:
+                      raise AssertionError("Ingress bypass")
+              else: raise TimeoutError()
+              print(next(line for line in open(f"/proc/{p.pid}/status") if line.startswith("VmRSS")))
+              assert not open(f"/proc/{p.pid}/task/{p.pid}/children").read().strip()
+          finally:
+              p.terminate()
+              p.wait(timeout=5)'
       - name: Wyoming cold boot and offline restart
         run: bash scripts/boot.sh local:rt
       - name: Push by digest
