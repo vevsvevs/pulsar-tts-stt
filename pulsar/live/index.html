@@ -24,7 +24,7 @@ meter{width:100%;height:13px;accent-color:var(--accent)}
 <p id="err" role="alert"></p>
 <section><label><b>Голосовой канал</b><input id="enabled" type="checkbox" disabled></label>
 <strong id="state">Проверяем подключение…</strong>
-<p>После активации выбранной фразой звук микрофона передаётся в Codex до конца диалога. Используются лимиты вашей подписки.</p>
+<p>После перехода в живой диалог звук микрофона передаётся в Codex до конца диалога. Используются лимиты вашей подписки.</p>
 <hr><label><b>Приветствие Codex</b><input type="checkbox" id="greeting" disabled></label>
 <p>После подключения попросить Codex сказать «Слушаю», если вы ещё не начали говорить. Действует со следующего разговора.</p>
 <hr><b>Завершение при тишине</b>
@@ -39,10 +39,12 @@ meter{width:100%;height:13px;accent-color:var(--accent)}
 <p>Введите код на странице OpenAI. Никому его не передавайте. При необходимости разрешите вход по коду устройства в настройках безопасности ChatGPT.</p></div>
 <button id="auth" disabled>Войти по коду</button></section>
 <section><h2>Колонки Pulsar</h2><ul id="speakers"></ul>
-<p id="hint">После подключения выберите одну из активных фраз в Realtime wake word. Другая фраза останется за Assist.</p>
-<p>Для остановки скажите «Заверши разговор».</p></section>
+<p id="hint">В новой прошивке позовите колонку любой активной фразой и первой репликой скажите «Давай поговорим» или «Let's talk». Остальные запросы обрабатывает Assist.</p>
+<p>Для остановки скажите «Стоп» или «Заверши разговор».</p></section>
 <section><label><b>Подробное журналирование</b><input type="checkbox" id="debug" disabled></label>
-<p>Показывать подключение станций, события речи, перебивания и причины ошибок в журнале приложения Home Assistant. Без аудио, текста разговора, кодов входа и ключей. Строки начинаются с [Realtime], время указано в UTC.</p></section>
+<p>Показывать подключение станций, события речи, перебивания и причины ошибок в журнале приложения Home Assistant. Без аудио, текста разговора, кодов входа и ключей. Строки начинаются с [Realtime], время указано в UTC.</p>
+<div id="history" hidden><a href="./logs" download="pulsar-realtime.log">Скачать последние 500 событий</a>
+<p>Скачайте журнал до отключения диагностики. При отключении, выходе или перезапуске буфер очищается.</p></div></section>
 <script>
 const el=id=>document.getElementById(id);
 let busy=false, editing=false;
@@ -90,6 +92,7 @@ async function sync(action){
   const s=await response.json();
   for(const key of ['enabled','control','greeting','debug']){el(key).checked=s[key];el(key).disabled=false}
   displayUsage(s);
+  el("history").hidden=!s.debug;
   if(action?.startsWith('silence?')){editing=false;el('saved').textContent='Сохранено'}
   if(!editing)el('silence').value=s.silence;
   el('silence').disabled=el('save').disabled=false;

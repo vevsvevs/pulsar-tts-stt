@@ -268,6 +268,56 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
                 await bridge.action(request)
             self.assertEqual(Bridge().silence, 15)
 
+    async def test_link_idle_timeout_resets_on_ping(self):
+        link = Link(None, None)
+        link.noise = Mock()
+        link.noise.decrypt.side_effect = lambda data: data
+        link.send = AsyncMock()
+        frames = iter([b"\0\7\0\0"] * 4 + [b"\xea\x61\0\0"])
+
+        async def frame():
+            await asyncio.sleep(0.035)
+            return next(frames)
+
+        link.frame = frame
+        self.assertEqual(await link.receive(timeout=0.12), (60001, b""))
+        self.assertEqual(link.send.await_count, 4)
+        with self.assertRaises(TimeoutError):
+            await link.receive(timeout=0.005)
+
+    async def test_stop_commands(self):
+        for phrase in (
+            "Стоп!",
+            "Заверши, пожалуйста, разговор",
+            "Завершить разговор.",
+            "Закончи диалог, пожалуйста.",
+        ):
+            call = Call(None, None, 1, None)
+            call.transcript(phrase)
+            self.assertEqual(call.queue.get_nowait()[0], "end")
+        for phrase in (
+            "Почему стоп?",
+            "Стоп музыка",
+            "Не заверши разговор",
+            "Скажи слово стоп",
+        ):
+            call = Call(None, None, 1, None)
+            call.transcript(phrase)
+            self.assertTrue(call.queue.empty())
+
+    async def test_log_window(self):
+        from unittest.mock import patch
+
+        bridge = Bridge()
+        bridge.trace.enabled = True
+        with patch("builtins.print"):
+            for i in range(505):
+                bridge.trace(f"event-{i}")
+        data = (await bridge.logs(None)).text.splitlines()
+        self.assertEqual(len(data), 500)
+        self.assertTrue(data[0].endswith("event-5"))
+        self.assertTrue(data[-1].endswith("event-504"))
+
     async def test_greeting(self):
         client = Mock(call=AsyncMock())
         call = Call(client, None, 1, None, greeting=True)
@@ -280,11 +330,15 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
         call.maybe_greet("t")
         call.maybe_greet("t")
         await call.greet_task
-        client.call.assert_awaited_once_with(
-            "thread/realtime/appendSpeech",
-            {"threadId": "t", "text": "Слушаю."},
-            timeout=4,
-        )
+        client.call.assert_awaited_once()
+        method, args = client.call.await_args.args
+        self.assertEqual(method, "thread/realtime/appendText")
+        self.assertEqual(args["role"], "user")
+        self.assertIn("Слушаю", args["text"])
+        call.check_greeting_audio(bytes(3840))
+        self.assertFalse(call.active)
+        call.check_greeting_audio(b"\x00\x10" * 1920)
+        self.assertTrue(call.active)
         call = Call(client, Mock(play=AsyncMock()), 2, None, greeting=True)
         call.opened = call.started = True
         call.channel = Mock(readyState="open")

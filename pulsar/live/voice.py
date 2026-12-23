@@ -86,6 +86,7 @@ class Call:
         self.silence = silence
         self.speaking = False
         self.greet_task = None
+        self.greeting_until = 0
         self.started = self.opened = self.busy = False
         self.client, self.link, self.session, self.home = client, link, session, home
         self.mic = Microphone()
@@ -125,14 +126,21 @@ class Call:
             self.log("greeting skipped")
             return
         try:
-            self.log("greeting requested")
+            self.log("greeting requested via appendText")
+            self.greeting_until = monotonic() + 4
             await self.client.call(
-                "thread/realtime/appendSpeech",
-                {"threadId": thread, "text": "Слушаю."},
+                "thread/realtime/appendText",
+                {
+                    "threadId": thread,
+                    "role": "user",
+                    "text": "Произнеси вслух только одно слово «Слушаю». Затем дождись моего вопроса.",
+                },
                 timeout=4,
             )
-            self.log("greeting accepted")
+            self.log("greeting request acknowledged")
+
         except Exception as exc:
+            self.greeting_until = 0
             self.log(f"greeting failed={type(exc).__name__}")
 
     async def play(self, pcm):
@@ -158,6 +166,16 @@ class Call:
         self.tail = 0
         self.last = monotonic()
 
+    def check_greeting_audio(self, pcm):
+        # Standalone speech can arrive before a turn marker. Ignore RTP silence.
+        if self.greeting_until and not self.busy and monotonic() < self.greeting_until:
+            samples = memoryview(pcm).cast("h")
+            if samples and (max(samples) > 160 or min(samples) < -160):
+                self.greeting_until = 0
+                self.log("greeting audio before turn marker")
+                self.active = self.busy = True
+                self.tail = monotonic() + 1.5
+
     async def speaker(self, track):
         convert = av.AudioResampler(format="s16", layout="stereo", rate=48000)
         while True:
@@ -165,6 +183,8 @@ class Call:
             for chunk in convert.resample(frame):
                 data = bytes(chunk.planes[0])[: chunk.samples * 4]
                 for start in range(0, len(data), 3840):
+                    if self.greeting_until and not self.active:
+                        self.check_greeting_audio(data[start : start + 3840])
                     if not self.active or monotonic() < self.unmute:
                         continue
                     epoch = self.generation
@@ -195,6 +215,7 @@ class Call:
             "output_audio_buffer.started",
             "output_audio_buffer.stopped",
         ):
+            self.greeting_until = 0
             self.busy = True
             speaker = (
                 "user"
@@ -260,11 +281,13 @@ class Call:
         self.last = monotonic()
         if not text or self.handled:
             return
-        if text.lower().strip(" .,!?") in (
-            "заверши разговор",
-            "закончи разговор",
-            "конец диалога",
+        phrase = " ".join(re.findall(r"\w+", text.casefold()))
+        if re.fullmatch(
+            r"(?:пожалуйста )?(?:стоп|stop|(?:заверши|закончи|прекрати|завершить) (?:пожалуйста )?(?:разговор|диалог|беседу)|конец (?:разговора|диалога))(?: пожалуйста)?",
+            phrase,
         ):
+            self.log("end command recognized")
+            self.handled = True
             self.queue.put_nowait(("end", {}))
         elif self.home and (request := command(text)):
             self.handled = True
@@ -358,6 +381,10 @@ class Call:
                     self.log(f"audio track stopped cause={cause}")
                     raise ConnectionError
                 now = monotonic()
+                if self.greeting_until and now >= self.greeting_until:
+                    self.greeting_until = 0
+                    if not self.busy:
+                        self.log("greeting timeout: no output audio")
                 if self.tail and now >= self.tail:
                     await self.finish()
                 if self.channel.readyState == "open":

@@ -160,7 +160,7 @@ class Bridge:
             self.links[name] = link
             self.trace(f"{name} Noise subscribed")
             while self.ready():
-                kind, raw = await asyncio.wait_for(link.receive(), 320)
+                kind, raw = await link.receive(timeout=320)
                 session, pcm = fields(raw)
                 if not session:
                     raise ValueError
@@ -307,6 +307,7 @@ class Bridge:
                     await self.client.start()
                     await self.client.logout()
                     self.client.usage = None
+                    self.trace.lines.clear()
                     self.logged = self.enabled = False
                 elif action in ("on", "off"):
                     self.enabled = action == "on"
@@ -316,6 +317,8 @@ class Bridge:
                     self.silence = silence
                 elif action in ("debug-on", "debug-off"):
                     self.trace.enabled = action == "debug-on"
+                    if not self.trace.enabled:
+                        self.trace.lines.clear()
                     self.trace(f"diagnostics enabled stations={len(self.links)}")
                 elif action in ("greet-on", "greet-off"):
                     self.greeting = action == "greet-on"
@@ -342,6 +345,15 @@ class Bridge:
                 if not preference:
                     self.changed.set()
         return web.json_response({})
+
+    async def logs(self, request):
+        return web.Response(
+            text="\n".join(self.trace.lines) + "\n",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": 'attachment; filename="pulsar-realtime.log"',
+            },
+        )
 
     async def status(self, request):
         login = self.client.login or {}
@@ -401,5 +413,6 @@ if __name__ == "__main__":
     app.cleanup_ctx.append(bridge.lifespan)
     app.router.add_get("/", index)
     app.router.add_get("/status", bridge.status)
+    app.router.add_get("/logs", bridge.logs)
     app.router.add_post("/{name}", bridge.action)
     web.run_app(app, host="0.0.0.0", port=8099, access_log=None)

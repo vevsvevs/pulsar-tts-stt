@@ -1,5 +1,6 @@
 """Log only local labels, numeric codes and known protocol states. Never dump a payload."""
 
+from collections import deque
 from datetime import datetime, timezone
 
 # Free-form errors may include SDP, credentials or conversation text.
@@ -55,8 +56,11 @@ def reason(payload):
 class Trace:
     def __init__(self, enabled=False):
         self.enabled = enabled
+        self.lines = deque(maxlen=500)
 
     def __call__(self, event):
         if self.enabled:
             now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-            print(f"[Realtime] {now} {event}", flush=True)
+            line = f"[Realtime] {now} {event}"
+            self.lines.append(line)
+            print(line, flush=True)

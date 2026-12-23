@@ -78,9 +78,11 @@ class Link:
         async with asyncio.timeout(1):
             await self.writer.drain()
 
-    async def receive(self):
+    async def receive(self, timeout=None):
         while True:
-            raw = self.noise.decrypt(await self.frame())
+            # A ping is link activity even if no voice session is running.
+            async with asyncio.timeout(timeout):
+                raw = self.noise.decrypt(await self.frame())
             kind, size = struct.unpack(">HH", raw[:4])
             if len(raw) != size + 4:
                 raise ValueError
