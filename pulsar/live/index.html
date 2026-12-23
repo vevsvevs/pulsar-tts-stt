@@ -13,6 +13,11 @@ button{color:light-dark(white,#11242a);background:var(--accent);border:0;font:in
 a,strong,output{color:var(--accent)}output{display:block;font: bold 1.6rem monospace;margin:14px 0}
 ul{list-style:none;padding:0;margin:0}li{padding-top:12px;overflow-wrap:anywhere}
 #err{color:light-dark(#a33c0c,#ffb591)}hr{border:0;border-bottom:1px solid #8899aa44;margin:18px 0}
+#silence{font:inherit;width:4.2em;height:auto;padding:5px;border:1px solid #8199ad88;border-radius:8px}
+#save{padding:6px 12px;margin:0;font-size:.9rem}
+#timer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+meter{width:100%;height:13px;accent-color:var(--accent)}
+#limits>div{margin-top:14px}#limits p{font-size:.84rem}
 </style>
 <small>PULSAR COMPANION · REALTIME</small>
 <h1>Живой разговор</h1>
@@ -22,9 +27,14 @@ ul{list-style:none;padding:0;margin:0}li{padding-top:12px;overflow-wrap:anywhere
 <p>После активации выбранной фразой звук микрофона передаётся в Codex до конца диалога. Используются лимиты вашей подписки.</p>
 <hr><label><b>Приветствие Codex</b><input type="checkbox" id="greeting" disabled></label>
 <p>После подключения попросить Codex сказать «Слушаю», если вы ещё не начали говорить. Действует со следующего разговора.</p>
+<hr><b>Завершение при тишине</b>
+<form id="timer"><label><input id="silence" type="number" min="5" max="120" required disabled> секунд</label>
+<button id="save" disabled>Сохранить</button><span id="saved" role="status"></span></form>
+<p>От 5 до 120 секунд после ответа. Пока вы или Codex говорите, отсчёт приостановлен. Изменение действует со следующего разговора.</p>
 <hr><label><b>Управление освещением</b><input type="checkbox" id="control" disabled></label>
 <p>Разрешить всем, кто говорит с колонкой, передавать прямые команды света в Assist. Например, «Выключи свет на кухне». Включение действует со следующего разговора.</p></section>
 <section><h2>Аккаунт ChatGPT</h2><p id="account"></p>
+<div id="usage" hidden><div id="limits"></div><hr><label><b>Кредиты</b><strong id="balance"></strong></label><p id="updated"></p></div>
 <div id="device" hidden><output id="code"></output><a target="_blank" rel="noopener noreferrer" id="link">Открыть страницу входа ChatGPT ↗</a>
 <p>Введите код на странице OpenAI. Никому его не передавайте. При необходимости разрешите вход по коду устройства в настройках безопасности ChatGPT.</p></div>
 <button id="auth" disabled>Войти по коду</button></section>
@@ -35,9 +45,41 @@ ul{list-style:none;padding:0;margin:0}li{padding-top:12px;overflow-wrap:anywhere
 <p>Показывать подключение станций, события речи, перебивания и причины ошибок в журнале приложения Home Assistant. Без аудио, текста разговора, кодов входа и ключей. Строки начинаются с [Realtime], время указано в UTC.</p></section>
 <script>
 const el=id=>document.getElementById(id);
-let busy=false;
+let busy=false, editing=false;
+function displayUsage(s){
+ el('usage').hidden=!s.logged;
+ const data=s.usage;
+ el('limits').replaceChildren();
+ el('balance').textContent='Нет данных';
+ if(!data){
+  el('updated').textContent=s.enabled?'Ожидаем данные от Codex':'Включите голосовой канал для проверки лимитов';
+  return;
+ }
+ for(const w of data.windows){
+  const block=document.createElement('div'), label=document.createElement('label');
+  const duration=w.minutes===10080?'Неделя':w.minutes>0?(w.minutes%60?w.minutes+' мин':w.minutes/60+' ч'):(w.key==='primary'?'Основной':'Дополнительный');
+  const remaining=document.createElement('strong');
+  remaining.textContent='Осталось '+w.remaining.toLocaleString('ru-RU')+' %';
+  label.append(duration,remaining);
+  const bar=document.createElement('meter');
+  bar.max=100;bar.value=w.remaining;bar.setAttribute('aria-label',duration);
+  block.append(label,bar);
+  if(w.reset){
+   const reset=document.createElement('p');
+   reset.textContent='Обновление '+new Date(w.reset*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+   block.append(reset);
+  }
+  el('limits').append(block);
+ }
+ if(!data.windows.length)el('limits').textContent='Codex не передал данные о лимитах';
+ el('balance').textContent=data.unlimited?'Без ограничений':data.balance??(data.hasCredits?'Доступны':data.hasCredits===false?'Нет':'Нет данных');
+ el('updated').textContent='Данные на '+new Date(data.updated*1000).toLocaleString('ru-RU')+(s.enabled?'':' · обновление приостановлено');
+}
 async function sync(action){
- if(busy)return;
+ if(busy){
+  if(action)el('err').textContent='Запрос ещё выполняется. Повторите изменение.';
+  return;
+ }
  busy=true;
  try{
   if(action){
@@ -47,6 +89,10 @@ async function sync(action){
   const response=await fetch('./status',{cache:'no-store'});
   const s=await response.json();
   for(const key of ['enabled','control','greeting','debug']){el(key).checked=s[key];el(key).disabled=false}
+  displayUsage(s);
+  if(action?.startsWith('silence?')){editing=false;el('saved').textContent='Сохранено'}
+  if(!editing)el('silence').value=s.silence;
+  el('silence').disabled=el('save').disabled=false;
   el('err').textContent=s.error;
   el('state').textContent=!s.enabled?'Выключен':s.ready?'Готов к подключению':s.logged?'Ожидание Codex':'Требуется вход';
   el('account').textContent=s.logged?'Вход выполнен':s.code?'Ожидается подтверждение':'Нет активного входа';
@@ -65,6 +111,8 @@ async function sync(action){
  }catch{el('err').textContent='Не удалось выполнить запрос. Проверьте подключение и повторите попытку.'}
  finally{busy=false}
 }
+el('silence').oninput=()=>{editing=true;el('saved').textContent=''};
+el('timer').onsubmit=e=>{e.preventDefault();sync('silence?seconds='+el('silence').valueAsNumber)};
 el('enabled').onchange=e=>sync(e.target.checked?'on':'off');
 el('control').onchange=e=>sync(e.target.checked?'allow':'deny');
 el('debug').onchange=e=>sync(e.target.checked?'debug-on':'debug-off');

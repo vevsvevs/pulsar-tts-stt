@@ -55,6 +55,8 @@ class Bridge:
         self.trace = self.client.trace
         self.trace.enabled = cfg.get("debug", False)
         self.greeting = cfg.get("greeting", True)
+        self.silence = cfg.get("silence", 30)
+        self.recheck = False
         self.logged = False
         self.valid = False
         self.first = True
@@ -177,6 +179,7 @@ class Bridge:
                         trace=self.trace,
                         station=name,
                         greeting=self.greeting,
+                        silence=self.silence,
                     )
                     call.log("station start")
                     task = asyncio.create_task(self.dialog(call))
@@ -206,13 +209,20 @@ class Bridge:
         try:
             await call.run()
         except Exception as exc:
-            call.log(f"failure={type(exc).__name__} retry=60s")
+            call.log(f"failure={type(exc).__name__} rechecking Codex")
             print("Codex realtime:", type(exc).__name__)
-            self.error = "Сеанс Codex прерван. Повторная проверка через минуту"
-            self.valid = False
-            self.retry = monotonic() + 60
-            call.link.writer.close()
+            # A failed call does not imply a failed account or a broken Noise link.
+            self.recheck = True
             self.changed.set()
+            if call.link.session == call.session:
+                try:
+                    await call.play(b"")
+                    await call.play(b"\2")
+                except (OSError, TimeoutError):
+                    call.link.writer.close()
+                finally:
+                    if call.link.session == call.session:
+                        call.link.session = 0
 
     async def refresh(self):
         check_saved = self.first and (self.client.home / "auth.json").exists()
@@ -230,12 +240,15 @@ class Bridge:
         self.logged = (result.get("account") or {}).get("type") == "chatgpt"
         if self.logged:
             self.client.login = None
+        else:
+            self.client.usage = None
         if not self.logged or not self.enabled:
             await self.close()
             if not self.enabled and not self.client.login:
                 await self.client.stop()
             return
-        if not self.valid or monotonic() - self.checked > 55:
+        if self.recheck or not self.valid or monotonic() - self.checked > 55:
+            self.recheck = False
             self.valid = await self.client.available()
             self.checked = monotonic()
         if not self.valid:
@@ -270,7 +283,18 @@ class Bridge:
             raise web.HTTPForbidden()
         action = request.match_info["name"]
         async with self.lock:
-            preference = action in ("debug-on", "debug-off", "greet-on", "greet-off")
+            silence = None
+            if action == "silence":
+                value = request.query.get("seconds", "")
+                if not re.fullmatch(r"[0-9]{1,3}", value) or not 5 <= int(value) <= 120:
+                    raise web.HTTPBadRequest()
+                silence = int(value)
+            preference = action == "silence" or action in (
+                "debug-on",
+                "debug-off",
+                "greet-on",
+                "greet-off",
+            )
             if not preference:
                 self.retry = 0
             try:
@@ -282,11 +306,14 @@ class Bridge:
                     await self.close()
                     await self.client.start()
                     await self.client.logout()
+                    self.client.usage = None
                     self.logged = self.enabled = False
                 elif action in ("on", "off"):
                     self.enabled = action == "on"
                     if not self.enabled:
                         await self.close()
+                elif silence is not None:
+                    self.silence = silence
                 elif action in ("debug-on", "debug-off"):
                     self.trace.enabled = action == "debug-on"
                     self.trace(f"diagnostics enabled stations={len(self.links)}")
@@ -304,6 +331,7 @@ class Bridge:
                             "control": self.control,
                             "debug": self.trace.enabled,
                             "greeting": self.greeting,
+                            "silence": self.silence,
                         }
                     )
                 )
@@ -323,6 +351,8 @@ class Bridge:
                 "control": self.control,
                 "debug": self.trace.enabled,
                 "greeting": self.greeting,
+                "silence": self.silence,
+                "usage": self.client.usage if self.logged else None,
                 "logged": self.logged,
                 "ready": self.ready(),
                 "error": self.error,

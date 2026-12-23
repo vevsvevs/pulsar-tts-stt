@@ -181,6 +181,93 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(call.active)
 
+    async def test_turn_done_before_barge(self):
+        # Both captured failures had turn.done 9–11 ms before turn.created.
+        link = Mock(play=AsyncMock())
+        call = Call(None, link, 2, None, silence=10)
+        call.channel = Mock(readyState="open")
+        await call.event(
+            {"type": "turn.created", "turn": {"role": "assistant", "id": "a"}}
+        )
+        self.assertFalse(call.idle(call.last + 80))
+        await call.event(
+            {"type": "turn.done", "turn": {"role": "assistant", "id": "a"}}
+        )
+        await call.event({"type": "turn.created", "turn": {"role": "user", "id": "b"}})
+        call.channel.send.assert_not_called()
+        link.play.assert_awaited_once_with(2, b"")
+        self.assertFalse(call.idle(call.last + 15))
+        await call.event({"type": "turn.done", "turn": {"role": "user", "id": "b"}})
+        await call.event(
+            {"type": "turn.created", "turn": {"role": "assistant", "id": "c"}}
+        )
+        self.assertTrue(call.active)
+        await call.finish()
+        self.assertFalse(call.idle(call.last + 9))
+        self.assertTrue(call.idle(call.last + 10))
+
+    async def test_failed_call_preserves_subscription(self):
+        bridge = Bridge()
+        bridge.enabled = bridge.logged = bridge.valid = True
+        bridge.client = Mock(alive=True, login=None)
+        bridge.client.start = AsyncMock()
+        bridge.client.call = AsyncMock(return_value={"account": {"type": "chatgpt"}})
+        bridge.client.available = AsyncMock(return_value=True)
+        bridge.discover = AsyncMock()
+        bridge.first = False
+        link = Mock(session=2, play=AsyncMock())
+        bridge.links["station"] = link
+        call = Call(None, link, 2, None)
+        call.run = AsyncMock(side_effect=ConnectionError())
+        await bridge.dialog(call)
+        self.assertEqual(
+            [c.args for c in link.play.await_args_list], [(2, b""), (2, b"\2")]
+        )
+        self.assertEqual(link.session, 0)
+        self.assertEqual(bridge.retry, 0)
+        self.assertTrue(bridge.changed.is_set())
+        await bridge.refresh()
+        self.assertTrue(bridge.ready())
+        link.writer.close.assert_not_called()
+        bridge.client.available.assert_awaited_once()
+
+    async def test_limits_and_credits(self):
+        client = Codex(asyncio.Event())
+        limits = {
+            "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 123},
+            "secondary": {"usedPercent": 20},
+            "credits": {"hasCredits": True, "balance": "12.50"},
+        }
+        client.call = AsyncMock(return_value={"rateLimits": limits})
+        self.assertTrue(await client.available())
+        self.assertEqual([w["remaining"] for w in client.usage["windows"]], [0, 80])
+        self.assertEqual(client.usage["windows"][0]["reset"], 123)
+        self.assertEqual(client.usage["balance"], "12.50")
+        limits["credits"] = None
+        self.assertFalse(await client.available())
+        self.assertIsNone(client.usage["balance"])
+
+    async def test_silence_preference(self):
+        from unittest.mock import patch
+        from aiohttp import web
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("server.SETTINGS", Path(tmp) / "settings.json"),
+        ):
+            bridge = Bridge()
+            request = Mock(
+                headers={"X-Pulsar": "1"},
+                match_info={"name": "silence"},
+                query={"seconds": "15"},
+            )
+            await bridge.action(request)
+            self.assertEqual(Bridge().silence, 15)
+            request.query["seconds"] = "0"
+            with self.assertRaises(web.HTTPBadRequest):
+                await bridge.action(request)
+            self.assertEqual(Bridge().silence, 15)
+
     async def test_greeting(self):
         client = Mock(call=AsyncMock())
         call = Call(client, None, 1, None, greeting=True)
@@ -189,6 +276,7 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
         call.maybe_greet("t")
         self.assertIsNone(call.greet_task)
         call.started = True
+        call.mic.feed(bytes(16000))
         call.maybe_greet("t")
         call.maybe_greet("t")
         await call.greet_task

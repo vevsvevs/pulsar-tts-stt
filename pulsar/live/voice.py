@@ -69,11 +69,22 @@ def command(text):
 
 class Call:
     def __init__(
-        self, client, link, session, home, *, trace=None, station="", greeting=False
+        self,
+        client,
+        link,
+        session,
+        home,
+        *,
+        trace=None,
+        station="",
+        greeting=False,
+        silence=30,
     ):
         self.trace = trace
         self.station = station
         self.greeting = greeting
+        self.silence = silence
+        self.speaking = False
         self.greet_task = None
         self.started = self.opened = self.busy = False
         self.client, self.link, self.session, self.home = client, link, session, home
@@ -103,16 +114,12 @@ class Call:
             self.greet_task = asyncio.create_task(self.greet(thread))
 
     async def greet(self, thread):
-        # Wait for queued microphone audio and the provider's first speech events.
-        deadline = monotonic() + 3
-        while len(self.mic.buffer) > 3200 and monotonic() < deadline and not self.busy:
-            await asyncio.sleep(0.05)
+        # Continuous PCM includes silence. Only provider speech events mark activity.
         await asyncio.sleep(0.5)
         if (
             self.busy
             or self.active
             or self.generation
-            or monotonic() >= deadline
             or self.channel.readyState != "open"
         ):
             self.log("greeting skipped")
@@ -135,7 +142,10 @@ class Call:
         if interrupt:
             self.retired.update(self.ids)
             self.unmute = monotonic() + 0.12
-            if self.active and self.channel.readyState == "open":
+            # After turn.done only the local playout tail is active.
+            if self.active and self.tail:
+                self.log("turn complete, flush only")
+            elif self.active and self.channel.readyState == "open":
                 self.log("send response.cancel")
                 self.channel.send('{"type":"response.cancel"}')
             self.log("flush playback")
@@ -205,11 +215,15 @@ class Call:
         if kind == "input_audio_buffer.speech_started" or (
             user and kind == "turn.created"
         ):
+            self.speaking = True
             self.generation += 1
             self.handled = False
             if self.action:
                 self.action.cancel()
             await self.finish(True)
+        elif kind == "input_audio_buffer.speech_stopped":
+            self.speaking = False
+            self.last = monotonic()
         elif user and kind == "turn.done":
             self.transcript(part.get("transcript") or data.get("transcript"))
         elif ident and ident in self.retired:
@@ -221,6 +235,7 @@ class Call:
                 await self.finish()
             if ident:
                 self.ids.add(ident)
+            self.speaking = False
             self.active = True
             self.last = monotonic()
         elif kind == "response.cancelled" or part.get("status") in (
@@ -236,7 +251,11 @@ class Call:
         ):
             self.tail = monotonic() + 0.24
 
+    def idle(self, now):
+        return not (self.active or self.speaking) and now - self.last >= self.silence
+
     def transcript(self, text):
+        self.speaking = False
         self.busy = True
         self.last = monotonic()
         if not text or self.handled:
@@ -342,13 +361,15 @@ class Call:
                 if self.tail and now >= self.tail:
                     await self.finish()
                 if self.channel.readyState == "open":
+                    if not connected:
+                        self.last = now
                     connected = True
                 elif connected or now > deadline:
                     self.log(
                         f"channel {'lost' if connected else 'timeout'} state={self.channel.readyState}"
                     )
                     raise ConnectionError
-                if now - self.last > (60 if self.active else 30):
+                if connected and self.idle(now) and self.queue.empty():
                     self.log("idle timeout")
                     break
                 try:
@@ -373,6 +394,7 @@ class Call:
                     "input",
                 ):
                     self.busy = True
+                    self.last = monotonic()
                 elif kind == "transcript/done" and args.get("role") in (
                     "user",
                     "input",

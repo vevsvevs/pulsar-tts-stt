@@ -4,5 +4,5 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: -r /opt/live/requir
 COPY live/install.py /opt/live/
 RUN python /opt/live/install.py && codex --version
 COPY live/ /opt/live/
-LABEL io.hass.version="1.0.1-rt.4" org.opencontainers.image.title="Pulsar Companion Realtime"
+LABEL io.hass.version="1.0.1-rt.5" org.opencontainers.image.title="Pulsar Companion Realtime"
 ENTRYPOINT ["python", "/opt/live/start.py"]

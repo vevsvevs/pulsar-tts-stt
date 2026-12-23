@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 from diagnostics import Trace, reason
 
@@ -10,6 +11,7 @@ from diagnostics import Trace, reason
 class Codex:
     def __init__(self, changed, home=Path("/data/realtime")):
         self.trace = Trace()
+        self.usage = None
         self.home = home
         self.changed = changed
         self.pending = {}
@@ -165,6 +167,26 @@ class Codex:
         data = await self.call("account/rateLimits/read")
         limit = data["rateLimits"]
         credits = limit.get("credits") or {}
+        windows = []
+        for key in ("primary", "secondary"):
+            window = limit.get(key) or {}
+            used = window.get("usedPercent")
+            if isinstance(used, (int, float)):
+                windows.append(
+                    {
+                        "key": key,
+                        "remaining": max(0, min(100, 100 - used)),
+                        "minutes": window.get("windowDurationMins"),
+                        "reset": window.get("resetsAt"),
+                    }
+                )
+        self.usage = {
+            "windows": windows,
+            "updated": int(time.time()),
+            "balance": credits.get("balance"),
+            "unlimited": credits.get("unlimited"),
+            "hasCredits": credits.get("hasCredits"),
+        }
         if credits.get("hasCredits") or credits.get("unlimited"):
             return True
         return all(
