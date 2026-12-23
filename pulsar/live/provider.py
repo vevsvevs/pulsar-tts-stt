@@ -149,6 +149,9 @@ class Codex:
     async def available(self):
         data = await self.call("account/rateLimits/read")
         limit = data["rateLimits"]
+        credits = limit.get("credits") or {}
+        if credits.get("hasCredits") or credits.get("unlimited"):
+            return True
         return all(
             (limit.get(key) or {}).get("usedPercent", 0) < 100
             for key in ("primary", "secondary")
