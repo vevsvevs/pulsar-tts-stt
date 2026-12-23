@@ -55,6 +55,8 @@ class Bridge:
         self.trace = self.client.trace
         self.trace.enabled = cfg.get("debug", False)
         self.greeting = cfg.get("greeting", True)
+        self.gain = cfg.get("gain", 3)
+        self.duck = cfg.get("duck", True)
         self.silence = cfg.get("silence", 30)
         self.recheck = False
         self.logged = False
@@ -180,12 +182,14 @@ class Bridge:
                         station=name,
                         greeting=self.greeting,
                         silence=self.silence,
+                        gain=self.gain,
+                        duck=self.duck,
                     )
-                    call.log("station start")
+                    call.log(f"station start gain_db={self.gain} duck={self.duck}")
                     task = asyncio.create_task(self.dialog(call))
                 elif session == link.session and call:
                     if kind == 60002:
-                        call.mic.feed(pcm)
+                        call.feed(pcm)
                     elif kind == 60004:
                         call.log("station stop")
                         link.session = 0
@@ -289,7 +293,12 @@ class Bridge:
                 if not re.fullmatch(r"[0-9]{1,3}", value) or not 5 <= int(value) <= 120:
                     raise web.HTTPBadRequest()
                 silence = int(value)
-            preference = action == "silence" or action in (
+            if action == "audio":
+                gain = request.query.get("gain")
+                duck = request.query.get("duck")
+                if gain not in ("0", "3", "6", "9") or duck not in ("0", "1"):
+                    raise web.HTTPBadRequest()
+            preference = action in ("silence", "audio") or action in (
                 "debug-on",
                 "debug-off",
                 "greet-on",
@@ -313,6 +322,9 @@ class Bridge:
                     self.enabled = action == "on"
                     if not self.enabled:
                         await self.close()
+                elif action == "audio":
+                    self.gain = int(gain)
+                    self.duck = duck == "1"
                 elif silence is not None:
                     self.silence = silence
                 elif action in ("debug-on", "debug-off"):
@@ -334,6 +346,8 @@ class Bridge:
                             "control": self.control,
                             "debug": self.trace.enabled,
                             "greeting": self.greeting,
+                            "gain": self.gain,
+                            "duck": self.duck,
                             "silence": self.silence,
                         }
                     )
@@ -363,6 +377,8 @@ class Bridge:
                 "control": self.control,
                 "debug": self.trace.enabled,
                 "greeting": self.greeting,
+                "gain": self.gain,
+                "duck": self.duck,
                 "silence": self.silence,
                 "usage": self.client.usage if self.logged else None,
                 "logged": self.logged,

@@ -3,6 +3,9 @@
 import asyncio
 import json
 import re
+import math
+from array import array
+from functools import lru_cache
 from fractions import Fraction
 from time import monotonic
 
@@ -14,6 +17,28 @@ from aiortc import (
     RTCPeerConnection,
     RTCSessionDescription,
 )
+
+
+PACKET = 1920  # 10 ms at 48 kHz stereo S16LE
+
+
+@lru_cache(maxsize=5)
+def gain_table(db):
+    factor = 10 ** (db / 20)
+    # Linear to -3 dBFS, then smoothly approach full scale without wrapping.
+    def sample(i):
+        x = i * factor
+        if abs(x) <= 23000:
+            return round(x)
+        return round(math.copysign(23000 + 9767 * math.tanh((abs(x) - 23000) / 9767), x))
+    return array("h", (sample(i) for i in range(-32768, 32768)))
+
+
+def amplify(pcm, db):
+    if not db:
+        return pcm
+    table = gain_table(db)
+    return array("h", (table[x + 32768] for x in memoryview(pcm).cast("h"))).tobytes()
 
 
 class Microphone(AudioStreamTrack):
@@ -79,11 +104,16 @@ class Call:
         station="",
         greeting=False,
         silence=30,
+        gain=0,
+        duck=True,
     ):
         self.trace = trace
         self.station = station
         self.greeting = greeting
         self.silence = silence
+        self.gain = gain
+        self.duck = duck
+        self.loud_samples = self.duck_until = 0
         self.speaking = False
         self.greet_task = None
         self.greeting_until = 0
@@ -144,10 +174,28 @@ class Call:
             self.greeting_until = 0
             self.log(f"greeting failed={type(exc).__name__}")
 
+    def feed(self, pcm):
+        self.mic.feed(pcm)
+        if not (self.duck and self.sent and self.active):
+            self.loud_samples = 0
+            return
+        # A local energy gate may hear echo. Never cancel a turn based on it.
+        samples = memoryview(pcm).cast("h")
+        if sum(x * x for x in samples) < len(samples) * 650 ** 2:
+            self.loud_samples = 0
+            return
+        self.loud_samples += len(samples)
+        if self.loud_samples >= 960:
+            now = monotonic()
+            if now >= self.duck_until:
+                self.log("local duck")
+            self.duck_until = now + 0.22
+
     async def play(self, pcm):
         await self.link.play(self.session, pcm)
 
     async def finish(self, interrupt=False):
+        self.duck_until = self.loud_samples = 0
         if interrupt:
             self.retired.update(self.ids)
             self.unmute = monotonic() + 0.12
@@ -157,7 +205,8 @@ class Call:
             elif self.active and self.channel.readyState == "open":
                 self.log("send response.cancel")
                 self.channel.send('{"type":"response.cancel"}')
-            self.log("flush playback")
+            self.active = False
+            self.log(f"flush playback mic_queue_ms={len(self.mic.buffer) // 32}")
             await self.play(b"")
         elif self.sent:
             self.log("playback ended")
@@ -183,17 +232,19 @@ class Call:
             frame = await track.recv()
             for chunk in convert.resample(frame):
                 data = bytes(chunk.planes[0])[: chunk.samples * 4]
-                for start in range(0, len(data), 3840):
+                for start in range(0, len(data), PACKET):
                     if self.greeting_until and not self.active:
-                        self.check_greeting_audio(data[start : start + 3840])
+                        self.check_greeting_audio(data[start : start + PACKET])
                     if not self.active or monotonic() < self.unmute:
                         continue
                     epoch = self.generation
                     await asyncio.sleep(max(0, self.next - monotonic()))
                     if epoch != self.generation or not self.active:
                         continue
-                    pcm = data[start : start + 3840]
-                    self.next = max(self.next + len(pcm) / 192000, monotonic() + 0.018)
+                    pcm = data[start : start + PACKET]
+                    pcm = amplify(pcm, -18 if monotonic() < self.duck_until else self.gain)
+                    duration = len(pcm) / 192000
+                    self.next = max(self.next + duration, monotonic() + duration * 0.85)
                     if not self.sent:
                         self.log("playback started")
                     self.sent = True
@@ -300,6 +351,10 @@ class Call:
         except (OSError, RuntimeError, TimeoutError):
             self.log("end_conversation unavailable")
             return
+        if not accepted:
+            self.log("handoff completed without end_conversation")
+        elif epoch != self.generation:
+            self.log("stale end_conversation ignored")
         if accepted and epoch == self.generation:
             self.queue.put_nowait(("end", epoch))
 
@@ -349,7 +404,9 @@ class Call:
             self.client.events[thread] = self.queue
             prompt = (
                 "Общайся естественно и кратко на русском языке. Для явной просьбы завершить беседу или прощания "
-                "делегируй Codex вызов end_conversation, сохрани точные слова пользователя. "
+                "сразу, первым действием, делегируй Codex вызов end_conversation. "
+                "Передай точные слова пользователя. Например, «Заверши разговор» и «Ну всё, спасибо, пока» "
+                "требуют немедленной делегации. Не отвечай голосом и не обещай завершение. "
                 "Не делегируй отдельные Стоп и Хватит, цитаты, отрицания, команды устройствам "
                 "или любые другие запросы. "
                 "Не утверждай, что изменил состояние дома. "
@@ -440,14 +497,17 @@ class Call:
                     item = args["item"]
                     key = item.get("handoff_id")
                     text = item.get("input_transcript")
+                    self.log("Realtime handoff received")
                     if (isinstance(key, str) and key and key not in self.handoffs
                             and isinstance(text, str) and 0 < len(text.strip()) <= 1024
                             and (self.delegation is None or self.delegation.done())):
                         self.handoffs.add(key)
-                        self.log("Realtime handoff received")
+                        self.log("end_conversation decision started")
                         self.delegation = asyncio.create_task(
                             self.delegate(text, self.generation)
                         )
+                    else:
+                        self.log("handoff ignored: invalid, duplicate or busy")
                 elif (
                     kind == "itemAdded"
                     and args["item"].get("type") == "response.cancelled"

@@ -169,6 +169,23 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
             await self.handshake(True)
             await self.handshake(False)
 
+    def test_gain_and_duck(self):
+        from array import array
+        from voice import amplify
+        raw = array("h", [-32768, -1000, 0, 1000, 32767]).tobytes()
+        self.assertEqual(amplify(raw, 0), raw)
+        out = list(memoryview(amplify(raw, 6)).cast("h"))
+        self.assertEqual(out[1:4], [-1995, 0, 1995])
+        self.assertTrue(-32768 <= out[0] < -30000 < 30000 < out[-1] <= 32767)
+        call = Call(None, None, 1, None)
+        call.sent = call.active = True
+        call.feed(bytes(1920))
+        self.assertFalse(call.duck_until)
+        call.feed(array("h", [1000, -1000] * 480).tobytes())
+        self.assertTrue(call.duck_until)
+        self.assertTrue(call.active)
+        self.assertTrue(call.queue.empty())
+
     async def test_barge(self):
         link = Mock(play=AsyncMock())
         call = Call(None, link, 9, None)
@@ -266,6 +283,14 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
             )
             await bridge.action(request)
             self.assertEqual(Bridge().silence, 15)
+            audio = Mock(headers={"X-Pulsar": "1"}, match_info={"name": "audio"},
+                         query={"gain": "6", "duck": "0"})
+            await bridge.action(audio)
+            self.assertEqual((Bridge().gain, Bridge().duck), (6, False))
+            audio.query["gain"] = "30"
+            with self.assertRaises(web.HTTPBadRequest):
+                await bridge.action(audio)
+            self.assertEqual(Bridge().gain, 6)
             request.query["seconds"] = "0"
             with self.assertRaises(web.HTTPBadRequest):
                 await bridge.action(request)
@@ -461,7 +486,7 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
                 )
 
         async def play(sid, pcm):
-            if len(pcm) == 3840 and sid == 42:
+            if len(pcm) == 1920 and sid == 42:
                 received.set()
 
         client.call = rpc

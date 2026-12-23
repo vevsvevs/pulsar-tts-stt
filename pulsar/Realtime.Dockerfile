@@ -7,5 +7,5 @@ COPY live/ /opt/live/
 RUN sed -i 's/^NAME = .*/NAME = "Pulsar TTS Realtime"/' /app/output_mode.py && \
     sed -i 's/^NAME = .*/NAME = "Pulsar STT Realtime"/' /app/recognition.py && \
     python -c 'import output_mode, recognition; assert output_mode.NAME == "Pulsar TTS Realtime" and recognition.NAME == "Pulsar STT Realtime"'
-LABEL io.hass.version="1.0.1-rt.8" org.opencontainers.image.title="Pulsar Companion Realtime"
+LABEL io.hass.version="1.0.1-rt.9" org.opencontainers.image.title="Pulsar Companion Realtime"
 ENTRYPOINT ["python", "/opt/live/start.py"]

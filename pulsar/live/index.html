@@ -13,13 +13,13 @@ button{color:light-dark(white,#11242a);background:var(--accent);border:0;font:in
 a,strong,output{color:var(--accent)}output{display:block;font: bold 1.6rem monospace;margin:14px 0}
 ul{list-style:none;padding:0;margin:0}li{padding-top:12px;overflow-wrap:anywhere}
 #err{color:light-dark(#a33c0c,#ffb591)}hr{border:0;border-bottom:1px solid #8899aa44;margin:18px 0}
-#silence{font:inherit;width:4.2em;height:auto;padding:5px;border:1px solid #8199ad88;border-radius:8px}
-#save{padding:6px 12px;margin:0;font-size:.9rem}
-#timer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+#gain,#silence{font:inherit;width:4.2em;height:auto;padding:5px;border:1px solid #8199ad88;border-radius:8px}
+#audioSave,#save{padding:6px 12px;margin:0;font-size:.9rem}
+#audioForm,#timer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
 meter{width:100%;height:13px;accent-color:var(--accent)}
 #limits>div{margin-top:14px}#limits p{font-size:.84rem}
 </style>
-<small>PULSAR COMPANION · REALTIME</small>
+<small>PULSAR COMPANION · REALTIME · 1.0.1-rt.9</small>
 <h1>Живой разговор</h1>
 <p id="err" role="alert"></p>
 <section><label><b>Голосовой канал</b><input id="enabled" type="checkbox" disabled></label>
@@ -27,6 +27,12 @@ meter{width:100%;height:13px;accent-color:var(--accent)}
 <p>После перехода в живой диалог звук микрофона передаётся в Codex до конца диалога. Используются лимиты вашей подписки.</p>
 <hr><label><b>Приветствие Codex</b><input type="checkbox" id="greeting" disabled></label>
 <p>После подключения попросить Codex сказать «Слушаю», если вы ещё не начали говорить. Действует со следующего разговора.</p>
+<hr><b>Звук Realtime</b>
+<form id="audioForm">
+<label>Усиление <select id="gain" disabled style="width:auto"><option value="0">0 дБ</option><option value="3">+3 дБ</option><option value="6">+6 дБ</option><option value="9">+9 дБ</option></select></label>
+<label>Раннее приглушение <input id="duck" type="checkbox" disabled></label>
+<button id="audioSave" disabled>Сохранить</button><span id="audioSaved" role="status"></span></form>
+<p>Со следующего разговора. Если звук приглушается от эха или шума, отключите раннее приглушение. Обычное перебивание сохранится.</p>
 <hr><b>Завершение при тишине</b>
 <form id="timer"><label><input id="silence" type="number" min="5" max="120" required disabled> секунд</label>
 <button id="save" disabled>Сохранить</button><span id="saved" role="status"></span></form>
@@ -47,7 +53,7 @@ meter{width:100%;height:13px;accent-color:var(--accent)}
 <p>Скачайте журнал до отключения диагностики. При отключении, выходе или перезапуске буфер очищается.</p></div></section>
 <script>
 const el=id=>document.getElementById(id);
-let busy=false, editing=false;
+let audioEditing=false, busy=false, editing=false;
 function displayUsage(s){
  el('usage').hidden=!s.logged;
  const data=s.usage;
@@ -92,6 +98,9 @@ async function sync(action){
   const s=await response.json();
   for(const key of ['enabled','control','greeting','debug']){el(key).checked=s[key];el(key).disabled=false}
   displayUsage(s);
+  if(action?.startsWith('audio?')){audioEditing=false;el('audioSaved').textContent='Сохранено'}
+  if(!audioEditing){el('gain').value=s.gain;el('duck').checked=s.duck}
+  el('gain').disabled=el('duck').disabled=el('audioSave').disabled=false;
   el("history").hidden=!s.debug;
   if(action?.startsWith('silence?')){editing=false;el('saved').textContent='Сохранено'}
   if(!editing)el('silence').value=s.silence;
@@ -114,6 +123,8 @@ async function sync(action){
  }catch{el('err').textContent='Не удалось выполнить запрос. Проверьте подключение и повторите попытку.'}
  finally{busy=false}
 }
+el('audioForm').onchange=()=>{audioEditing=true;el('audioSaved').textContent=''};
+el('audioForm').onsubmit=e=>{e.preventDefault();sync('audio?gain='+el('gain').value+'&duck='+Number(el('duck').checked))};
 el('silence').oninput=()=>{editing=true;el('saved').textContent=''};
 el('timer').onsubmit=e=>{e.preventDefault();sync('silence?seconds='+el('silence').valueAsNumber)};
 el('enabled').onchange=e=>sync(e.target.checked?'on':'off');
