@@ -320,13 +320,6 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(a.get_nowait(), ("end", {}))
         self.assertTrue(b.empty())
 
-    def test_identity(self):
-        from identity import identify
-        event = Mock(type="info", data={"tts": [{}], "asr": [{}]})
-        identify(event)
-        self.assertEqual(event.data["tts"][0]["name"], "Pulsar TTS Realtime")
-        self.assertEqual(event.data["asr"][0]["name"], "Pulsar STT Realtime")
-
     async def test_log_window(self):
         from unittest.mock import patch
 

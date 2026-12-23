@@ -4,9 +4,8 @@ RUN python -m pip install --no-cache-dir --only-binary=:all: -r /opt/live/requir
 COPY live/install.py /opt/live/
 RUN python /opt/live/install.py && codex --version
 COPY live/ /opt/live/
-COPY live/identity.py /app/identity.py
-RUN grep -Fq 'class LocalHandler(server.PiperEventHandler):' /app/run.py && \
-    sed -i '/class LocalHandler(server.PiperEventHandler):/a\        async def write_event(self, event):\n            from identity import identify\n            await super().write_event(identify(event))' /app/run.py && \
-    python -m py_compile /app/run.py
+RUN sed -i 's/^NAME = .*/NAME = "Pulsar TTS Realtime"/' /app/output_mode.py && \
+    sed -i 's/^NAME = .*/NAME = "Pulsar STT Realtime"/' /app/recognition.py && \
+    python -c 'import output_mode, recognition; assert output_mode.NAME == "Pulsar TTS Realtime" and recognition.NAME == "Pulsar STT Realtime"'
 LABEL io.hass.version="1.0.1-rt.7" org.opencontainers.image.title="Pulsar Companion Realtime"
 ENTRYPOINT ["python", "/opt/live/start.py"]
