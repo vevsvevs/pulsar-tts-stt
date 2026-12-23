@@ -16,6 +16,7 @@ class Codex:
         self.changed = changed
         self.pending = {}
         self.events = {}
+        self.tool_calls = {}
         self.serial = 0
         self.process = None
         self.login = None
@@ -113,15 +114,15 @@ class Codex:
             self.pending.pop(seq, None)
 
     def tool(self, seq, method, params):
-        queue = self.events.get(params.get("threadId"))
-        if (method == "item/tool/call" and queue is not None
+        queue = self.tool_calls.get(params.get("threadId"))
+        if (method == "item/tool/call" and queue is not None and not queue.done()
                 and params.get("tool") == "end_conversation"
                 and params.get("namespace") is None
                 and params.get("arguments") == {}):
             self.write({"id": seq, "result": {"success": True, "contentItems": [
                 {"type": "inputText", "text": "Ending this conversation."}
             ]}})
-            queue.put_nowait(("end", {}))
+            queue.set_result(True)
         else:
             self.write({"id": seq, "error": {"code": -32601, "message": "Denied"}})
 
@@ -137,6 +138,10 @@ class Codex:
                     if method == "account/login/completed":
                         self.login = None
                         self.changed.set()
+                    if method == "turn/completed":
+                        pending = self.tool_calls.get(p.get("threadId"))
+                        if pending is not None and not pending.done():
+                            pending.set_result(False)
                     if method.startswith("thread/realtime/"):
                         if method in (
                             "thread/realtime/error",
@@ -214,6 +219,21 @@ class Codex:
                 "ephemeral": True,
                 "cwd": str(self.home / "empty"),
                 "environments": [],
+                "runtimeWorkspaceRoots": [],
+                "baseInstructions": "Voice only. Never run commands or access local data.",
+            },
+        )
+        return r["thread"]["id"]
+
+    async def tool_thread(self):
+        r = await self.call(
+            "thread/start",
+            {
+                "approvalPolicy": "never",
+                "sandbox": "read-only",
+                "ephemeral": True,
+                "cwd": str(self.home / "empty"),
+                "environments": [],
                 "isolatedDynamicTools": True,
                 "developerInstructions": (
                     "Call end_conversation only for a clear request to end this voice "
@@ -234,3 +254,22 @@ class Codex:
             await self.call("thread/unsubscribe", {"threadId": r["thread"]["id"]})
             raise RuntimeError("Tool isolation unavailable")
         return r["thread"]["id"]
+
+    async def request_end(self, text):
+        """Only explicit Realtime delegations can start a restricted tool turn."""
+        thread = await self.tool_thread()
+        decision = asyncio.get_running_loop().create_future()
+        self.tool_calls[thread] = decision
+        try:
+            async with asyncio.timeout(15):
+                await self.call("turn/start", {
+                    "threadId": thread,
+                    "input": [{"type": "text", "text": text}],
+                })
+                return await decision
+        finally:
+            self.tool_calls.pop(thread, None)
+            try:
+                await self.call("thread/unsubscribe", {"threadId": thread}, timeout=2)
+            except (OSError, RuntimeError, TimeoutError):
+                pass

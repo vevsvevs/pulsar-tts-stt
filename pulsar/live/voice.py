@@ -98,7 +98,8 @@ class Call:
         self.last = monotonic()
         self.handled = False
         self.generation = 0
-        self.track = self.action = None
+        self.track = self.action = self.delegation = None
+        self.handoffs = set()
 
     def log(self, event):
         if self.trace:
@@ -293,6 +294,15 @@ class Call:
         if epoch == self.generation:
             self.queue.put_nowait(("result", (epoch, result)))
 
+    async def delegate(self, text, epoch):
+        try:
+            accepted = await self.client.request_end(text)
+        except (OSError, RuntimeError, TimeoutError):
+            self.log("end_conversation unavailable")
+            return
+        if accepted and epoch == self.generation:
+            self.queue.put_nowait(("end", epoch))
+
     async def run(self):
         pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         pc.addTrack(self.mic)
@@ -358,8 +368,7 @@ class Call:
                     "threadId": thread,
                     "version": "v3",
                     "outputModality": "audio",
-                    "clientManagedHandoffs": False,
-                    "delegationAckFiller": False,
+                    "clientManagedHandoffs": True,
                     "includeStartupContext": False,
                     "prompt": prompt,
                     "transport": {"type": "webrtc", "sdp": pc.localDescription.sdp},
@@ -428,7 +437,17 @@ class Call:
                     kind == "itemAdded"
                     and args["item"].get("type") == "handoff_request"
                 ):
-                    self.transcript(args["item"].get("input_transcript"))
+                    item = args["item"]
+                    key = item.get("handoff_id")
+                    text = item.get("input_transcript")
+                    if (isinstance(key, str) and key and key not in self.handoffs
+                            and isinstance(text, str) and 0 < len(text.strip()) <= 1024
+                            and (self.delegation is None or self.delegation.done())):
+                        self.handoffs.add(key)
+                        self.log("Realtime handoff received")
+                        self.delegation = asyncio.create_task(
+                            self.delegate(text, self.generation)
+                        )
                 elif (
                     kind == "itemAdded"
                     and args["item"].get("type") == "response.cancelled"
@@ -439,7 +458,7 @@ class Call:
                         "thread/realtime/appendSpeech",
                         {"threadId": thread, "text": args[1]},
                     )
-                elif kind == "end":
+                elif kind == "end" and args == self.generation:
                     self.log("end_conversation accepted")
                     break
                 elif kind in ("error", "closed"):
@@ -455,7 +474,7 @@ class Call:
                 self.client.events.pop(thread, None)
             self.log("session cleanup")
             self.busy = True
-            for task in (self.greet_task, self.track, self.action):
+            for task in (self.greet_task, self.track, self.action, self.delegation):
                 if task:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)

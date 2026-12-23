@@ -115,6 +115,9 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
                 thread = await client.thread()
                 self.assertTrue(thread)
                 await client.call("thread/unsubscribe", {"threadId": thread})
+                thread = await client.tool_thread()
+                self.assertTrue(thread)
+                await client.call("thread/unsubscribe", {"threadId": thread})
             finally:
                 await client.stop()
 
@@ -305,20 +308,49 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
             call.transcript(phrase)
             self.assertTrue(call.queue.empty())
 
+    async def test_voice_start_independent_of_tool_isolation(self):
+        client = Codex(asyncio.Event())
+        client.call = AsyncMock(return_value={"thread": {"id": "v"}})
+        self.assertEqual(await client.thread(), "v")
+        options = client.call.call_args.args[1]
+        self.assertEqual(options["runtimeWorkspaceRoots"], [])
+        self.assertNotIn("isolatedDynamicTools", options)
+        self.assertNotIn("dynamicTools", options)
+        with self.assertRaises(RuntimeError):
+            await client.request_end("test")
+        self.assertFalse(client.tool_calls)
+
+    async def test_delegated_tool(self):
+        client = Codex(asyncio.Event())
+        client.write = Mock()
+        async def rpc(method, params, **kwargs):
+            if method == "thread/start":
+                self.assertTrue(params["isolatedDynamicTools"])
+                return {"thread": {"id": "restricted"}, "isolatedDynamicTools": True}
+            if method == "turn/start":
+                client.tool(5, "item/tool/call", dict(
+                    threadId=params["threadId"], tool="end_conversation", arguments={}
+                ))
+        client.call = rpc
+        self.assertTrue(await client.request_end("test"))
+        self.assertFalse(client.tool_calls)
+
     async def test_tool_scope(self):
         client = Codex(asyncio.Event())
         client.write = Mock()
-        a, b = asyncio.Queue(), asyncio.Queue()
-        client.events.update(a=a, b=b)
+        loop = asyncio.get_running_loop()
+        a, b = loop.create_future(), loop.create_future()
+        client.tool_calls.update(a=a, b=b)
+        client.events["voice"] = asyncio.Queue()
         params = dict(threadId="a", tool="end_conversation", arguments={})
-        for change in (dict(threadId="old"), dict(tool="shell"), dict(namespace="x"),
+        for change in (dict(threadId="voice"), dict(threadId="old"), dict(tool="shell"), dict(namespace="x"),
                        dict(arguments={"station": "b"})):
             client.tool(1, "item/tool/call", params | change)
             self.assertIn("error", client.write.call_args.args[0])
-        self.assertTrue(a.empty())
+        self.assertFalse(a.done())
         client.tool(2, "item/tool/call", params)
-        self.assertEqual(a.get_nowait(), ("end", {}))
-        self.assertTrue(b.empty())
+        self.assertTrue(a.result())
+        self.assertFalse(b.done())
 
     async def test_log_window(self):
         from unittest.mock import patch
@@ -418,6 +450,8 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
         async def rpc(method, params, **kwargs):
             if method == "thread/realtime/start":
                 self.assertEqual(params["version"], "v3")
+                self.assertTrue(params["clientManagedHandoffs"])
+                self.assertNotIn("delegationAckFiller", params)
                 await peer.setRemoteDescription(
                     RTCSessionDescription(params["transport"]["sdp"], "offer")
                 )
@@ -438,10 +472,13 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
                 await received.wait()
                 frame = await peer.getReceivers()[0].track.recv()
                 self.assertEqual(frame.sample_rate, 48000)
-                Codex.tool(client, 1, "item/tool/call", dict(
-                    threadId="t", tool="end_conversation", arguments={}
-                ))
+                client.request_end = AsyncMock(return_value=True)
+                client.events["t"].put_nowait(("itemAdded", {"item": {
+                    "type": "handoff_request", "handoff_id": "h",
+                    "input_transcript": "Заверши разговор",
+                }}))
                 await task
+                client.request_end.assert_awaited_once_with("Заверши разговор")
                 link.play.assert_awaited_with(42, b"\2")
         finally:
             task.cancel()
