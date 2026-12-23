@@ -52,6 +52,9 @@ class Bridge:
         self.changed = asyncio.Event()
         self.lock = asyncio.Lock()
         self.client = Codex(self.changed)
+        self.trace = self.client.trace
+        self.trace.enabled = cfg.get("debug", False)
+        self.greeting = cfg.get("greeting", True)
         self.logged = False
         self.valid = False
         self.first = True
@@ -153,6 +156,7 @@ class Bridge:
             if name in self.links or not self.ready():
                 return
             self.links[name] = link
+            self.trace(f"{name} Noise subscribed")
             while self.ready():
                 kind, raw = await asyncio.wait_for(link.receive(), 320)
                 session, pcm = fields(raw)
@@ -170,22 +174,28 @@ class Bridge:
                         link,
                         session,
                         self.assist if self.control else None,
+                        trace=self.trace,
+                        station=name,
+                        greeting=self.greeting,
                     )
+                    call.log("station start")
                     task = asyncio.create_task(self.dialog(call))
                 elif session == link.session and call:
                     if kind == 60002:
                         call.mic.feed(pcm)
                     elif kind == 60004:
+                        call.log("station stop")
                         link.session = 0
                         task.cancel()
                         call = None
-        except (EOFError, asyncio.IncompleteReadError, ConnectionError):
-            pass
+        except (EOFError, asyncio.IncompleteReadError, ConnectionError) as exc:
+            self.trace(f"{name or 'station'} transport={type(exc).__name__}")
         except Exception as exc:
             print("Pulsar link:", type(exc).__name__)
         finally:
             self.pending.discard(current)
             if name and self.links.get(name) is link:
+                self.trace(f"{name} disconnected")
                 del self.links[name]
             writer.close()
             if task:
@@ -196,6 +206,7 @@ class Bridge:
         try:
             await call.run()
         except Exception as exc:
+            call.log(f"failure={type(exc).__name__} retry=60s")
             print("Codex realtime:", type(exc).__name__)
             self.error = "Сеанс Codex прерван. Повторная проверка через минуту"
             self.valid = False
@@ -259,7 +270,9 @@ class Bridge:
             raise web.HTTPForbidden()
         action = request.match_info["name"]
         async with self.lock:
-            self.retry = 0
+            preference = action in ("debug-on", "debug-off", "greet-on", "greet-off")
+            if not preference:
+                self.retry = 0
             try:
                 if action == "login":
                     await self.client.start()
@@ -274,19 +287,32 @@ class Bridge:
                     self.enabled = action == "on"
                     if not self.enabled:
                         await self.close()
+                elif action in ("debug-on", "debug-off"):
+                    self.trace.enabled = action == "debug-on"
+                    self.trace(f"diagnostics enabled stations={len(self.links)}")
+                elif action in ("greet-on", "greet-off"):
+                    self.greeting = action == "greet-on"
                 elif action in ("allow", "deny"):
                     self.control = action == "allow"
                 else:
                     raise web.HTTPBadRequest()
                 temp = SETTINGS.with_suffix(".tmp")
                 temp.write_text(
-                    json.dumps({"enabled": self.enabled, "control": self.control})
+                    json.dumps(
+                        {
+                            "enabled": self.enabled,
+                            "control": self.control,
+                            "debug": self.trace.enabled,
+                            "greeting": self.greeting,
+                        }
+                    )
                 )
                 temp.replace(SETTINGS)
             except (RuntimeError, ConnectionError, OSError, TimeoutError):
                 raise web.HTTPBadGateway()
             finally:
-                self.changed.set()
+                if not preference:
+                    self.changed.set()
         return web.json_response({})
 
     async def status(self, request):
@@ -295,6 +321,8 @@ class Bridge:
             {
                 "enabled": self.enabled,
                 "control": self.control,
+                "debug": self.trace.enabled,
+                "greeting": self.greeting,
                 "logged": self.logged,
                 "ready": self.ready(),
                 "error": self.error,

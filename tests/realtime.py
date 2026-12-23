@@ -181,6 +181,65 @@ class Realtime(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(call.active)
 
+    async def test_greeting(self):
+        client = Mock(call=AsyncMock())
+        call = Call(client, None, 1, None, greeting=True)
+        call.channel = Mock(readyState="open")
+        call.opened = True
+        call.maybe_greet("t")
+        self.assertIsNone(call.greet_task)
+        call.started = True
+        call.maybe_greet("t")
+        call.maybe_greet("t")
+        await call.greet_task
+        client.call.assert_awaited_once_with(
+            "thread/realtime/appendSpeech",
+            {"threadId": "t", "text": "Слушаю."},
+            timeout=4,
+        )
+        call = Call(client, Mock(play=AsyncMock()), 2, None, greeting=True)
+        call.opened = call.started = True
+        call.channel = Mock(readyState="open")
+        call.maybe_greet("t")
+        await call.event({"type": "input_audio_buffer.speech_started"})
+        await call.greet_task
+        self.assertEqual(client.call.await_count, 1)
+
+    async def test_diagnostics(self):
+        from diagnostics import Trace, reason
+        from unittest.mock import patch
+
+        trace = Trace()
+        call = Call(
+            None, Mock(play=AsyncMock()), 3, None, trace=trace, station="pulsar"
+        )
+        call.channel = Mock(readyState="open")
+        with patch("builtins.print") as output:
+            await call.event({"type": "response.created"})
+            output.assert_not_called()
+            trace.enabled = True
+            await call.event({"type": "input_audio_buffer.speech_started"})
+            await call.event(
+                {
+                    "type": "error",
+                    "error": {
+                        "code": "response_cancel_not_active",
+                        "message": "secret text",
+                    },
+                }
+            )
+            await call.event(
+                {
+                    "type": "turn.done",
+                    "turn": {"role": "user", "transcript": "secret text"},
+                }
+            )
+            lines = str(output.call_args_list)
+            self.assertIn("send response.cancel", lines)
+            self.assertIn("response_cancel_not_active", lines)
+            self.assertNotIn("secret text", lines)
+            self.assertEqual(reason({"reason": "secret text"}), "unknown")
+
     async def test_webrtc(self):
         from unittest.mock import patch
 

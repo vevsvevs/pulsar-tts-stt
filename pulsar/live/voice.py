@@ -7,6 +7,7 @@ from fractions import Fraction
 from time import monotonic
 
 import av
+from diagnostics import reason
 from aiortc import (
     AudioStreamTrack,
     RTCConfiguration,
@@ -67,7 +68,14 @@ def command(text):
 
 
 class Call:
-    def __init__(self, client, link, session, home):
+    def __init__(
+        self, client, link, session, home, *, trace=None, station="", greeting=False
+    ):
+        self.trace = trace
+        self.station = station
+        self.greeting = greeting
+        self.greet_task = None
+        self.started = self.opened = self.busy = False
         self.client, self.link, self.session, self.home = client, link, session, home
         self.mic = Microphone()
         self.queue = asyncio.Queue(256)
@@ -80,6 +88,46 @@ class Call:
         self.generation = 0
         self.track = self.action = None
 
+    def log(self, event):
+        if self.trace:
+            self.trace(f"{self.station} session={self.session} {event}")
+
+    def maybe_greet(self, thread):
+        if (
+            self.greeting
+            and self.started
+            and self.opened
+            and not self.busy
+            and self.greet_task is None
+        ):
+            self.greet_task = asyncio.create_task(self.greet(thread))
+
+    async def greet(self, thread):
+        # Wait for queued microphone audio and the provider's first speech events.
+        deadline = monotonic() + 3
+        while len(self.mic.buffer) > 3200 and monotonic() < deadline and not self.busy:
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.5)
+        if (
+            self.busy
+            or self.active
+            or self.generation
+            or monotonic() >= deadline
+            or self.channel.readyState != "open"
+        ):
+            self.log("greeting skipped")
+            return
+        try:
+            self.log("greeting requested")
+            await self.client.call(
+                "thread/realtime/appendSpeech",
+                {"threadId": thread, "text": "Слушаю."},
+                timeout=4,
+            )
+            self.log("greeting accepted")
+        except Exception as exc:
+            self.log(f"greeting failed={type(exc).__name__}")
+
     async def play(self, pcm):
         await self.link.play(self.session, pcm)
 
@@ -88,9 +136,12 @@ class Call:
             self.retired.update(self.ids)
             self.unmute = monotonic() + 0.12
             if self.active and self.channel.readyState == "open":
+                self.log("send response.cancel")
                 self.channel.send('{"type":"response.cancel"}')
+            self.log("flush playback")
             await self.play(b"")
         elif self.sent:
+            self.log("playback ended")
             await self.play(b"\1")
         self.active = self.sent = False
         self.ids.clear()
@@ -112,6 +163,8 @@ class Call:
                         continue
                     pcm = data[start : start + 3840]
                     self.next = max(self.next + len(pcm) / 192000, monotonic() + 0.018)
+                    if not self.sent:
+                        self.log("playback started")
                     self.sent = True
                     await self.play(pcm)
 
@@ -121,6 +174,34 @@ class Call:
         role = part.get("role", data.get("role"))
         ident = part.get("id") or data.get("turn_id") or data.get("response_id")
         user = role in ("user", "input")
+        if kind in (
+            "input_audio_buffer.speech_started",
+            "input_audio_buffer.speech_stopped",
+            "turn.created",
+            "turn.done",
+            "response.created",
+            "response.cancelled",
+            "response.done",
+            "output_audio_buffer.started",
+            "output_audio_buffer.stopped",
+        ):
+            self.busy = True
+            speaker = (
+                "user"
+                if user
+                else "assistant"
+                if role in ("assistant", "output")
+                else "-"
+            )
+            self.log(
+                f"{kind} role={speaker} active={self.active} generation={self.generation}"
+            )
+        if kind == "error":
+            self.log(f"WebRTC control error reason={reason(data)}")
+        if part.get("status") in ("failed", "cancelled", "canceled"):
+            self.log(
+                f"response {part['status']} reason={reason(part.get('status_details'))}"
+            )
         if kind == "input_audio_buffer.speech_started" or (
             user and kind == "turn.created"
         ):
@@ -156,6 +237,7 @@ class Call:
             self.tail = monotonic() + 0.24
 
     def transcript(self, text):
+        self.busy = True
         self.last = monotonic()
         if not text or self.handled:
             return
@@ -190,18 +272,35 @@ class Call:
 
         @pc.on("connectionstatechange")
         def state():
+            self.log(f"WebRTC state={pc.connectionState} ICE={pc.iceConnectionState}")
             if pc.connectionState == "failed":
-                self.queue.put_nowait(("error", {}))
+                self.queue.put_nowait(("rtc_failed", {}))
+
+        @pc.on("iceconnectionstatechange")
+        def ice():
+            self.log(f"ICE state={pc.iceConnectionState}")
+
+        @self.channel.on("open")
+        def opened():
+            self.log("WebRTC channel open")
+            self.opened = True
+            self.maybe_greet(thread)
+
+        @self.channel.on("close")
+        def closed():
+            self.log("WebRTC channel closed")
 
         @self.channel.on("message")
         def data(raw):
             try:
                 self.queue.put_nowait(("control", json.loads(raw)))
-            except (ValueError, asyncio.QueueFull):
+            except (ValueError, asyncio.QueueFull) as exc:
+                self.log(f"control channel error={type(exc).__name__}")
                 self.channel.close()
 
         try:
             await pc.setLocalDescription(await pc.createOffer())
+            self.log("Codex thread/start")
             thread = await self.client.thread()
             self.client.events[thread] = self.queue
             prompt = (
@@ -215,6 +314,7 @@ class Call:
                 )
             else:
                 prompt += "Управление домом отключено."
+            self.log("Codex realtime/start")
             await self.client.call(
                 "thread/realtime/start",
                 {
@@ -231,6 +331,12 @@ class Call:
             connected = False
             while True:
                 if self.track and self.track.done():
+                    cause = (
+                        "cancelled"
+                        if self.track.cancelled()
+                        else type(self.track.exception()).__name__
+                    )
+                    self.log(f"audio track stopped cause={cause}")
                     raise ConnectionError
                 now = monotonic()
                 if self.tail and now >= self.tail:
@@ -238,8 +344,12 @@ class Call:
                 if self.channel.readyState == "open":
                     connected = True
                 elif connected or now > deadline:
+                    self.log(
+                        f"channel {'lost' if connected else 'timeout'} state={self.channel.readyState}"
+                    )
                     raise ConnectionError
                 if now - self.last > (60 if self.active else 30):
+                    self.log("idle timeout")
                     break
                 try:
                     kind, args = await asyncio.wait_for(
@@ -247,16 +357,27 @@ class Call:
                     )
                 except TimeoutError:
                     continue
-                if kind == "sdp":
+                if kind == "started":
+                    self.log("Codex realtime started")
+                    self.started = True
+                    self.maybe_greet(thread)
+                elif kind == "sdp":
+                    self.log("WebRTC SDP answer received")
                     await pc.setRemoteDescription(
                         RTCSessionDescription(args["sdp"], "answer")
                     )
                 elif kind == "control":
                     await self.event(args)
+                elif kind == "transcript/delta" and args.get("role") in (
+                    "user",
+                    "input",
+                ):
+                    self.busy = True
                 elif kind == "transcript/done" and args.get("role") in (
                     "user",
                     "input",
                 ):
+                    self.log("user speech completed")
                     self.transcript(args.get("text"))
                 elif (
                     kind == "itemAdded"
@@ -274,15 +395,22 @@ class Call:
                         {"threadId": thread, "text": args[1]},
                     )
                 elif kind == "end":
+                    self.log("end requested")
                     break
                 elif kind in ("error", "closed"):
+                    self.log(f"Codex realtime {kind} reason={reason(args)}")
+                    raise ConnectionError
+                elif kind == "rtc_failed":
+                    self.log("WebRTC connection failed")
                     raise ConnectionError
             self.active = False
             await self.play(b"\2")
         finally:
             if thread:
                 self.client.events.pop(thread, None)
-            for task in (self.track, self.action):
+            self.log("session cleanup")
+            self.busy = True
+            for task in (self.greet_task, self.track, self.action):
                 if task:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)

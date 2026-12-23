@@ -1,7 +1,7 @@
 name: Pulsar Companion Realtime
 slug: pulsar_realtime
 description: Экспериментальный живой диалог Pulsar через Codex и локальные STT/TTS.
-version: "1.0.1-rt.3"
+version: "1.0.1-rt.4"
 url: https://github.com/vevsvevs/pulsar-tts-stt
 arch: [amd64, aarch64]
 startup: application

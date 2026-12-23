@@ -20,6 +20,8 @@ ul{list-style:none;padding:0;margin:0}li{padding-top:12px;overflow-wrap:anywhere
 <section><label><b>Голосовой канал</b><input id="enabled" type="checkbox" disabled></label>
 <strong id="state">Проверяем подключение…</strong>
 <p>После активации выбранной фразой звук микрофона передаётся в Codex до конца диалога. Используются лимиты вашей подписки.</p>
+<hr><label><b>Приветствие Codex</b><input type="checkbox" id="greeting" disabled></label>
+<p>После подключения попросить Codex сказать «Слушаю», если вы ещё не начали говорить. Действует со следующего разговора.</p>
 <hr><label><b>Управление освещением</b><input type="checkbox" id="control" disabled></label>
 <p>Разрешить всем, кто говорит с колонкой, передавать прямые команды света в Assist. Например, «Выключи свет на кухне». Включение действует со следующего разговора.</p></section>
 <section><h2>Аккаунт ChatGPT</h2><p id="account"></p>
@@ -29,6 +31,8 @@ ul{list-style:none;padding:0;margin:0}li{padding-top:12px;overflow-wrap:anywhere
 <section><h2>Колонки Pulsar</h2><ul id="speakers"></ul>
 <p id="hint">После подключения выберите одну из активных фраз в Realtime wake word. Другая фраза останется за Assist.</p>
 <p>Для остановки скажите «Заверши разговор».</p></section>
+<section><label><b>Подробное журналирование</b><input type="checkbox" id="debug" disabled></label>
+<p>Показывать подключение станций, события речи, перебивания и причины ошибок в журнале приложения Home Assistant. Без аудио, текста разговора, кодов входа и ключей. Строки начинаются с [Realtime], время указано в UTC.</p></section>
 <script>
 const el=id=>document.getElementById(id);
 let busy=false;
@@ -42,7 +46,7 @@ async function sync(action){
   }
   const response=await fetch('./status',{cache:'no-store'});
   const s=await response.json();
-  for(const key of ['enabled','control']){el(key).checked=s[key];el(key).disabled=false}
+  for(const key of ['enabled','control','greeting','debug']){el(key).checked=s[key];el(key).disabled=false}
   el('err').textContent=s.error;
   el('state').textContent=!s.enabled?'Выключен':s.ready?'Готов к подключению':s.logged?'Ожидание Codex':'Требуется вход';
   el('account').textContent=s.logged?'Вход выполнен':s.code?'Ожидается подтверждение':'Нет активного входа';
@@ -63,5 +67,7 @@ async function sync(action){
 }
 el('enabled').onchange=e=>sync(e.target.checked?'on':'off');
 el('control').onchange=e=>sync(e.target.checked?'allow':'deny');
+el('debug').onchange=e=>sync(e.target.checked?'debug-on':'debug-off');
+el('greeting').onchange=e=>sync(e.target.checked?'greet-on':'greet-off');
 sync();setInterval(()=>{if(!document.hidden)sync()},3000);
 </script></html>

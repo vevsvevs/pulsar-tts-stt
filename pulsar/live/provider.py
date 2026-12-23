@@ -4,10 +4,12 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from diagnostics import Trace, reason
 
 
 class Codex:
     def __init__(self, changed, home=Path("/data/realtime")):
+        self.trace = Trace()
         self.home = home
         self.changed = changed
         self.pending = {}
@@ -102,6 +104,9 @@ class Codex:
             async with asyncio.timeout(timeout):
                 await self.process.stdin.drain()
                 return await future
+        except (TimeoutError, ConnectionError) as exc:
+            self.trace(f"Codex {method} {type(exc).__name__}")
+            raise
         finally:
             self.pending.pop(seq, None)
 
@@ -120,15 +125,25 @@ class Codex:
                         self.login = None
                         self.changed.set()
                     if method.startswith("thread/realtime/"):
+                        if method in (
+                            "thread/realtime/error",
+                            "thread/realtime/closed",
+                        ):
+                            self.trace(f"Codex {method} reason={reason(p)}")
                         q = self.events.get(p.get("threadId"))
                         if q is not None:
                             q.put_nowait((method.split("/", 2)[2], p))
                 elif (waiter := self.pending.get(seq)) and not waiter.done():
                     if "error" in data:
+                        self.trace(f"Codex RPC rejected reason={reason(data)}")
                         waiter.set_exception(RuntimeError("Codex RPC rejected"))
                     else:
                         waiter.set_result(data.get("result"))
+        except Exception as exc:
+            self.trace(f"Codex reader error={type(exc).__name__}")
+            raise
         finally:
+            self.trace("Codex reader stopped")
             for waiter in self.pending.values():
                 if not waiter.done():
                     waiter.set_exception(ConnectionError())
