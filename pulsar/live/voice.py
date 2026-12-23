@@ -252,7 +252,7 @@ class Call:
             self.tail = monotonic() + 0.24
 
     def idle(self, now):
-        return not (self.active or self.speaking) and now - self.last >= self.silence
+        return not (self.active or self.speaking) and now >= self.last + self.silence
 
     def transcript(self, text):
         self.speaking = False
