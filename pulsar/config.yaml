@@ -1,14 +1,19 @@
-name: Pulsar TTS/STT
-slug: pulsar_tts_stt
-description: Локальный синтез и распознавание русской речи с экономным расходом памяти в рамках используемых моделей.
-version: "1.0.1"
+name: Pulsar Companion Realtime
+slug: pulsar_realtime
+description: Экспериментальный живой диалог Pulsar через Codex и локальные STT/TTS.
+version: "1.0.1-rt.1"
 url: https://github.com/vevsvevs/pulsar-tts-stt
 arch: [amd64, aarch64]
 startup: application
-boot: auto
+boot: manual
 init: false
-discovery: [wyoming]
+ingress: true
+ingress_port: 8099
+homeassistant_api: true
+hassio_api: true
+panel_icon: mdi:waveform
 ports:
+  16053/tcp: 16053
   10200/tcp: null
 map:
   - type: app_config
@@ -32,5 +37,6 @@ schema:
     - heard: str
       replace_with: str
 backup_exclude:
+  - realtime
   - gigaam
 image: ghcr.io/vevsvevs/pulsar-tts-stt

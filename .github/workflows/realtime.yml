@@ -9,9 +9,14 @@ concurrency:
   group: realtime-only
   cancel-in-progress: true
 env:
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+  DOCKER_BUILD_SUMMARY: "false"
   IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt
 jobs:
   verify:
+    outputs:
+      amd64: ${{ steps.digest.outputs.amd64 }}
+      arm64: ${{ steps.digest.outputs.arm64 }}
     strategy:
       matrix:
         include:
@@ -31,7 +36,42 @@ jobs:
           context: pulsar
           file: pulsar/Realtime.Dockerfile
           load: true
+          provenance: false
           tags: local:rt
           cache-from: type=gha,scope=rt-${{ matrix.arch }}
           cache-to: type=gha,scope=rt-${{ matrix.arch }},mode=max
       - run: docker run --rm --entrypoint python local:rt -c 'import aiortc, noise.connection, aiohttp'
+      - name: Noise, Codex and duplex WebRTC
+        run: |
+          docker run --rm -v "$PWD/tests:/tests:ro" -e PYTHONPATH=/opt/live --entrypoint python local:rt /tests/realtime.py -v
+      - name: Wyoming cold boot and offline restart
+        run: bash scripts/boot.sh local:rt
+      - name: Push by digest
+        id: digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --provenance=false -f pulsar/Realtime.Dockerfile --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" --metadata-file "$RUNNER_TEMP/meta.json" pulsar
+          echo "$ARCH=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/meta.json")" >> "$GITHUB_OUTPUT"
+          docker logout ghcr.io
+  publish-realtime:
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          AMD: ${{ needs.verify.outputs.amd64 }}
+          ARM: ${{ needs.verify.outputs.arm64 }}
+        run: |
+          version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
+          [[ "$version" =~ ^[0-9.]+-rt\.[0-9]+$ ]]
+          [[ "$AMD" =~ ^sha256:[a-f0-9]{64}$ && "$ARM" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:$version" "$IMAGE@$AMD" "$IMAGE@$ARM"
+          docker buildx imagetools inspect "$IMAGE:$version"
+          docker logout ghcr.io

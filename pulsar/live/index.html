@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pulsar Companion</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui;--accent:light-dark(#006857,#79e1cc);--muted:light-dark(#526575,#a4b9c9)}
+body{margin:0 auto;padding:32px 18px;max-width:640px;background:light-dark(#f4f7f9,#111a21);color:light-dark(#182933,#e9f2f6)}
+section{padding:20px;margin-top:16px;background:light-dark(white,#1b2731);border:1px solid #8199ad33;border-radius:20px}
+h1,h2,p{margin:0}h1{font-size:1.75rem}h2{font-size:1.1rem}
+p,small{color:var(--muted)}p{margin-top:5px;font-size:.92rem}small{font-weight:600;letter-spacing:.1em}
+label,li{display:flex;align-items:center;justify-content:space-between;gap:12px}
+input{width:24px;height:24px;accent-color:var(--accent);flex:none}
+button{color:light-dark(white,#11242a);background:var(--accent);border:0;font:inherit;border-radius:24px;padding:9px 18px;cursor:pointer;margin-top:14px}
+a,strong,output{color:var(--accent)}output{display:block;font: bold 1.6rem monospace;margin:14px 0}
+ul{list-style:none;padding:0;margin:0}li{padding-top:12px;overflow-wrap:anywhere}
+#err{color:light-dark(#a33c0c,#ffb591)}hr{border:0;border-bottom:1px solid #8899aa44;margin:18px 0}
+</style>
+<small>PULSAR COMPANION · REALTIME</small>
+<h1>Живой разговор</h1>
+<p id="err" role="alert"></p>
+<section><label><b>Голосовой канал</b><input id="enabled" type="checkbox" disabled></label>
+<strong id="state">Проверяем подключение…</strong>
+<p>После активации выбранной фразой звук микрофона передаётся в Codex до конца диалога. Используются лимиты вашей подписки.</p>
+<hr><label><b>Управление освещением</b><input type="checkbox" id="control" disabled></label>
+<p>Разрешить всем, кто говорит с колонкой, передавать прямые команды света в Assist. Например, «Выключи свет на кухне». Включение действует со следующего разговора.</p></section>
+<section><h2>Аккаунт ChatGPT</h2><p id="account"></p>
+<div id="device" hidden><output id="code"></output><a target="_blank" rel="noopener noreferrer" id="link">Открыть страницу входа ChatGPT ↗</a>
+<p>Введите код на странице OpenAI. Никому его не передавайте. При необходимости разрешите вход по коду устройства в настройках безопасности ChatGPT.</p></div>
+<button id="auth" disabled>Войти по коду</button></section>
+<section><h2>Колонки Pulsar</h2><ul id="speakers"></ul>
+<p id="hint">После подключения выберите одну из активных фраз в Realtime wake word. Другая фраза останется за Assist.</p>
+<p>Для остановки скажите «Заверши разговор».</p></section>
+<script>
+const el=id=>document.getElementById(id);
+let busy=false;
+async function sync(action){
+ if(busy)return;
+ busy=true;
+ try{
+  if(action){
+   const response=await fetch('./'+action,{method:'POST',headers:{'X-Pulsar':'1'}});
+   if(!response.ok)throw Error();
+  }
+  const response=await fetch('./status',{cache:'no-store'});
+  const s=await response.json();
+  for(const key of ['enabled','control']){el(key).checked=s[key];el(key).disabled=false}
+  el('err').textContent=s.error;
+  el('state').textContent=!s.enabled?'Выключен':s.ready?'Готов к подключению':s.logged?'Ожидание Codex':'Требуется вход';
+  el('account').textContent=s.logged?'Вход выполнен':s.code?'Ожидается подтверждение':'Нет активного входа';
+  el('device').hidden=!s.code;
+  el('code').textContent=s.code||'';
+  if(s.code&&s.url.startsWith('https://'))el('link').href=s.url;
+  el('auth').disabled=false;
+  el('auth').textContent=s.logged?'Выйти из аккаунта':s.code?'Отменить вход':'Войти по коду';
+  el('auth').onclick=()=>sync(s.logged||s.code?'logout':'login');
+  el('speakers').replaceChildren();
+  for(const [name,state] of Object.entries(s.devices)){
+   const row=document.createElement('li'),badge=document.createElement('strong');
+   badge.textContent=state;row.append(name,badge);el('speakers').append(row);
+  }
+  if(s.ready&&!Object.keys(s.devices).length)el('speakers').textContent='Действия realtime_bridge пока не найдены';
+ }catch{el('err').textContent='Не удалось выполнить запрос. Проверьте подключение и повторите попытку.'}
+ finally{busy=false}
+}
+el('enabled').onchange=e=>sync(e.target.checked?'on':'off');
+el('control').onchange=e=>sync(e.target.checked?'allow':'deny');
+sync();setInterval(()=>{if(!document.hidden)sync()},3000);
+</script></html>
