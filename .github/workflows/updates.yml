@@ -1,20 +1,7 @@
-name: Candidate
+name: Candidate (beta only)
 on:
-  schedule:
-    - cron: '17 4 * * 1'
-  workflow_dispatch:
-    inputs:
-      retry:
-        description: Группы повторной проверки (автоматически, обычно оставьте пустым)
-        type: string
-        default: ''
-      patch:
-        description: Подготовить выпуск даже без изменений зависимостей
-        type: boolean
-        default: false
   push:
-    branches: [main]
-    paths: ['pulsar/initial.yaml', 'lite/watch.py']
+    branches: [candidates/independent-engines-1.1.0]
 concurrency:
   group: prepare-multiarch-release
   cancel-in-progress: false
@@ -23,46 +10,8 @@ permissions:
 env:
   IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt
 jobs:
-  prepare:
-    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    permissions:
-      contents: write
-    outputs:
-      plans: ${{ steps.scan.outputs.plans }}
-      draft: ${{ steps.commit.outputs.draft }}
-      old_rev: ${{ steps.commit.outputs.old_rev }}
-      sha: ${{ steps.commit.outputs.sha }}
-      version: ${{ steps.commit.outputs.version }}
-      arm_previous: ${{ steps.commit.outputs.arm_previous }}
-      previous: ${{ steps.commit.outputs.previous }}
-      identity: ${{ steps.commit.outputs.identity }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-      - id: scan
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RETRY_PLANS: ${{ inputs.retry }}
-          FORCE_PATCH: ${{ inputs.patch }}
-        run: PYTHONPATH=tools python3 lite/watch.py
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: review
-          path: report.md
-      - if: steps.scan.outputs.errors == 'true'
-        run: exit 1
-      - id: commit
-        if: steps.scan.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REBUILD: ${{ inputs.patch }}
-        run: bash scripts/prepare.sh
   test:
-    needs: prepare
-    if: needs.prepare.outputs.sha != ''
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/candidates/independent-engines-1.1.0'
     strategy:
       fail-fast: false
       matrix:
@@ -74,22 +23,23 @@ jobs:
             hass: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 45
     env:
       ARCH: ${{ matrix.arch }}
       HASS_ARCH: ${{ matrix.hass }}
-      SKIP_REFERENCE: ${{ matrix.arch == 'arm64' && needs.prepare.outputs.arm_previous != 'true' }}
-      PREVIOUS: ${{ needs.prepare.outputs.previous }}
-      PREVIOUS_NAME: ${{ needs.prepare.outputs.identity }}
+      SKIP_REFERENCE: 'false'
+      PREVIOUS: ghcr.io/vevsvevs/pulsar-tts-stt@sha256:bf1e48df171d494b63ca3cf688d618a2cf7d5fbd3ab62bdb309851f5bb83b3f6
+      PREVIOUS_NAME: Pulsar TTS
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: dd4cc56f5e84a4bfea9f29400115eaa0b650798a
       - name: Fetch and verify inputs
         run: |
           version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          test "$version" = "1.1.0"
+          test "$(git rev-parse HEAD)" = "dd4cc56f5e84a4bfea9f29400115eaa0b650798a"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           python3 -m unittest discover -s tests -p test_archive.py
           PYTHONPATH=tools python3 lite/fetch.py
@@ -107,7 +57,7 @@ jobs:
           build-args: |
             HASS_ARCH=${{ matrix.hass }}
             VERSION=${{ env.VERSION }}
-            REVISION=${{ needs.prepare.outputs.sha }}
+            REVISION=dd4cc56f5e84a4bfea9f29400115eaa0b650798a
           cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
           cache-to: type=gha,scope=pulsar-${{ matrix.arch }},mode=max,ignore-error=true
       - name: Check single-model cache offline
@@ -148,26 +98,11 @@ jobs:
           retention-days: 2
           compression-level: 1
           if-no-files-found: error
-  retry:
-    needs: [prepare, test]
-    if: failure() && needs.test.result == 'failure' && needs.prepare.outputs.plans != ''
+  beta:
+    needs: test
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/candidates/independent-engines-1.1.0'
     runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - name: Recheck dependency groups separately
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLANS: ${{ needs.prepare.outputs.plans }}
-        run: |
-          [[ $PLANS =~ ^[DPWSO,]+$ ]]
-          if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) != "$GITHUB_SHA" ]]; then exit 0; fi
-          gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main -f retry="$PLANS"
-  draft:
-    needs: [prepare, test]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       actions: read
       contents: write
@@ -176,15 +111,19 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-      - name: Stage tested digest and create draft
+          ref: dd4cc56f5e84a4bfea9f29400115eaa0b650798a
+      - name: Publish only the tested beta
         env:
-          DRAFT_ID: ${{ needs.prepare.outputs.draft }}
-          OLD_REV: ${{ needs.prepare.outputs.old_rev }}
-          REV: ${{ needs.prepare.outputs.sha }}
-          VERSION: ${{ needs.prepare.outputs.version }}
           GH_TOKEN: ${{ github.token }}
+          REV: dd4cc56f5e84a4bfea9f29400115eaa0b650798a
+          BASE: dc2f2978287cf9027b7010e265223ab71ee3a450
+          VERSION: '1.1.0'
+          BETA_ONLY: 'true'
         run: |
+          test "$(git rev-parse HEAD)" = "$REV"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$BASE"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$REV" --jq '.parents[].sha')" = "$BASE"
           for arch in amd64 arm64; do
             gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
           done
-          bash scripts/stage.sh
+          GITHUB_SHA="$BASE" bash scripts/stage.sh
