@@ -39,6 +39,12 @@ class DockerOptions(unittest.TestCase):
                     engine = recognition.configure({"stt": True, "stt_model": value})
                     self.assertEqual(engine.label, label)
                     prepare.assert_called_with("v3_" + code, True)
+            for label, key in gigaam.MODELS.items():
+                if key.startswith("v4_"):
+                    for value in (key, label):
+                        engine = recognition.configure({"stt": True, "stt_model": value})
+                        self.assertEqual(engine.label, label)
+                        prepare.assert_called_with(key, True)
             prepare.reset_mock()
             with self.assertRaises(ValueError):
                 recognition.configure({"stt": True, "stt_model": "unknown"})

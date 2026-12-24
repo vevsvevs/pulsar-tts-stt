@@ -34,7 +34,7 @@ ARG TARGETARCH
 RUN case "$TARGETARCH/$HASS_ARCH" in amd64/amd64|arm64/aarch64) true ;; *) exit 1 ;; esac
 LABEL io.hass.arch="${HASS_ARCH}" io.hass.type="app" io.hass.version="${VERSION}" \
     org.opencontainers.image.title="Pulsar TTS/STT" \
-    org.opencontainers.image.description="Local Alisa TTS and optional GigaAM v3 STT over Wyoming" \
+    org.opencontainers.image.description="Local Alisa TTS and optional GigaAM v3/v4 STT over Wyoming" \
     org.opencontainers.image.source="https://github.com/vevsvevs/pulsar-tts-stt" \
     org.opencontainers.image.version="${VERSION}" org.opencontainers.image.revision="${REVISION}"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app:/opt/stress OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2 HOME=/tmp
@@ -54,7 +54,7 @@ RUN --network=none grep -Fx "version: \"$VERSION\"" config.yaml && test -n "$REV
     dpkg-query -W -f='${binary:Package}\t${source:Package}\t${source:Version}\n' > debian-sources.tsv && \
     python -m pip check && python -m pip freeze --all > python-packages.txt
 WORKDIR /app
-COPY runtime/*.py voices/alisa/manifest.json ./
+COPY runtime/*.py runtime/monitor.html voices/alisa/manifest.json ./
 COPY tools/prepare.py /tools/prepare.py
 COPY voices/alisa/manifest.json voices/alisa/SHA256SUMS voices/alisa/user.txt /voices/alisa/
 COPY lite/boot.py lite/cpu_threads.py lite/resampler.py lite/output_mode.py lite/flashsr.py lite/assets.py lite/sources.json build/flash.onnx ./

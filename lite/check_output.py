@@ -32,6 +32,7 @@ async def check():
     assert len(y) == rate * 2 // 5
     if profile == output_mode.ORIGINAL:
         assert y == x
+        await check_24k(client, events, profile)
         return
     from resampler import convert
 
@@ -44,7 +45,24 @@ async def check():
         freq = np.fft.rfftfreq(len(delta), 1 / 48000)
         assert np.linalg.norm(spectrum[freq > 11000]) > 10 * np.linalg.norm(spectrum[freq < 9500])
         await check_stream(client, events)
+    await check_24k(client, events, profile)
     print("Wyoming output verified", profile)
+
+
+async def check_24k(client, events, profile):
+    source = np.random.default_rng(42).integers(-8000, 8001, 4800, dtype=np.int16).tobytes()
+    events.clear()
+    for msg in (AudioStart(24000, 2, 1), AudioChunk(24000, 2, 1, source), AudioStop()):
+        await AsyncEventHandler.write_event(client, msg.event())
+    rate = 24000 if profile == output_mode.ORIGINAL else 48000
+    assert all(e.data['rate'] == rate for e in events[:-1])
+    y = b''.join(e.payload for e in events[1:-1])
+    assert len(y) == rate * 2 // 5
+    if profile == output_mode.ORIGINAL:
+        assert y == source
+    elif profile == output_mode.RESAMPLE:
+        from resampler import convert
+        assert y == b''.join(convert(source, 24000))
 
 
 async def check_stream(client, events):
