@@ -1,0 +1,79 @@
+name: GigaEdge SDK native development
+on:
+  push:
+    branches: [candidates/gigaedge-sdk]
+permissions:
+  contents: read
+jobs:
+  model-lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: python3 tools/pin_gigaedge.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gigaedge-pins
+          path: gigaedge-pins/
+          if-no-files-found: error
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            sdk_os: linux_x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            sdk_os: linux_aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+          path: sdk
+          persist-credentials: false
+      - name: Build patched SDK libraries and private VITS executable on Bookworm
+        env:
+          SDK_OS: ${{ matrix.sdk_os }}
+        run: |
+          mkdir -p sdk-output
+          docker run --rm -e SDK_OS -v "$PWD/sdk:/sdk" -v "$PWD/native/gigaedge:/bridge:ro" -v "$PWD/sdk-output:/out" \
+            mirror.gcr.io/library/python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 \
+            bash -euxo pipefail -c '
+              apt-get update
+              apt-get install -y --no-install-recommends build-essential git curl ca-certificates ninja-build pkg-config autoconf automake libtool unzip zip xz-utils patch libssl-dev libcurl4-openssl-dev
+              python -m pip install --no-cache-dir cmake==3.31.6
+              git config --global --add safe.directory /sdk
+              cd /sdk
+              test "$(git rev-parse HEAD)" = 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+              bash tools/scripts/build_giga_edge.sh --target-os "$SDK_OS" --preset /bridge/preset.cmake --build-dir /sdk/build-pulsar --deps-only --jobs 4 --skip-tests --llama-cpp-preset portable --no-build-curl
+              args=()
+              if [[ "$SDK_OS" == linux_aarch64 ]]; then
+                args+=("-DCMAKE_TOOLCHAIN_FILE=/sdk/tools/cmake/linux_aarch64.toolchain.cmake" "-DCMAKE_FIND_ROOT_PATH=/sdk/build-pulsar/install")
+              fi
+              cmake -S /bridge -B /sdk/build-pulsar/bridge -DCMAKE_BUILD_TYPE=Release "${args[@]}"
+              cmake --build /sdk/build-pulsar/bridge -j4 --target pulsar-gigaedge-tts
+              install -m755 /sdk/build-pulsar/bridge/pulsar-gigaedge-tts /out/
+              ldd /out/pulsar-gigaedge-tts | tee /out/ldd.txt
+              ! grep -F "not found" /out/ldd.txt
+              strip /out/pulsar-gigaedge-tts
+              (cd /out && sha256sum pulsar-gigaedge-tts > SHA256SUMS)
+              tar -C /sdk/build-pulsar -czf /out/sdk-deps.tar.gz install dependencies/host_tools_install
+              chmod -R a+rX /out
+            '
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gigaedge-sdk-${{ matrix.arch }}
+          path: sdk-output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
