@@ -35,6 +35,23 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
             worker._stop.assert_awaited_once()
             self.assertEqual(worker.status()['state'], 'unloaded')
 
+    async def test_memory_visible_until_process_terminates(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker = Worker('tts', 'Alisa', root, 1)
+            ended = asyncio.Event()
+            proc = Mock(pid=42, returncode=None)
+            proc.wait = AsyncMock(side_effect=ended.wait)
+            worker.process = proc
+            worker.ready = True
+            task = asyncio.create_task(worker._stop())
+            await asyncio.sleep(0)
+            self.assertEqual(worker.status()['state'], 'unloading')
+            self.assertEqual(worker.pid, 42)
+            ended.set()
+            await task
+            self.assertEqual(worker.status()['state'], 'unloaded')
+            self.assertIsNone(worker.pid)
+
     async def test_zero_idle(self):
         with tempfile.TemporaryDirectory() as root:
             worker = Worker('stt', 'GigaAM', root, 0)

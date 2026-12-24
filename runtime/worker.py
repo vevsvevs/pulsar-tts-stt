@@ -28,6 +28,7 @@ class Worker:
         self.failures = 0
         self.ready = False
         self.closing = False
+        self.stopping = False
 
     @property
     def pid(self):
@@ -57,7 +58,8 @@ class Worker:
 
     async def _stop(self):
         self.ready = False
-        proc, self.process = self.process, None
+        proc = self.process
+        self.stopping = True
         if proc is not None and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 proc.terminate()
@@ -68,6 +70,8 @@ class Worker:
                     proc.kill()
                 await proc.wait()
             print(self.name, '· модель выгружена из памяти', flush=True)
+        self.process = None
+        self.stopping = False
         self.socket.unlink(missing_ok=True)
         self.started = None
 
@@ -137,6 +141,8 @@ class Worker:
         pid = self.pid
         if not pid:
             state = 'unloaded' if not self.active else 'loading'
+        elif self.stopping:
+            state = 'unloading'
         elif not self.ready:
             state = 'loading'
         else:

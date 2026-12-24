@@ -9,7 +9,7 @@
 <p class="muted">RSS — резидентная память процесса. PSS распределяет общие страницы пропорционально между процессами. Это память движка вместе с библиотеками и буферами, а не только весов модели. Память контейнера включает также файловый кэш. Показания читаются при открытии страницы и каждые 5 секунд.</p>
 <noscript>Для обновления показаний необходимо включить JavaScript.</noscript></main><script>
 const units=n=>n==null?'—':(n/1048576).toFixed(1)+' МиБ'; const duration=n=>n==null?'—':n<60?n+' с':Math.floor(n/60)+' мин '+n%60+' с';
-const labels={tts:'Pulsar TTS',stt:'Pulsar STT',conversation:'Pulsar Conversation'}, states={disabled:'Выключен',unloaded:'Выгружен',loading:'Запуск',active:'Обработка',idle:'Готов / ожидание'};
+const labels={tts:'Pulsar TTS',stt:'Pulsar STT',conversation:'Pulsar Conversation'}, states={disabled:'Выключен',unloaded:'Выгружен',unloading:'Выгрузка',loading:'Запуск',active:'Обработка',idle:'Готов / ожидание'};
 function el(tag,txt,cls){const node=document.createElement(tag);if(txt!=null)node.textContent=txt;if(cls)node.className=cls;return node}
 function card(title){const x=el('article',null,'card');x.append(el('h2',title));return x}
 function fact(dl,k,v){dl.append(el('dt',k),el('dd',v))}

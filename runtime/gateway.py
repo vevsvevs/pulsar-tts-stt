@@ -61,6 +61,8 @@ async def proxy(worker, first, client_reader, client_writer):
                 if event is None:
                     raise ConnectionError('model worker disconnected')
                 await async_write_event(event, client_writer)
+                if event.type == 'error':
+                    worker.failures += 1
                 if event.type in (output_stop, 'error') or (first.type == 'transcript' and event.type == 'not-handled'):
                     return
 

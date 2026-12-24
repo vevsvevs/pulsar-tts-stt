@@ -80,9 +80,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           source .export-venv/bin/activate
-          gh release download v1.0.1 --repo "$GITHUB_REPOSITORY" --pattern image.txt
-          ref=$(cat image.txt)
+          # A stable release stores its checked image reference in the matching RC tag.
+          source scripts/release-state.sh
+          api="repos/$GITHUB_REPOSITORY"
+          version=1.0.1
+          gh api "$api/releases/tags/v$version" | jq -e '.draft==false and .prerelease==false and .published_at!=null'
+          rev=$(gh api "$api/commits/v$version" --jq .sha)
+          [[ $rev =~ ^[a-f0-9]{40}$ ]]
+          manifest_dir=$(mktemp -d)
+          find_manifest "$api" "$version" "$rev" "$manifest_dir"
+          ref=$(jq -er .image "$manifest_dir/manifest")
+          rm -rf "$manifest_dir"
           [[ $ref =~ ^ghcr\.io/vevsvevs/pulsar-tts-stt@sha256:[a-f0-9]{64}$ ]]
+          docker pull "$ref"
+          test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$rev"
           state=$(mktemp -d)
           cid=$(docker run -d --memory=1g -p 127.0.0.1:10200:10200 -v "$state:/data" "$ref")
           trap 'docker logs "$cid"; docker rm -f "$cid"; rm -rf "$state"' EXIT
