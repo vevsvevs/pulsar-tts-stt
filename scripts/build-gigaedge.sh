@@ -25,11 +25,12 @@ docker run --rm -e "SDK_OS=$sdk_os" -v "$sdk:/sdk" -v "$PWD/native/gigaedge:/bri
     # Generic x86 SIMD baseline also supports pre-AVX2 low-power devices.
     sed -i "s/-DGGML_CPU_KLEIDIAI=ON/-DGGML_CPU_KLEIDIAI=OFF/g; s/-DGGML_AVX=ON/-DGGML_AVX=OFF/g; s/-DGGML_AVX2=ON/-DGGML_AVX2=OFF/g; s/-DGGML_FMA=ON/-DGGML_FMA=OFF/g; s/-DGGML_F16C=ON/-DGGML_F16C=OFF/g" tools/dependencies/CMakeLists.txt
     bash tools/scripts/build_giga_edge.sh --target-os "$SDK_OS" --preset /bridge/preset.cmake --build-dir /sdk/build-pulsar --deps-only --jobs 4 --skip-tests --llama-cpp-preset portable --no-build-curl
-    args=()
-    if [[ "$SDK_OS" == linux_aarch64 ]]; then
-      args+=("-DCMAKE_TOOLCHAIN_FILE=/sdk/tools/cmake/linux_aarch64.toolchain.cmake" "-DCMAKE_FIND_ROOT_PATH=/sdk/build-pulsar/install")
-    fi
-    cmake -S /bridge -B /sdk/build-pulsar/bridge -DCMAKE_BUILD_TYPE=Release "${args[@]}"
+    touch /sdk/build-pulsar/.pulsar-deps-ok
+    # This runs on the target architecture, not a cross-compiler host.
+    # The upstream ARM cross toolchain restricts CMake to the SDK sysroot and
+    # incorrectly hides system libcurl development files on native ARM runners.
+    pkg-config --atleast-version=7.87 libcurl
+    cmake -S /bridge -B /sdk/build-pulsar/bridge -DCMAKE_BUILD_TYPE=Release
     cmake --build /sdk/build-pulsar/bridge -j4 --target pulsar-gigaedge-tts pulsar-gigaedge-conversation
     for name in pulsar-gigaedge-tts pulsar-gigaedge-conversation; do
       install -m755 "/sdk/build-pulsar/bridge/$name" /out/
