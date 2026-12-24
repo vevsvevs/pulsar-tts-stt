@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import struct
 
 from gigaedge_native import Bridge
@@ -20,14 +21,20 @@ class Engine:
         self.voice, self.speaker = VOICES[label]
         self.bridge = Bridge("/usr/local/bin/pulsar-gigaedge-tts", (model, threads), 24000)
 
-    async def speak(self, data, send):
+    async def speak(self, data, send, speaker=None):
+        await send(AudioStart(rate=24000, width=2, channels=1).event())
+        await self.pcm(data, send, speaker)
+        await send(AudioStop().event())
+
+    async def pcm(self, data, send, speaker=None):
         if len(data) > MAX_TEXT:
             raise ValueError("Text too long")
+        if not data.strip():
+            return
         async with self.bridge.lock:
             try:
                 await self.bridge.open()
-                await self.bridge.send(struct.pack("<II", len(data), self.speaker) + data)
-                await send(AudioStart(rate=24000, width=2, channels=1).event())
+                await self.bridge.send(struct.pack("<II", len(data), self.speaker if speaker is None else speaker) + data)
                 total = 0
                 async with asyncio.timeout(240):
                     while n := await self.bridge.read_u32():
@@ -40,22 +47,26 @@ class Engine:
                         await send(AudioChunk(rate=24000, width=2, channels=1, audio=pcm).event())
                 if not total and data.strip():
                     raise RuntimeError("No audio returned")
-                await send(AudioStop().event())
             except BaseException:
                 await self.bridge.close()
                 raise
 
 
 def handler_factory(engine):
+    speakers = {name: speaker for name, speaker in VOICES.values() if speaker is not None}
+
     class Handler(AsyncEventHandler):
         buffered = None
+        total = 0
 
-        def validate(self, event):
+        def speaker_for(self, event):
             voice = event.data.get("voice") or {}
-            return (isinstance(voice, dict) and voice.get("name") in (None, "", engine.voice) and
-                    voice.get("speaker") in (None, "") and
-                    voice.get("language") in (None, "", "ru", "ru_RU", "ru-RU") and
-                    event.data.get("text_format") in (None, "text"))
+            if (not isinstance(voice, dict) or voice.get("name") not in (None, "", *speakers) or
+                    voice.get("speaker") not in (None, "") or
+                    voice.get("language") not in (None, "", "ru", "ru_RU", "ru-RU") or
+                    event.data.get("text_format") not in (None, "text")):
+                raise ValueError("unsupported_voice_or_format")
+            return speakers.get(voice.get("name"), engine.speaker)
 
         async def fail(self, code):
             self.buffered = None
@@ -65,27 +76,38 @@ def handler_factory(engine):
         async def handle_event(self, event):
             try:
                 if Synthesize.is_type(event.type):
-                    if not self.validate(event):
-                        return await self.fail("unsupported_voice_or_format")
+                    speaker = self.speaker_for(event)
                     data = Synthesize.from_event(event).text.encode("utf-8")
-                    await engine.speak(data, self.write_event)
+                    await engine.speak(data, self.write_event, speaker)
                     return True
                 if SynthesizeStart.is_type(event.type):
-                    if not self.validate(event):
-                        return await self.fail("unsupported_voice_or_format")
-                    self.buffered = bytearray()
+                    self.speaker = self.speaker_for(event)
+                    self.buffered = ""
+                    self.total = 0
+                    await self.write_event(AudioStart(rate=24000, width=2, channels=1).event())
                     return True
                 if SynthesizeChunk.is_type(event.type) and self.buffered is not None:
-                    self.buffered.extend(SynthesizeChunk.from_event(event).text.encode("utf-8"))
-                    if len(self.buffered) > MAX_TEXT:
+                    text = SynthesizeChunk.from_event(event).text
+                    self.total += len(text.encode("utf-8"))
+                    if self.total > MAX_TEXT:
                         return await self.fail("text_too_long")
+                    self.buffered += text
+                    # Emit complete sentences while the assistant generates
+                    # the rest. A single audio envelope spans all sentences.
+                    parts = re.split(r"(?<=[.!?…])\s+", self.buffered)
+                    self.buffered = parts.pop()
+                    for part in parts:
+                        await engine.pcm(part.encode("utf-8"), self.write_event, self.speaker)
                     return True
                 if SynthesizeStop.is_type(event.type) and self.buffered is not None:
-                    data, self.buffered = bytes(self.buffered), None
-                    await engine.speak(data, self.write_event)
+                    data, self.buffered = self.buffered.encode("utf-8"), None
+                    await engine.pcm(data, self.write_event, self.speaker)
+                    await self.write_event(AudioStop().event())
                     await self.write_event(SynthesizeStopped().event())
                     return True
                 return await self.fail("unexpected_event")
+            except ValueError:
+                return await self.fail("unsupported_voice_or_format")
             except Exception as exc:
                 LOG.error("GigaEdge TTS failed: %s", type(exc).__name__)
                 return await self.fail("tts_failed")

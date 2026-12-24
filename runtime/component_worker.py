@@ -14,12 +14,17 @@ def tts(socket, argv):
     cfg = settings.load()
     threads = run.threads(Path('/data/options.json'), os.environ)
     output_mode.activate(cfg.get('mode', output_mode.ORIGINAL), threads)
-    if argv:
+    if argv and argv[0] == 'GigaEdge':
+        from gigaedge_models import prepare
         from gigaedge_tts import serve
-        label, folder = argv
-        asyncio.run(serve(socket, folder, threads, label))
+        folder = prepare('tts') / 'model'
+        asyncio.run(serve(socket, folder, threads, 'GigaEdge · женский'))
     else:
+        if not Path('/tmp/pulsar-alisa-ready').is_file():
+            from boot import install
+            install()
         run.main(uri='unix://' + socket)
+
 
 
 async def stt(socket, argv):

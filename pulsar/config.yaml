@@ -19,41 +19,39 @@ map:
     read_only: true
 options:
   tts: true
-  tts_model: Alisa
-  tts_idle: 0
   mode: "Оригинал"
   threads: 1
+  tts_idle: 0
   stt: false
   stt_model: "GigaAM v3 CTC"
+  stt_replacements: []
   stt_threads: 2
   stt_idle: 0
-  stt_replacements: []
   conversation: false
-  conversation_threads: 2
-  conversation_idle: 1
   conversation_room: ""
   ha_mcp_url: "http://homeassistant:8123/api/mcp/assist"
   ha_mcp_token: ""
+  conversation_threads: 2
+  conversation_idle: 1
   webui: false
 schema:
   tts: bool
-  tts_model: "list(Alisa|GigaEdge · женский|GigaEdge · мужской)"
-  tts_idle: int(0,1440)
   mode: "list(Оригинал|Пересчёт · 48 000 Гц|Гибрид FlashSR · 48 000 Гц)"
   threads: int(1,16)
+  tts_idle: int(0,1440)
   stt: bool
   stt_model: "list(GigaAM v3 CTC|GigaAM v3 E2E CTC|GigaAM v3 RNN-T|GigaAM v3 E2E RNN-T|GigaAM v4 CTC|GigaAM v4 E2E CTC|GigaAM v4 RNN-T|GigaAM v4 E2E RNN-T)"
-  stt_threads: int(1,16)
-  stt_idle: int(0,1440)
   stt_replacements:
     - heard: str
       replace_with: str
+  stt_threads: int(1,16)
+  stt_idle: int(0,1440)
   conversation: bool
-  conversation_threads: int(1,16)
-  conversation_idle: int(0,1440)
   conversation_room: str?
   ha_mcp_url: str
   ha_mcp_token: password?
+  conversation_threads: int(1,16)
+  conversation_idle: int(0,1440)
   webui: bool
 backup_exclude:
   - gigaam

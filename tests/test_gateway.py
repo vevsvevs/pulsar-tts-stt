@@ -144,7 +144,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b'./api/status', page)
         _, payload = await request('/api/status')
         status = json.loads(payload)
-        self.assertEqual([x['state'] for x in status['components']], ['unloaded', 'unloaded'])
+        self.assertEqual([x['state'] for x in status['components']], ['unloaded', 'unloaded', 'disabled'])
         await self.send('transcribe')
         await self.send('audio-stop')
         self.assertEqual((await self.receive()).type, 'transcript')

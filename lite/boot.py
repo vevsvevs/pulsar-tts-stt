@@ -38,6 +38,7 @@ def install():
             dirs_exist_ok=True,
         )
         shutil.copytree(dst / "voice", "/voice", dirs_exist_ok=True)
+    Path("/tmp/pulsar-alisa-ready").touch()
 
 
 def discover():
@@ -69,7 +70,6 @@ if __name__ == "__main__":
     webui = config.boolean(cfg, "webui", False)
     from gigaedge_models import prepare as prepare_gigaedge, voice
     tts_model = voice(cfg.get("tts_model", "Alisa"))
-    tts_folder = None
     if tts:
         import output_mode
         import run
@@ -79,18 +79,12 @@ if __name__ == "__main__":
             sys.exit(f"Неизвестный режим {mode!r}")
         threads = run.threads(Path("/data/options.json"), os.environ)
         os.environ["TTS_THREADS"] = str(threads)
+        # Keep the existing default Alisa resources available offline. An
+        # alternate Docker default can defer this until Alisa is requested.
         if tts_model == "Alisa":
             install()
-        else:
-            try:
-                if not Path("/usr/local/bin/pulsar-gigaedge-tts").is_file():
-                    raise FileNotFoundError("GigaEdge TTS binary")
-                tts_folder = prepare_gigaedge("tts") / "model"
-            except (OSError, ValueError, EOFError) as exc:
-                print("GigaEdge TTS · недоступен", type(exc).__name__)
-                tts = False
-        if tts:
-            print(f"Активная модель [{tts_model}] · режим звука [{mode}] · потоков {threads}")
+        print(f"Активный режим звука [{mode}] · потоков {threads}")
+        print("Голоса TTS: Alisa, GigaEdge · женский, GigaEdge · мужской")
     else:
         print("Pulsar TTS · выключен")
 
@@ -116,4 +110,4 @@ if __name__ == "__main__":
     engine = recognition.configure(cfg)
     supervised = bool(os.environ.get("SUPERVISOR_TOKEN"))
     discover()
-    asyncio.run(serve(tts, tts_idle, engine, webui, supervised, tts_model, tts_folder, conversation))
+    asyncio.run(serve(tts, tts_idle, engine, webui, supervised, tts_model, conversation))

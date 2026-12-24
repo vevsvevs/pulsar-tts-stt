@@ -13,15 +13,38 @@ START = time.monotonic()
 HTML = Path(__file__).with_name('monitor.html')
 
 
+def weights_bytes(worker, row):
+    """Actual bytes of main model files present on disk, not a RAM estimate."""
+    name = row['name']
+    if name == 'tts':
+        if row.get('model_family') == 'GigaEdge':
+            root = Path('/data/gigaedge/tts/model')
+        else:
+            root = Path('/voice')
+    elif name == 'stt' and len(getattr(worker, 'args', ())) >= 2:
+        root = Path(worker.args[1])
+    elif name == 'conversation' and getattr(worker, 'args', ()):
+        root = Path(worker.args[0]) / 'model'
+    else:
+        return None
+    try:
+        # GigaEdge includes separate .onnx.data tensors; use only model files.
+        paths = [p for p in root.rglob('*') if p.name.endswith(('.onnx', '.onnx.data', '.gguf')) and p.is_file()]
+        return sum(p.stat().st_size for p in paths) if paths else None
+    except OSError:
+        return None
+
+
 def snapshot(workers):
     components = []
-    for name in ('tts', 'stt', *(['conversation'] if 'conversation' in workers else [])):
+    for name in ('tts', 'stt', 'conversation'):
         worker = workers.get(name)
         if worker is None:
-            components.append(dict(name=name, state='disabled', pid=None, rss_bytes=0, pss_bytes=0))
+            components.append(dict(name=name, state='disabled', pid=None, rss_bytes=0, pss_bytes=0, weights_bytes=None))
         else:
             row = worker.status()
             row.update(memory.tree(row['pid']) if row['pid'] is not None else memory.process(None))
+            row['weights_bytes'] = weights_bytes(worker, row)
             components.append(row)
     gateway = memory.process(os.getpid())
     return dict(timestamp=int(time.time()), uptime_seconds=round(time.monotonic() - START),

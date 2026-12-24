@@ -14,8 +14,8 @@ async def main():
     async with AsyncTcpClient('127.0.0.1', 10200) as c:
         await c.write_event(Describe().event())
         info = Info.from_event(await c.read_event())
-        assert len(info.tts) == 1 and info.tts[0].voices[0].name == voice
-        assert not info.tts[0].supports_synthesize_streaming
+        assert len(info.tts) == 1 and {v.name for v in info.tts[0].voices} == {'ru_RU-alisa-medium', 'ru_RU-gigaedge-female', 'ru_RU-gigaedge-male'}
+        assert info.tts[0].supports_synthesize_streaming
         assert not info.handle
         await c.write_event(Synthesize(text='Включи свет в доме.', voice=SynthesizeVoice(name=voice)).event())
         out = bytearray()
@@ -33,6 +33,7 @@ async def main():
         data = json.load(r)
         tts = next(x for x in data['components'] if x['name'] == 'tts')
         assert tts['rss_bytes'] > 0 and tts['label'].startswith('GigaEdge')
+        assert tts['weights_bytes'] > 0
         print('GigaEdge Wyoming', voice, rate, len(out), tts)
 
 if __name__ == '__main__':

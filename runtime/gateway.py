@@ -12,6 +12,7 @@ from wyoming.event import async_read_event, async_write_event
 from wyoming.info import Attribution, Info, TtsProgram, TtsVoice
 
 from worker import Worker
+from gigaedge_models import VOICES
 
 LOG = logging.getLogger('pulsar.gateway')
 VOICE = 'ru_RU-alisa-medium'
@@ -22,20 +23,79 @@ def error(code, text=None):
     return Error(code=code, text=text or code).event()
 
 
-def information(tts, stt, conversation=None, tts_model='Alisa'):
+def information(tts, stt, conversation=None):
     info = Info()
     if tts:
         name = 'Pulsar TTS' + (' Beta' if os.getenv('PULSAR_CHANNEL') == 'beta' else '')
-        from gigaedge_models import VOICES
-        voice_id, speaker = VOICES[tts_model]
-        voice_attr = ATTR if speaker is None else Attribution(name='GigaChat Team', url='https://huggingface.co/ai-sage/GigaEdge-Models')
-        voice = TtsVoice(name=voice_id, description=tts_model, attribution=voice_attr, installed=True,
-                         version=None, languages=['ru'])
+        voices = [
+            TtsVoice(name=voice_id, description=label, installed=True, version=None, languages=['ru'],
+                     attribution=ATTR if speaker is None else Attribution(
+                         name='GigaChat Team', url='https://huggingface.co/ai-sage/GigaEdge-Models'))
+            for label, (voice_id, speaker) in VOICES.items()
+        ]
         info.tts = [TtsProgram(name=name, description=name, attribution=ATTR, installed=True,
-                               version=None, voices=[voice], supports_synthesize_streaming=speaker is None)]
+                               version=None, voices=voices, supports_synthesize_streaming=True)]
     if conversation is not None:
         info.handle = [conversation]
     return stt.describe(info.event()) if stt else info.event()
+
+
+class VoiceRouter:
+    """Only one TTS engine at a time; the two VITS speakers share one process."""
+    def __init__(self, directory, idle, default='Alisa', worker_factory=Worker):
+        self.directory, self.idle, self.default = directory, idle, default
+        self.factory = worker_factory
+        self.lock = asyncio.Lock()
+        self.label = default
+        self.family = self._family(default)
+        self.worker = self._worker(self.family)
+        self.previous_requests = self.previous_failures = 0
+
+    @staticmethod
+    def _family(label):
+        return 'Alisa' if VOICES[label][1] is None else 'GigaEdge'
+
+    def _worker(self, family):
+        return self.factory('tts', family, self.directory, self.idle,
+                            (family,), startup_timeout=600)
+
+    def select(self, event):
+        voice = event.data.get('voice') or {}
+        if not isinstance(voice, dict):
+            raise ValueError('Invalid voice')
+        name = voice.get('name')
+        if name in (None, ''):
+            return self.default
+        for label, (voice_id, _) in VOICES.items():
+            if name == voice_id:
+                return label
+        raise ValueError('Unknown voice')
+
+    @contextlib.asynccontextmanager
+    async def route(self, label):
+        # Hold a lease throughout synthesis, including streamed audio. A new
+        # model must wait for the active request rather than terminate it.
+        async with self.lock:
+            family = self._family(label)
+            if family != self.family:
+                await self.worker.close()
+                self.previous_requests += self.worker.requests
+                self.previous_failures += self.worker.failures
+                self.worker = self._worker(family)
+                self.family = family
+            self.label = label
+            yield self.worker
+
+    def status(self):
+        row = self.worker.status()
+        row.update(label=self.label, model_family=self.family,
+                   requests=row['requests'] + self.previous_requests,
+                   failures=row['failures'] + self.previous_failures)
+        return row
+
+    async def close(self):
+        async with self.lock:
+            await self.worker.close()
 
 
 async def proxy(worker, first, client_reader, client_writer):
@@ -116,7 +176,22 @@ class Gateway:
                     if self.preload_task is None or self.preload_task.done():
                         self.preload_task = asyncio.create_task(self.workers['conversation'].preload())
                 try:
-                    await proxy(worker, event, reader, writer)
+                    if isinstance(worker, VoiceRouter):
+                        try:
+                            label = worker.select(event)
+                        except ValueError:
+                            await async_write_event(error('voice_not_found'), writer)
+                            if event.type == 'synthesize-start':
+                                return
+                            continue
+                        # Make the default explicit as the shared VITS worker
+                        # cannot infer which of its two speakers was selected.
+                        event.data = dict(event.data)
+                        event.data['voice'] = dict(event.data.get('voice') or {}, name=VOICES[label][0])
+                        async with worker.route(label) as selected:
+                            await proxy(selected, event, reader, writer)
+                    else:
+                        await proxy(worker, event, reader, writer)
                 except EOFError:
                     return
                 except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
@@ -141,7 +216,7 @@ class Gateway:
         await asyncio.gather(*(worker.close() for worker in self.workers.values()))
 
 
-async def serve(tts, tts_idle, stt, webui, supervised=False, tts_model='Alisa', tts_folder=None, conversation=None):
+async def serve(tts, tts_idle, stt, webui, supervised=False, tts_model='Alisa', conversation=None):
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -149,8 +224,7 @@ async def serve(tts, tts_idle, stt, webui, supervised=False, tts_model='Alisa', 
     with tempfile.TemporaryDirectory(prefix='pulsar-') as directory:
         workers = {}
         if tts:
-            args = (tts_model, str(tts_folder)) if tts_folder else ()
-            workers['tts'] = Worker('tts', tts_model, directory, tts_idle * 60, args)
+            workers['tts'] = VoiceRouter(directory, tts_idle * 60, tts_model)
         if stt:
             workers['stt'] = Worker('stt', stt.label, directory, stt.idle,
                                     (stt.label, str(stt.folder), str(stt.threads)))
@@ -160,7 +234,7 @@ async def serve(tts, tts_idle, stt, webui, supervised=False, tts_model='Alisa', 
             folder, threads, idle = conversation
             workers['conversation'] = Worker('conversation', 'GigaEdge LLM', directory, idle, (folder, str(threads)))
             handle = program(os.getenv('PULSAR_CHANNEL') == 'beta')
-        gateway = Gateway(workers, information(tts, stt, handle, tts_model))
+        gateway = Gateway(workers, information(tts, stt, handle))
         server = await asyncio.start_server(gateway.handle, '0.0.0.0', 10200)
         dashboard = None
         try:

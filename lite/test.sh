@@ -64,8 +64,10 @@ else: raise TimeoutError()'
         docker exec "$cid" python /tests/bridge.py
         docker exec "$cid" python /tests/representations.py --voice-dir /voice | sha256sum | diff - tests/representations.sha256
     fi
+    smoke_args=()
+    if [[ $kind == reference ]]; then smoke_args=(--reference); fi
     for i in 1 2; do
-        docker exec "$cid" python /tests/smoke.py --timeout 60
+        docker exec "$cid" python /tests/smoke.py --timeout 60 "${smoke_args[@]}"
         stats
     done
     docker exec -i "$cid" python -c 'import sys;sys.path.insert(0,"/tests");exec(sys.stdin.read())' < lite/series.py
