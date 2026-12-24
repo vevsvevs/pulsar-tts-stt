@@ -1,7 +1,7 @@
 name: Pulsar TTS/STT Beta
 slug: pulsar_tts_stt_beta
 description: Локальный синтез и распознавание русской речи с экономным расходом памяти в рамках используемых моделей.
-version: "1.1.0-rc.1"
+version: "1.1.0-rc.2"
 url: https://github.com/vevsvevs/pulsar-tts-stt
 arch: [amd64, aarch64]
 startup: application
@@ -20,7 +20,6 @@ map:
 options:
   tts: true
   tts_idle: 0
-  webui: false
   mode: "Оригинал"
   threads: 1
   stt: false
@@ -28,19 +27,20 @@ options:
   stt_threads: 2
   stt_idle: 0
   stt_replacements: []
+  webui: false
 schema:
   tts: bool
   tts_idle: int(0,1440)
-  webui: bool
-  mode: "list(Оригинал|Оригинал · 22 050 Гц|Пересчёт · 48 000 Гц|Гибрид FlashSR · 48 000 Гц)"
+  mode: "list(Оригинал|Пересчёт · 48 000 Гц|Гибрид FlashSR · 48 000 Гц)"
   threads: int(1,16)
   stt: bool
-  stt_model: "list(GigaAM v3 CTC|GigaAM v3 E2E CTC|GigaAM v3 RNN-T|GigaAM v3 E2E RNN-T)"
+  stt_model: "list(GigaAM v3 CTC|GigaAM v3 E2E CTC|GigaAM v3 RNN-T|GigaAM v3 E2E RNN-T|GigaAM v4 CTC|GigaAM v4 E2E CTC|GigaAM v4 RNN-T|GigaAM v4 E2E RNN-T)"
   stt_threads: int(1,16)
   stt_idle: int(0,1440)
   stt_replacements:
     - heard: str
       replace_with: str
+  webui: bool
 backup_exclude:
   - gigaam
 image: ghcr.io/vevsvevs/pulsar-tts-stt
