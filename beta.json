@@ -1,5 +1,5 @@
 {
-  "beta": "1.1.0-rc.2",
-  "revision": "f827c0f50f216356856d3e9dca5d9283f53a463b",
-  "image": "ghcr.io/vevsvevs/pulsar-tts-stt@sha256:5ac89fb8668eb00cce35c92717bbe8b7975e56dd416b3542a8f28f840360bf91"
+  "beta": "1.1.0-rc.3",
+  "revision": "7b68fdc1c76f14fad54e9f27dca715d98010ee27",
+  "image": "ghcr.io/vevsvevs/pulsar-tts-stt@sha256:d5ebef60f8a3984d3e3b7a2d90ca05922e1bf1800dedc19b13e3b84f5f4e34f7"
 }
