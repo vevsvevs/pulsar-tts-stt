@@ -1,0 +1,46 @@
+name: GigaEdge AMD64 smoke from verified SDK build
+on:
+  push:
+    branches: [candidates/gigaedge-amd64-smoke]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+          path: sdk
+          persist-credentials: false
+      - name: Recover pinned dependencies from successful AMD64 SDK job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51516303068 -n gigaedge-sdk-amd64 -D sdk-output
+          (cd sdk-output && sha256sum -c SHA256SUMS)
+          mkdir -p sdk/build-pulsar
+          tar -C sdk/build-pulsar -xzf sdk-output/sdk-deps.tar.gz
+      - name: Compile private bridges and run real inference with a virtual house
+        run: |
+          docker run --rm -v "$PWD/sdk:/sdk" -v "$PWD/native/gigaedge:/bridge:ro" -v "$PWD/runtime:/app:ro" -v "$PWD/tests:/tests:ro" -v "$PWD/requirements/common.lock:/requirements.lock:ro" \
+            -e PYTHONPATH=/app mirror.gcr.io/library/python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 \
+            bash -euxo pipefail -c '
+              apt-get update
+              apt-get install -y --no-install-recommends build-essential git curl ca-certificates ninja-build pkg-config libssl-dev libcurl4-openssl-dev
+              python -m pip install --no-cache-dir cmake==3.31.6
+              grep "^wyoming==" /requirements.lock > /tmp/wyoming.lock
+              python -m pip install --require-hashes --no-deps -r /tmp/wyoming.lock
+              git config --global --add safe.directory /sdk
+              cmake -S /bridge -B /sdk/build-pulsar/bridge -DCMAKE_BUILD_TYPE=Release
+              cmake --build /sdk/build-pulsar/bridge -j4 --target pulsar-gigaedge-tts pulsar-gigaedge-conversation
+              install -m755 /sdk/build-pulsar/bridge/pulsar-gigaedge-{tts,conversation} /usr/local/bin/
+              ln -s /sdk/example/offline_assistant/virtual_house /fixture
+              python -u /tests/test_gigaedge.py
+            '
