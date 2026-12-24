@@ -4,7 +4,7 @@ on:
     branches: [candidates/gigaedge-1.1.0]
 concurrency:
   group: prepare-multiarch-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
@@ -34,12 +34,12 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-          ref: e07d15835ceea4e218204fba557d6ea82cef72a1
+          ref: d51eaf275efba07488125c82f14860041abe807c
       - name: Fetch and verify inputs
         run: |
           version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
           test "$version" = "1.1.0"
-          test "$(git rev-parse HEAD)" = "e07d15835ceea4e218204fba557d6ea82cef72a1"
+          test "$(git rev-parse HEAD)" = "d51eaf275efba07488125c82f14860041abe807c"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           python3 -m unittest discover -s tests -p test_archive.py
           PYTHONPATH=tools python3 lite/fetch.py
@@ -65,7 +65,7 @@ jobs:
           build-args: |
             HASS_ARCH=${{ matrix.hass }}
             VERSION=${{ env.VERSION }}
-            REVISION=e07d15835ceea4e218204fba557d6ea82cef72a1
+            REVISION=d51eaf275efba07488125c82f14860041abe807c
           cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
           cache-to: type=gha,scope=pulsar-${{ matrix.arch }},mode=max,ignore-error=true
       - name: Check single-model cache offline
@@ -121,11 +121,11 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-          ref: e07d15835ceea4e218204fba557d6ea82cef72a1
+          ref: d51eaf275efba07488125c82f14860041abe807c
       - name: Publish only the tested beta
         env:
           GH_TOKEN: ${{ github.token }}
-          REV: e07d15835ceea4e218204fba557d6ea82cef72a1
+          REV: d51eaf275efba07488125c82f14860041abe807c
           BASE: dc2f2978287cf9027b7010e265223ab71ee3a450
           VERSION: '1.1.0'
           BETA_ONLY: 'true'
@@ -134,7 +134,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$BASE"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$REV" --jq '.parents[].sha')" = "$BASE"
           previous=$(gh api "repos/$GITHUB_REPOSITORY/contents/beta.json?ref=beta" --jq .content | base64 -d | jq -r .revision)
-          test "$previous" = "f827c0f50f216356856d3e9dca5d9283f53a463b"
+          [[ "$previous" == "f827c0f50f216356856d3e9dca5d9283f53a463b" || "$previous" == "$REV" ]]
           for arch in amd64 arm64; do
             gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
           done

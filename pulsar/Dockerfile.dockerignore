@@ -27,3 +27,10 @@
 !build/flash.onnx
 
 !lite/sources.json
+!runtime/gigaedge_models.json
+!runtime/gigaedge_core.yaml
+!build/gigaedge/pulsar-gigaedge-tts
+!build/gigaedge/pulsar-gigaedge-conversation
+!build/gigaedge/SHA256SUMS
+!build/gigaedge/licenses/
+!build/gigaedge/licenses/**
