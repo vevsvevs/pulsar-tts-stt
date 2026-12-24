@@ -1,0 +1,46 @@
+"""Protocol compatibility of the future native backend, with no HA actions."""
+
+import asyncio
+import unittest
+from unittest.mock import AsyncMock
+
+from conversation import Reply, handler_factory, program
+from gateway import information
+from wyoming.asr import Transcript
+from wyoming.handle import Handled, NotHandled
+from wyoming.info import Info
+
+
+class Protocol(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_context_and_discovery(self):
+        backend = type('Backend', (), {})()
+        backend.ask = AsyncMock(return_value=Reply('Какую комнату?', True, True))
+        handler = handler_factory(backend)(asyncio.StreamReader(), None)
+        handler.write_event = AsyncMock()
+        context = {'conversation_id': 'one', 'device_id': 'test-device'}
+        self.assertTrue(await handler.handle_event(Transcript('Включи свет', language='ru', context=context).event()))
+        backend.ask.assert_awaited_once_with('Включи свет', context)
+        result = Handled.from_event(handler.write_event.await_args.args[0])
+        self.assertTrue(result.continue_conversation)
+        self.assertEqual(result.text, 'Какую комнату?')
+        info = Info.from_event(information(False, None, program(beta=True)))
+        self.assertEqual(info.handle[0].name, 'Pulsar Conversation Beta')
+        self.assertTrue(info.handle[0].supports_home_control)
+        self.assertFalse(Info.from_event(information(False, None)).handle)
+
+    async def test_disabled_language_and_failed_backend(self):
+        backend = type('Backend', (), {})()
+        backend.ask = AsyncMock(side_effect=RuntimeError('test secret'))
+        handler = handler_factory(backend)(asyncio.StreamReader(), None)
+        handler.write_event = AsyncMock()
+        await handler.handle_event(Transcript('Switch lights', language='en').event())
+        backend.ask.assert_not_called()
+        self.assertTrue(NotHandled.is_type(handler.write_event.await_args.args[0].type))
+        with self.assertLogs('pulsar.conversation', level='ERROR') as log:
+            await handler.handle_event(Transcript('Включи свет', language='ru').event())
+        self.assertNotIn('secret', str(log.output))
+        self.assertTrue(NotHandled.is_type(handler.write_event.await_args.args[0].type))
+
+
+if __name__ == '__main__':
+    unittest.main()

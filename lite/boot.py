@@ -1,5 +1,6 @@
 """Prepare original resources from verified archives and enter Wyoming."""
 
+import asyncio
 import http.client
 import json
 import os
@@ -11,14 +12,14 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, "/tools")
-import importlib.metadata
 
-import assets
-import prepare
-import run
+import settings as config
 
 
 def install():
+    import assets
+    import prepare
+
     cache = Path("/data/assets-v1")
     cache.mkdir(parents=True, exist_ok=True)
     print("Проверка локальных данных Alisa и словарей")
@@ -62,37 +63,57 @@ def discover():
 
 if __name__ == "__main__":
     os.environ.setdefault("TTS_THREADS", "1")
-    install()
-    path = Path("/data/options.json")
-    settings = json.loads(path.read_text()) if path.exists() else {}
-    import output_mode
+    cfg = config.load()
+    tts = config.boolean(cfg, "tts", True)
+    tts_idle = config.integer(cfg, "tts_idle", 0, 0, 1440)
+    webui = config.boolean(cfg, "webui", False)
+    from gigaedge_models import prepare as prepare_gigaedge, voice
+    tts_model = voice(cfg.get("tts_model", "Alisa"))
+    tts_folder = None
+    if tts:
+        import output_mode
+        import run
 
-    mode = settings.get("mode", output_mode.ORIGINAL)
-    print(
-        output_mode.NAME,
-        "· Wyoming",
-        importlib.metadata.version("wyoming"),
-        "· Wyoming Piper",
-        importlib.metadata.version("wyoming-piper"),
-    )
-    threads = run.threads(path, os.environ)
-    output_mode.activate(mode, threads)
-    print(
-        "Piper",
-        importlib.metadata.version("piper-tts"),
-        "· ONNX Runtime",
-        importlib.metadata.version("onnxruntime"),
-        "· Silero Stress",
-        Path("/app/stress.version").read_text().strip(),
-        "· FlashSR",
-        assets.PINS["flashsr"]["revision"][:12],
-    )
+        mode = output_mode.resolve_mode(cfg.get("mode", output_mode.ORIGINAL))
+        if mode not in (output_mode.ORIGINAL, output_mode.RESAMPLE, output_mode.HYBRID):
+            sys.exit(f"Неизвестный режим {mode!r}")
+        threads = run.threads(Path("/data/options.json"), os.environ)
+        os.environ["TTS_THREADS"] = str(threads)
+        if tts_model == "Alisa":
+            install()
+        else:
+            try:
+                if not Path("/usr/local/bin/pulsar-gigaedge-tts").is_file():
+                    raise FileNotFoundError("GigaEdge TTS binary")
+                tts_folder = prepare_gigaedge("tts") / "model"
+            except (OSError, ValueError, EOFError) as exc:
+                print("GigaEdge TTS · недоступен", type(exc).__name__)
+                tts = False
+        if tts:
+            print(f"Активная модель [{tts_model}] · режим звука [{mode}] · потоков {threads}")
+    else:
+        print("Pulsar TTS · выключен")
+
+    conversation = None
+    if config.boolean(cfg, "conversation", False):
+        from gigaedge_conversation import BINARY, settings as mcp_settings
+        count = config.integer(cfg, "conversation_threads", 2, 1, 16)
+        idle = config.integer(cfg, "conversation_idle", 1, 0, 1440)
+        try:
+            mcp_settings(cfg)
+            if not Path(BINARY).is_file():
+                raise FileNotFoundError("GigaEdge Conversation binary")
+            folder = prepare_gigaedge("function_calling")
+            conversation = (str(folder), count, idle*60)
+        except (OSError, ValueError, EOFError) as exc:
+            print("Pulsar Conversation · недоступен", type(exc).__name__)
+    else:
+        print("Pulsar Conversation · выключен")
+
     import recognition
+    from gateway import serve
 
-    engine = recognition.configure(settings)
+    engine = recognition.configure(cfg)
+    supervised = bool(os.environ.get("SUPERVISOR_TOKEN"))
     discover()
-    print(
-        "Alisa CPU, Wyoming TCP 10200, потоков Piper",
-        threads,
-    )
-    run.main(engine)
+    asyncio.run(serve(tts, tts_idle, engine, webui, supervised, tts_model, tts_folder, conversation))
