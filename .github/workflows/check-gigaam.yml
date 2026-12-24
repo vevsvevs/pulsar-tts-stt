@@ -1,28 +1,7 @@
-name: GigaAM v4 export checks
+name: GigaAM v4 model candidate
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/check-gigaam.yml'
-      - 'tools/gigaam_export.py'
-      - 'tools/verify_gigaam_export.py'
-      - 'evaluation/gigaam-corpus.txt'
-      - 'evaluation/build_asr_corpus.py'
-  workflow_dispatch:
-    inputs:
-      publish_weights:
-        description: Publish verified model assets as a non-latest prerelease (main only)
-        type: boolean
-        default: false
-  schedule:
-    - cron: '41 5 * * 1'
   push:
-    branches: [main]
-    paths:
-      - 'tools/gigaam_export.py'
-      - 'tools/verify_gigaam_export.py'
-      - 'evaluation/gigaam-corpus.txt'
-      - '.github/workflows/check-gigaam.yml'
+    branches: [candidates/gigaam-v4-models]
 permissions:
   actions: read
   contents: read
@@ -143,7 +122,7 @@ jobs:
 
   publish:
     needs: [export, verify]
-    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_weights
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/candidates/gigaam-v4-models' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       actions: read
