@@ -74,7 +74,7 @@ jobs:
             hass: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 150
     env:
       ARCH: ${{ matrix.arch }}
       HASS_ARCH: ${{ matrix.hass }}
@@ -94,6 +94,14 @@ jobs:
           python3 -m unittest discover -s tests -p test_archive.py
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+          path: sdk
+          persist-credentials: false
+      - name: Native GigaEdge SDK bridges
+        run: bash scripts/build-gigaedge.sh sdk
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
       - name: Build and verify FP32 export
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
@@ -119,6 +127,10 @@ jobs:
           bash lite/test.sh
       - name: Wyoming STT, model switch and offline reload
         run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
+      - name: Independently disabled engines, monitor and idle TTS
+        run: bash scripts/test-components.sh "$IMAGE:$VERSION"
+      - name: GigaEdge voices, output modes and virtual-house MCP
+        run: bash scripts/test-gigaedge.sh "$IMAGE:$VERSION" sdk/example/offline_assistant/virtual_house
       - name: Cold boot and offline restart
         run: |
           bash scripts/boot.sh "$IMAGE:$VERSION"
