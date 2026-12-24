@@ -119,6 +119,8 @@ jobs:
           bash lite/test.sh
       - name: Wyoming STT, model switch and offline reload
         run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
+      - name: Independently disabled engines, monitor and idle TTS
+        run: bash scripts/test-components.sh "$IMAGE:$VERSION"
       - name: Cold boot and offline restart
         run: |
           bash scripts/boot.sh "$IMAGE:$VERSION"

@@ -7,6 +7,9 @@ cp -r assets "$state/assets-v1"
 mkdir "$state/config"
 echo '[{"heard":"дома","replace_with":"низкий приоритет"},{"heard":"закрой двери","replace_with":"ДвериФайл"}]' > "$state/config/stt-replacements.json"
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_recognition.py
+docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_gateway.py
+docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_worker.py
+docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_conversation.py
 codes=(ctc e2e_ctc rnnt e2e_rnnt 'GigaAM v3 E2E RNN-T')
 index=0
 for label in "GigaAM v3 CTC" "GigaAM v3 E2E CTC" "GigaAM v3 RNN-T" "GigaAM v3 E2E RNN-T" "GigaAM v3 E2E RNN-T"; do
@@ -15,7 +18,7 @@ for label in "GigaAM v3 CTC" "GigaAM v3 E2E CTC" "GigaAM v3 RNN-T" "GigaAM v3 E2
   channel=stable
   expected="Pulsar TTS"
   if [[ $index == 5 ]]; then net=none; channel=beta; expected+=" Beta"; fi
-  printf '{"threads":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "${codes[index-1]}" > "$state/options.json"
+  printf '{"threads":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"webui":true,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "${codes[index-1]}" > "$state/options.json"
   cid=$(docker run -d --memory=1500m --network "$net" -v "$state:/data" -v "$state/config:/config:ro" -e CHECK_REPLACEMENTS=1 -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" \
     -e "PULSAR_CHANNEL=$channel" -e "EXPECTED_TTS=$expected" -e "CHECK_MODEL=$label" "$image")
   trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
@@ -28,7 +31,8 @@ for _ in range(360):
     except OSError:
         time.sleep(1)
 else: raise TimeoutError()'
-  rss() { docker exec "$cid" awk '/VmRSS/ {print int($2/1024)}' /proc/1/status; }
+  rss() { docker exec "$cid" python -c 'from memory import tree; print(tree(1)["rss_bytes"] // 1048576)'; }
+  stt_state() { docker exec "$cid" python -c 'import json,urllib.request; print(next(m["state"] for m in json.load(urllib.request.urlopen("http://127.0.0.1:8099/api/status"))["components"] if m["name"]=="stt"))'; }
   before=$(rss)
   docker exec "$cid" python /tests/stt.py
   after=$(rss)
@@ -43,8 +47,8 @@ else: raise TimeoutError()'
     docker logs "$cid" 2>&1 | grep -F 'модель выгружена'
     idle=$(rss)
     echo "RSS after idle $idle MiB"
-    # Even with TTS now warm, unloading the recognizer should lower RSS.
-    test "$idle" -lt "$after"
+    # With a separate process, verify the recognizer is stopped (TTS is warm).
+    test "$(stt_state)" = unloaded
     docker exec "$cid" python /tests/stt.py
     bash scripts/check-logs.sh "$cid"
   fi
