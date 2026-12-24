@@ -84,3 +84,19 @@ Pulsar TTS/STT — дополнительные компоненты распо�
   INT8 ONNX by istupakov, https://huggingface.co/istupakov/gigaam-v3-onnx/tree/7f6d12bba540bd0b3bb1c198ad18d7e5b0f043c2
   Выбранный вариант загружается по запросу вместе с LICENSE.txt.
   SHA-256 и состав файлов закреплены в runtime/gigaam.py.
+* GigaAM v4, официальный исходный код и веса GigaChat Team (MIT).
+  https://github.com/salute-developers/GigaAM/tree/323ca6982c2238f9a7dd728e769dce09e1bcb908
+  INT8 ONNX производится из исходных весов в tools/gigaam_export.py и
+  проверяется в tools/verify_gigaam_export.py. Лицензия и manifest.json
+  поставляются с каждым комплектом, SHA-256 закреплены в runtime/gigaam.py.
+* GigaEdge SDK, Copyright (c) 2026 Giga, MIT.
+  https://github.com/salute-developers/giga-edge-sdk/tree/2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+  Включены отдельные собственные мосты VITS и function_calling. Рецепт
+  нативной сборки и изменение параметров ggml: scripts/build-gigaedge.sh.
+  Уведомления SDK и зависимостей сохраняются в licenses/gigaedge/.
+* GigaEdge-Models и GigaEdge-LLM, оригинальные модели ai-sage.
+  https://huggingface.co/ai-sage/GigaEdge-Models/tree/d73a095e41605a0c943b3058d37b63e62c77fb5f
+  https://huggingface.co/ai-sage/GigaEdge-LLM/tree/90f4c04fa7611ecec7f8c9294d2055cf5070befc
+  Веса не встроены в образ. При первом выборе загружаются соответствующие
+  файлы выбранной части, включая NOTICE и лицензии словарей TTS.
+  Фиксация ревизий и SHA-256: runtime/gigaedge_models.json.
