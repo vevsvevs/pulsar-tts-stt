@@ -5,6 +5,7 @@ Never connect tests to the user's Home Assistant.
 """
 import asyncio
 import hashlib
+import os
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -75,6 +76,10 @@ async def conversation(folder):
 
 
 async def main():
+    # Fail before downloading hundreds of MB if the test was accidentally
+    # run as container PID 1. The native bridge refuses this for a reason.
+    if os.getpid() == 1:
+        raise RuntimeError('Run the direct GigaEdge test with docker run --init')
     tts = prepare('tts')
     female = await synthesize(tts, 'GigaEdge · женский')
     male = await synthesize(tts, 'GigaEdge · мужской')
