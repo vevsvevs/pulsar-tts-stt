@@ -1,4 +1,4 @@
-name: GigaEdge SDK native development
+name: GigaEdge SDK native development (portable kernels)
 on:
   push:
     branches: [candidates/gigaedge-sdk]
@@ -55,6 +55,8 @@ jobs:
               git config --global --add safe.directory /sdk
               cd /sdk
               test "$(git rev-parse HEAD)" = 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+              # GCC 12 ICE in upstream KleidiAI on AArch64: retain the ARMv8 baseline, use generic ggml kernels.
+              sed -i "s/-DGGML_CPU_KLEIDIAI=ON/-DGGML_CPU_KLEIDIAI=OFF/g" tools/dependencies/CMakeLists.txt
               bash tools/scripts/build_giga_edge.sh --target-os "$SDK_OS" --preset /bridge/preset.cmake --build-dir /sdk/build-pulsar --deps-only --jobs 4 --skip-tests --llama-cpp-preset portable --no-build-curl
               args=()
               if [[ "$SDK_OS" == linux_aarch64 ]]; then
