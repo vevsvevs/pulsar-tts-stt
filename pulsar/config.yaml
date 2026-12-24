@@ -8,13 +8,20 @@ startup: application
 boot: auto
 init: false
 discovery: [wyoming]
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:memory
+panel_title: Pulsar
 ports:
   10200/tcp: null
 map:
   - type: app_config
     read_only: true
 options:
-  mode: "Оригинал · 22 050 Гц"
+  tts: true
+  tts_idle: 0
+  webui: false
+  mode: "Оригинал"
   threads: 1
   stt: false
   stt_model: "GigaAM v3 CTC"
@@ -22,7 +29,10 @@ options:
   stt_idle: 0
   stt_replacements: []
 schema:
-  mode: "list(Оригинал · 22 050 Гц|Пересчёт · 48 000 Гц|Гибрид FlashSR · 48 000 Гц)"
+  tts: bool
+  tts_idle: int(0,1440)
+  webui: bool
+  mode: "list(Оригинал|Оригинал · 22 050 Гц|Пересчёт · 48 000 Гц|Гибрид FlashSR · 48 000 Гц)"
   threads: int(1,16)
   stt: bool
   stt_model: "list(GigaAM v3 CTC|GigaAM v3 E2E CTC|GigaAM v3 RNN-T|GigaAM v3 E2E RNN-T)"

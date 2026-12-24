@@ -178,13 +178,13 @@ def configure(settings):
     try:
         folder = gigaam.prepare(gigaam.MODELS[label], enabled)
     except Exception as exc:  # noqa: BLE001 - optional downloads must not disable TTS
-        print(
-            NAME,
-            "· ошибка загрузки",
-            type(exc).__name__,
-            "· работает только синтез. Проверьте сеть и перезапустите приложение.",
-        )
-        return None
+        previous = gigaam.cached() if enabled else None
+        if previous is None:
+            print(NAME, "· ошибка загрузки", type(exc).__name__, "· STT недоступен. Проверьте сеть и перезапустите приложение.")
+            return None
+        key, folder = previous
+        label = next(name for name, value in gigaam.MODELS.items() if value == key)
+        print(NAME, "· новая модель недоступна, используется проверенная", label)
     if not enabled:
         print(NAME, "· выключен")
         return None

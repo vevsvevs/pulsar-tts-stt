@@ -2,6 +2,7 @@
 
 import hashlib
 import shutil
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -75,30 +76,80 @@ def fetch(path, digest):
             tmp.unlink(missing_ok=True)
 
 
+def valid(folder, key):
+    return folder.is_dir() and not folder.is_symlink() and all(
+        verified(folder / name, HASHES[name]) for name in files(key)
+    )
+
+
+def remove(item):
+    if item.is_symlink() or not item.is_dir():
+        item.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(item)
+
+
+def cached(root=CACHE):
+    """Return the last intact cache if an explicitly requested update failed."""
+    if not root.is_dir() or root.is_symlink():
+        return None
+    for key in MODELS.values():
+        folder = root / key
+        try:
+            if valid(folder, key):
+                return key, folder
+        except OSError:
+            continue
+    return None
+
+
 def prepare(key, enabled, root=CACHE):
     if key not in MODELS.values():
         raise ValueError("Unknown STT model")
-    if root.is_dir():
-        for item in root.iterdir():
-            if item.name != key or item.is_symlink() or not item.is_dir():
-                if item.is_symlink() or not item.is_dir():
-                    item.unlink()
-                else:
-                    shutil.rmtree(item)
+    if root.is_symlink():
+        raise ValueError("STT cache must not be a symlink")
     if not enabled:
-        return
+        if root.is_dir():
+            for item in root.iterdir():
+                remove(item)
+        return None
+    root.mkdir(parents=True, exist_ok=True)
     folder = root / key
-    folder.mkdir(parents=True, exist_ok=True)
     names = files(key)
-    for entry in folder.iterdir():
-        if entry.name not in names or entry.is_symlink():
-            entry.unlink()
-    for name in names:
-        path = folder / name
-        if not verified(path, HASHES[name]):
-            path.unlink(missing_ok=True)
-            print("Pulsar STT · загрузка", name, flush=True)
-            fetch(path, HASHES[name])
+    # Never remove the previous verified model while downloading. Reuse healthy
+    # files in the requested model only; the staging directory is on the same FS.
+    if not valid(folder, key):
+        with tempfile.TemporaryDirectory(prefix=".incoming-", dir=root) as work:
+            incoming = Path(work) / key
+            incoming.mkdir()
+            for name in names:
+                current = folder / name
+                path = incoming / name
+                if not folder.is_symlink() and verified(current, HASHES[name]):
+                    shutil.copyfile(current, path)
+                else:
+                    print("Pulsar STT · загрузка", name, flush=True)
+                    fetch(path, HASHES[name])
+            if not valid(incoming, key):
+                raise ValueError("STT staging verification failed")
+            # Rename a corrupt same-name folder out of the way; restore it if
+            # installation fails. The previous different model is never touched.
+            previous = Path(work) / "old"
+            if folder.exists() or folder.is_symlink():
+                folder.rename(previous)
+            try:
+                incoming.rename(folder)
+            except BaseException:
+                if previous.exists() or previous.is_symlink():
+                    previous.rename(folder)
+                raise
+    # The complete verified model is now selected. Remove only obsolete entries.
+    for item in root.iterdir():
+        if item != folder:
+            remove(item)
+    for item in folder.iterdir():
+        if item.name not in names or item.is_symlink():
+            remove(item)
     return folder
 
 

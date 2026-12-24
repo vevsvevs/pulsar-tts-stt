@@ -54,7 +54,7 @@ RUN --network=none grep -Fx "version: \"$VERSION\"" config.yaml && test -n "$REV
     dpkg-query -W -f='${binary:Package}\t${source:Package}\t${source:Version}\n' > debian-sources.tsv && \
     python -m pip check && python -m pip freeze --all > python-packages.txt
 WORKDIR /app
-COPY runtime/*.py voices/alisa/manifest.json ./
+COPY runtime/*.py runtime/monitor.html voices/alisa/manifest.json ./
 COPY tools/prepare.py /tools/prepare.py
 COPY voices/alisa/manifest.json voices/alisa/SHA256SUMS voices/alisa/user.txt /voices/alisa/
 COPY lite/boot.py lite/cpu_threads.py lite/resampler.py lite/output_mode.py lite/flashsr.py lite/assets.py lite/sources.json build/flash.onnx ./

@@ -3,6 +3,7 @@
 !THIRD_PARTY_NOTICES
 !licenses/*.txt
 !runtime/*.py
+!runtime/monitor.html
 !runtime/native/build.sh
 !runtime/native/CMakeLists.txt
 !runtime/native/espeakbridge.patch
