@@ -1,0 +1,72 @@
+name: Candidate source checks
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            hass: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            hass: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      IMAGE: pulsar-test
+      SKIP_REFERENCE: 'true'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Source and verified assets
+        run: |
+          version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          python3 -m unittest discover -s tests -p test_archive.py
+          PYTHONPATH=runtime python3 tests/cache_stt.py
+          PYTHONPATH=runtime python3 tests/test_worker.py
+          PYTHONPATH=tools python3 tests/test_gigaam_export.py
+          PYTHONPATH=tools python3 lite/fetch.py
+          PYTHONPATH=tools python3 lite/check_cache.py
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+          path: sdk
+          persist-credentials: false
+      - name: Native GigaEdge SDK bridges
+        run: bash scripts/build-gigaedge.sh sdk
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: pulsar/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          build-args: |
+            HASS_ARCH=${{ matrix.hass }}
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
+      - name: Wyoming synthesis
+        run: bash lite/test.sh
+      - name: Wyoming recognition and safe idle
+        run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
+      - name: Disabled engines and monitor
+        run: bash scripts/test-components.sh "$IMAGE:$VERSION"
+      - name: GigaEdge voices, output modes and virtual-house MCP
+        run: bash scripts/test-gigaedge.sh "$IMAGE:$VERSION" sdk/example/offline_assistant/virtual_house
+      - name: Offline restart
+        run: |
+          bash scripts/boot.sh "$IMAGE:$VERSION"
+          bash scripts/boot.sh "$IMAGE:$VERSION" beta

@@ -34,7 +34,7 @@ ARG TARGETARCH
 RUN case "$TARGETARCH/$HASS_ARCH" in amd64/amd64|arm64/aarch64) true ;; *) exit 1 ;; esac
 LABEL io.hass.arch="${HASS_ARCH}" io.hass.type="app" io.hass.version="${VERSION}" \
     org.opencontainers.image.title="Pulsar TTS/STT" \
-    org.opencontainers.image.description="Local Alisa TTS and optional GigaAM v3 STT over Wyoming" \
+    org.opencontainers.image.description="Local Alisa / GigaEdge TTS, GigaAM v3/v4 STT and optional GigaEdge Conversation over Wyoming" \
     org.opencontainers.image.source="https://github.com/vevsvevs/pulsar-tts-stt" \
     org.opencontainers.image.version="${VERSION}" org.opencontainers.image.revision="${REVISION}"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app:/opt/stress OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2 HOME=/tmp
@@ -53,8 +53,16 @@ RUN --network=none python lite/fix_ipa.py && python -W error::SyntaxWarning -c "
 RUN --network=none grep -Fx "version: \"$VERSION\"" config.yaml && test -n "$REVISION" && \
     dpkg-query -W -f='${binary:Package}\t${source:Package}\t${source:Version}\n' > debian-sources.tsv && \
     python -m pip check && python -m pip freeze --all > python-packages.txt
+RUN apt-get update && apt-get install -y --no-install-recommends libcurl4 libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/*
+COPY build/gigaedge/pulsar-gigaedge-tts build/gigaedge/pulsar-gigaedge-conversation /usr/local/bin/
+COPY build/gigaedge/licenses/ /usr/share/doc/pulsar-tts-stt/licenses/gigaedge/
+COPY build/gigaedge/SHA256SUMS /usr/share/doc/pulsar-tts-stt/gigaedge-SHA256SUMS
+RUN --network=none cd /usr/local/bin && sha256sum -c /usr/share/doc/pulsar-tts-stt/gigaedge-SHA256SUMS && \
+    for name in pulsar-gigaedge-tts pulsar-gigaedge-conversation; do \
+       ldd "$name" | tee /tmp/gigaedge-ldd; ! grep -F "not found" /tmp/gigaedge-ldd; \
+    done && rm /tmp/gigaedge-ldd
 WORKDIR /app
-COPY runtime/*.py voices/alisa/manifest.json ./
+COPY runtime/*.py runtime/monitor.html runtime/gigaedge_models.json runtime/gigaedge_core.yaml voices/alisa/manifest.json ./
 COPY tools/prepare.py /tools/prepare.py
 COPY voices/alisa/manifest.json voices/alisa/SHA256SUMS voices/alisa/user.txt /voices/alisa/
 COPY lite/boot.py lite/cpu_threads.py lite/resampler.py lite/output_mode.py lite/flashsr.py lite/assets.py lite/sources.json build/flash.onnx ./

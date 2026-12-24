@@ -11,7 +11,7 @@ if [[ ${SKIP_REFERENCE:-false} != true ]]; then modes=(reference "${modes[@]}");
 for kind in "${modes[@]}"; do
     tests=tests
     options=()
-    mode="Оригинал · 22 050 Гц"
+    mode="Оригинал"
     expected="Pulsar TTS"
     if [[ $kind == reference ]]; then expected="$PREVIOUS_NAME"; fi
     if [[ $kind == resample48 || $kind == hybrid ]]; then
@@ -29,7 +29,7 @@ for kind in "${modes[@]}"; do
     image=$IMAGE:$VERSION
     if [[ $kind == reference ]]; then
         image=$PREVIOUS
-        mode="Оригинал · 22 050 Гц"
+        mode="Оригинал"
     fi
     net=none
     if [[ $kind == reference ]]; then net=bridge; fi
@@ -45,7 +45,13 @@ for _ in range(240):
     except OSError:
         time.sleep(0.5)
 else: raise TimeoutError()'
-    stats() { docker exec "$cid" grep -E "VmRSS|VmHWM" /proc/1/status; }
+    stats() {
+        if [[ $kind == reference ]]; then
+            docker exec "$cid" grep -E "VmRSS|VmHWM" /proc/1/status
+        else
+            docker exec "$cid" python -c 'from memory import tree; print("VmRSS:", tree(1)["rss_bytes"] // 1024, "kB")'
+        fi
+    }
     echo "$kind ready"
     idle=$(stats | awk '/VmRSS/ {print int($2/1024)}')
     if [[ $kind != reference ]]; then
