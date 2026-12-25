@@ -63,8 +63,8 @@ async def describe(client: AsyncTcpClient, reference: bool, timeout: float) -> N
     voices = [voice for voice in program.voices if voice.name == VOICE]
     if not reference:
         require(
-            len(program.voices) == 1,
-            f"Ожидался единственный голос {VOICE}, получено {len(program.voices)}",
+            {v.name for v in program.voices} == {VOICE, "ru_RU-gigaedge-female", "ru_RU-gigaedge-male"},
+            f"Неверный список голосов: {program.voices}",
         )
     require(len(voices) == 1, f"В каталоге должна быть ровно одна запись для {VOICE}")
     (voice,) = voices

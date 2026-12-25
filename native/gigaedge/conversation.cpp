@@ -1,0 +1,207 @@
+// Minimal text-only host of GigaEdge's official function-calling graph.
+// MCP resolution and tool execution remain inside the pinned SDK.
+#include "giga_edge/lib/model_layout/model_layout.h"
+#include "giga_edge/lib/runtime_manager/runtime_manager.h"
+#include "giga_edge/modules/assistant_core/contracts/types.h"
+#include "giga_edge/modules/mcp/capability.h"
+#include "giga_edge/modules/mcp_http/http_connection.h"
+#include "giga_edge/modules/web_transport_curl/curl_web_transport.h"
+#include "giga_edge/nodes/registration.h"
+#include <yaml-cpp/yaml.h>
+#include <any>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <unordered_set>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <unistd.h>
+
+namespace {
+using namespace giga_edge;
+using namespace std::chrono_literals;
+FILE* protocol = nullptr;
+constexpr uint32_t kReady=0x47454331u;
+void WriteU32(uint32_t value) {
+  unsigned char b[4]; for (int i=0;i<4;i++) b[i]=static_cast<unsigned char>(value>>(8*i));
+  if(fwrite(b,1,4,protocol)!=4) throw std::runtime_error("protocol closed");
+}
+bool ReadU32(uint32_t& value) {
+  unsigned char b[4]; auto n=fread(b,1,4,stdin);
+  if(!n && feof(stdin)) return false;
+  if(n!=4) throw std::runtime_error("truncated request");
+  value=0; for(int i=0;i<4;i++) value|=static_cast<uint32_t>(b[i])<<(8*i);
+  return true;
+}
+void Finish() { if(fflush(protocol)) throw std::runtime_error("protocol closed"); }
+std::string Trim(std::string text) {
+  auto first=text.find_first_not_of(" \t\r\n"); if(first==std::string::npos) return {};
+  return text.substr(first,text.find_last_not_of(" \t\r\n")-first+1);
+}
+bool Ends(const std::string& text,const std::string& marker) {
+  return text.size()>=marker.size() && text.compare(text.size()-marker.size(),marker.size(),marker)==0;
+}
+void Reply(uint32_t status, std::string text) {
+  if(text.empty()) { status=0; text="Не удалось обработать запрос."; }
+  if(text.size()>64000) throw std::runtime_error("oversized reply");
+  WriteU32(status); WriteU32(static_cast<uint32_t>(text.size()));
+  if(fwrite(text.data(),1,text.size(),protocol)!=text.size()) throw std::runtime_error("protocol closed");
+  Finish();
+}
+void Configure(const std::filesystem::path& dir, int threads) {
+  auto path=dir/"function_calling/model/config.yaml";
+  YAML::Node graph=YAML::LoadFile(path.string());
+  bool llm=false, catalog=false;
+  for(auto node:graph["nodes"]) {
+    if(!node["params"] || !node["params"].IsMap()) continue;
+    auto params=node["params"];
+    params["local_debug_enabled"]=false;
+    std::string type=node["type"].as<std::string>();
+    if(type=="llm_generate") {
+      llm=true;
+      params["debug_dump_prompt"]=false;
+      params["llm_interpreter_params"]["n_threads"]=threads;
+      params["llm_interpreter_params"]["n_threads_batch"]=threads;
+    } else if(type=="ha_catalog") {
+      catalog=true;
+      // The pinned SDK emits a static room by default. Keep its catalog
+      // and tool resolver, but supply the persona room from each HA turn.
+      if(node["outputs"]["current_room"].as<std::string>()!="speaker_room")
+        throw std::runtime_error("unexpected room graph");
+      node["outputs"].remove("current_room");
+      params["current_room"]="";
+    }
+  }
+  if(!llm || !catalog) throw std::runtime_error("invalid pinned function calling graph");
+  std::ofstream out(path);
+  out<<graph;
+  if(!out) throw std::runtime_error("cannot configure graph");
+}
+
+int Run(const std::filesystem::path& model, int threads, const std::string& url,
+        const std::string& gender) {
+  const char* token=std::getenv("GIGA_EDGE_HA_TOKEN");
+  if(!token || !*token) throw std::runtime_error("MCP token missing");
+  Configure(model, threads);
+  EnsureNodesRegistered();
+  const auto layout=ReadModelLayout(model);
+  std::mutex mutex;
+  std::optional<AssistantResult> completed;
+  bool armed=false;
+  RuntimeManager manager(layout.core,layout.parts,{},{});
+  if(!manager.InitialUpdateState().inactive_versions.empty()) throw std::runtime_error("graph failed");
+  auto runtime=manager.Model();
+  std::unordered_set<std::string> fed={"text","follow_up","cancel","dialogue_reset","speech_synthesized","gender","pronoun","speaker_room"};
+  const auto& names=runtime->InputNames();
+  if(std::unordered_set<std::string>(names.begin(),names.end())!=fed) throw std::runtime_error("unexpected input graph");
+  auto transport=web_transport_curl::CreateCurlWebTransport(url);
+  if(!transport) throw std::runtime_error("curl transport missing");
+  mcp_http::HttpConnectionOptions options;
+  options.headers.emplace_back("Authorization",std::string("Bearer ")+token);
+  auto house=mcp_http::CreateHttpConnection(transport,std::move(options));
+  if(!house) throw std::runtime_error("MCP transport missing");
+  auto capability=mcp::CreateMcpCapability(manager);
+  manager.RegisterCapability<mcp::IMCPCapability>(capability);
+  capability->OnConnectionAdded("ha",house);
+  const auto deadline=std::chrono::steady_clock::now()+15s;
+  while(capability->GetServerIds().empty()) {
+    if(std::chrono::steady_clock::now()>deadline) throw std::runtime_error("MCP connection failed");
+    std::this_thread::sleep_for(20ms);
+  }
+  runtime->Subscribe<AssistantResult>({},"assistant_result",[&](const AssistantResult& result,const std::any&) {
+    if(!result.is_final || result.request_id.empty() || result.finish_reason==StreamFinishReason::CANCELLED ||
+       (result.status==AssistantStatus::OK && !result.tool_calls.empty())) return;
+    std::lock_guard<std::mutex> guard(mutex);
+    if(armed && !completed) completed=result;
+  });
+  int32_t tick_id=0;
+  std::string room;
+  auto tick=[&](std::string text="",bool reset=false,bool follow=false) {
+    ++tick_id;
+    runtime->Push<std::string>({},"text",std::move(text),tick_id);
+    runtime->Push<bool>({},"follow_up",follow,tick_id);
+    runtime->Push<bool>({},"cancel",false,tick_id);
+    runtime->Push<bool>({},"dialogue_reset",reset,tick_id);
+    runtime->Push<bool>({},"speech_synthesized",false,tick_id);
+    runtime->Push<std::string>({},"gender",gender,tick_id);
+    runtime->Push<std::string>({},"pronoun","formal",tick_id);
+    runtime->Push<std::string>({},"speaker_room",room,tick_id);
+    std::this_thread::sleep_for(50ms);
+  };
+  auto drain=[&] {
+    auto until=std::chrono::steady_clock::now()+5s;
+    while(!runtime->Empty()) {
+      if(std::chrono::steady_clock::now()>until) throw std::runtime_error("graph drain timeout");
+      std::this_thread::sleep_for(10ms);
+    }
+  };
+  tick(); drain();
+  WriteU32(kReady); Finish();
+  uint32_t size=0, flags=0, room_size=0;
+  while(ReadU32(size)) {
+    if(!size || size>64000 || !ReadU32(flags) || flags>3 || !ReadU32(room_size) || room_size>1024) throw std::runtime_error("invalid request");
+    std::string text(size,'\0');
+    if(fread(text.data(),1,size,stdin)!=size) throw std::runtime_error("truncated request");
+    room.resize(room_size);
+    if(fread(room.data(),1,room_size,stdin)!=room_size) throw std::runtime_error("truncated room");
+    if(flags&1) { tick("",true); drain(); }
+    {
+      std::lock_guard<std::mutex> guard(mutex);
+      completed.reset(); armed=true;
+    }
+    tick(std::move(text),false,flags&2);
+    auto until=std::chrono::steady_clock::now()+60s;
+    std::optional<AssistantResult> result;
+    for(;;) {
+      {
+        std::lock_guard<std::mutex> guard(mutex);
+        if(completed) { result=std::move(completed); armed=false; break; }
+      }
+      if(std::chrono::steady_clock::now()>until) throw std::runtime_error("turn timed out");
+      tick();
+    }
+    drain();
+    if(result->status!=AssistantStatus::OK ||
+       result->finish_reason==StreamFinishReason::DECLINED ||
+       result->finish_reason==StreamFinishReason::MAX_TOKENS) {
+      Reply(0,"Не удалось обработать запрос.");
+      continue;
+    }
+    std::string reply=Trim(result->text);
+    const std::string marker="<await_user>";
+    bool follow=Ends(reply,marker) || Ends(Trim(result->raw_text),marker);
+    if(Ends(reply,marker)) reply=Trim(reply.substr(0,reply.size()-marker.size()));
+    Reply(follow?2:1,reply);
+  }
+  house->close();
+  capability->OnConnectionRemoved("ha");
+  transport->Shutdown();
+  return 0;
+}
+} // namespace
+
+int main(int argc,char** argv) {
+  auto parent=getppid();
+  if(parent==1||prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent) return 1;
+  int fd=dup(STDOUT_FILENO);
+  if(fd<0) return 1;
+  protocol=fdopen(fd,"wb"); if(!protocol || dup2(STDERR_FILENO,STDOUT_FILENO)<0) return 1;
+  try {
+    if(argc!=5) throw std::runtime_error("invalid parameters");
+    int threads=std::stoi(argv[2]);
+    if(threads<1 || threads>16) throw std::runtime_error("invalid thread count");
+    return Run(argv[1],threads,argv[3],argv[4]);
+  } catch(const std::exception&) {
+    std::cerr<<"Pulsar GigaEdge conversation bridge failed\n";
+    return 1;
+  }
+}
