@@ -3,6 +3,7 @@
 #include "giga_edge/modules/tts/interpreter/backends/vits/interpreter.h"
 #include "giga_edge/modules/tts/interpreter/backends/vits/acoustic/voice_config.h"
 #include <yaml-cpp/yaml.h>
+#include "idle_trim.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -37,7 +38,7 @@ bool ReadU32(uint32_t& value) {
 }
 void Audio(const std::vector<float>& chunk) {
   if (chunk.size()>24000*10) throw std::runtime_error("oversized chunk");
-  // GigaEdge is much quieter than Alisa. Aim for +8 dB, but use one
+  // GigaEdge is much quieter than Alisa. Increase the previous gain by 35% (about +10.6 dB total), using one
   // gain for the whole native chunk, with headroom for 48 kHz resampling.
   // Never hard-clip individual samples or amplify silence/noise to full scale.
   float peak=0.f;
@@ -45,7 +46,7 @@ void Audio(const std::vector<float>& chunk) {
     if (!std::isfinite(f)) throw std::runtime_error("invalid sample");
     peak=std::max(peak,std::abs(f));
   }
-  constexpr float kGain=2.5118864f, kCeiling=0.85f;
+  constexpr float kGain=3.39104664f, kCeiling=0.85f;
   const float gain=peak>0.f ? std::min(kGain,kCeiling/peak) : kGain;
   std::vector<unsigned char> bytes; bytes.reserve(chunk.size()*2);
   for (float f:chunk) {
@@ -95,7 +96,10 @@ int main(int argc,char** argv) {
     if(!tts.Initialize(params,reader,nullptr) || !tts.IsReady()) throw std::runtime_error("VITS load failed");
     Finish(static_cast<uint32_t>(config.sample_rate));
     uint32_t size=0, voice=0;
-    while(ReadU32(size)) {
+    IdleTrim idle_trim;
+    while(true) {
+      idle_trim.BeforeRead();
+      if(!ReadU32(size)) break;
       if(size>kMaxTextBytes || !ReadU32(voice) || voice<1 || voice>2) throw std::runtime_error("invalid request");
       std::string text(size,'\0'); if(fread(text.data(),1,size,stdin)!=size) throw std::runtime_error("truncated text");
       try {

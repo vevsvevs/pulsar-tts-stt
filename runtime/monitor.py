@@ -41,8 +41,8 @@ def snapshot(workers):
     for name in ('tts', 'stt', 'conversation'):
         worker = workers.get(name)
         if worker is None:
-            components.append(dict(name=name, state='disabled', pid=None, rss_bytes=0,
-                                   pss_bytes=0, weights_bytes=None, process_count=0))
+            components.append(dict(name=name, state='disabled', pid=None,
+                                   **memory.process(None), process_count=0, weights_bytes=None))
             continue
         row = worker.status()
         if name == 'tts' and 'models' in row:
@@ -51,8 +51,8 @@ def snapshot(workers):
                 model['weights_bytes'] = weights_bytes(worker, model)
             # PSS adds across process trees without double-counting shared
             # pages. If any PSS is unavailable expose RSS as fallback.
-            for field in ('rss_bytes', 'pss_bytes', 'process_count'):
-                values = [m[field] for m in row['models']]
+            for field in (*memory.PROCESS_FIELDS, 'process_count'):
+                values = [m.get(field) for m in row['models']]
                 row[field] = sum(values) if all(v is not None for v in values) else None
             sizes = [m['weights_bytes'] for m in row['models'] if m['weights_bytes'] is not None]
             row['weights_bytes'] = sum(sizes) if sizes else None

@@ -2,6 +2,7 @@
 
 import asyncio
 import tempfile
+import signal
 import unittest
 from unittest.mock import AsyncMock, Mock
 
@@ -64,6 +65,35 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
                 pass
             self.assertIsNone(worker.timer)
             self.assertEqual(worker.status()['state'], 'idle')
+            worker._cancel_timer()
+
+    async def test_trim_idle_only_without_unloading(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker = Worker('tts', 'Alisa', root, 0)
+            worker.TRIM_DELAY = .02
+            worker.TRIM_INTERVAL = .10
+            writer = Mock()
+            writer.wait_closed = AsyncMock()
+            worker._connect = AsyncMock(return_value=(object(), writer))
+            proc = Mock(pid=42, returncode=None)
+            worker.process = proc
+            worker.ready = True
+            async with worker.connection():
+                await asyncio.sleep(.04)
+                proc.send_signal.assert_not_called()
+            async with worker.connection():
+                await asyncio.sleep(.04)
+                proc.send_signal.assert_not_called()
+            await asyncio.sleep(.06)
+            proc.send_signal.assert_called_once_with(signal.SIGUSR1)
+            self.assertEqual(worker.status()['state'], 'idle')
+            async with worker.connection():
+                pass
+            await asyncio.sleep(.04)
+            proc.send_signal.assert_called_once_with(signal.SIGUSR1)
+            await asyncio.sleep(.08)
+            self.assertEqual(proc.send_signal.call_count, 2)
+            worker._cancel_timer()
 
 
 if __name__ == '__main__':

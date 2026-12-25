@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import os
+import signal
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -10,6 +11,11 @@ from pathlib import Path
 
 
 class Worker:
+    # Let short bursts reuse buffers; reclaim freed heap pages only in a
+    # quiet interval, independently of the model's unload setting.
+    TRIM_DELAY = 5
+    TRIM_INTERVAL = 30
+
     def __init__(self, name, label, directory, idle, args=(), startup_timeout=180, socket_id=None, supervisor_token=None):
         self.name = name
         self.label = label
@@ -22,6 +28,8 @@ class Worker:
         self.lock = asyncio.Lock()
         self.active = 0
         self.timer = None
+        self.trim_timer = None
+        self.last_trim = None
         self.deadline = None
         self.started = None
         self.last_load = None
@@ -40,13 +48,34 @@ class Worker:
         if self.timer is not None:
             self.timer.cancel()
         self.timer = self.deadline = None
+        if self.trim_timer is not None:
+            self.trim_timer.cancel()
+            self.trim_timer = None
 
     def _schedule(self):
         self._cancel_timer()
-        if not self.closing and self.idle and not self.active and self.pid:
-            loop = asyncio.get_running_loop()
+        if self.closing or self.stopping or self.active or not self.pid:
+            return
+        loop = asyncio.get_running_loop()
+        if self.idle:
             self.deadline = loop.time() + self.idle
             self.timer = loop.call_later(self.idle, self._expired)
+        # Native children trim themselves, not via a process-tree signal.
+        if self.ready:
+            delay = self.TRIM_DELAY
+            if self.last_trim is not None:
+                delay = max(delay, self.TRIM_INTERVAL - (loop.time() - self.last_trim))
+            if not self.idle or delay < self.idle:
+                self.trim_timer = loop.call_later(delay, self._trim_if_idle, self.process)
+
+    def _trim_if_idle(self, process):
+        self.trim_timer = None
+        if (self.active or not self.ready or self.stopping or self.closing or
+                self.process is not process or not self.pid):
+            return
+        with contextlib.suppress(ProcessLookupError):
+            process.send_signal(signal.SIGUSR1)
+            self.last_trim = asyncio.get_running_loop().time()
 
     def _expired(self):
         self.timer = self.deadline = None
@@ -58,6 +87,8 @@ class Worker:
                 await self._stop()
 
     async def _stop(self):
+        self._cancel_timer()
+        self.last_trim = None
         self.ready = False
         proc = self.process
         self.stopping = True

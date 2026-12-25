@@ -4,16 +4,24 @@ import os
 from pathlib import Path
 
 
+# PSS categories are reported by Linux smaps_rollup when available.
+# Private_Dirty overlaps the PSS categories: it is a separate diagnostic.
+FIELDS = {'Rss': 'rss_bytes', 'VmRSS': 'rss_bytes', 'Pss': 'pss_bytes',
+          'Pss_Anon': 'pss_anon_bytes', 'Pss_File': 'pss_file_bytes',
+          'Pss_Shmem': 'pss_shmem_bytes', 'Private_Dirty': 'private_dirty_bytes'}
+PROCESS_FIELDS = tuple(dict.fromkeys(FIELDS.values()))
+
+
 def process(pid, proc_root=Path("/proc")):
     if pid is None:
-        return {'rss_bytes': 0, 'pss_bytes': 0}
-    result = {'rss_bytes': None, 'pss_bytes': None}
+        return dict.fromkeys(PROCESS_FIELDS, 0)
+    result = dict.fromkeys(PROCESS_FIELDS)
     for path in (proc_root / str(pid) / 'smaps_rollup', proc_root / str(pid) / 'status'):
         try:
             for line in Path(path).read_text().splitlines():
                 k, _, value = line.partition(':')
-                if k in ('Rss', 'VmRSS', 'Pss'):
-                    name = 'pss_bytes' if k == 'Pss' else 'rss_bytes'
+                if k in FIELDS:
+                    name = FIELDS[k]
                     if result[name] is None:
                         result[name] = int(value.split()[0]) * 1024
         except (OSError, ValueError, IndexError):
@@ -123,7 +131,7 @@ def tree(pid, index=None, proc_root=Path("/proc")):
             continue
         metrics.append(values)
     result = {key: sum(m[key] for m in metrics) if all(m[key] is not None for m in metrics) else None
-              for key in ('rss_bytes', 'pss_bytes')}
+              for key in PROCESS_FIELDS}
     result['process_count'] = len(metrics)
     return result
 

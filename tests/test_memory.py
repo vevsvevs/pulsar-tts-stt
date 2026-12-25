@@ -36,10 +36,23 @@ class MemoryTests(unittest.TestCase):
                 folder = root/str(pid)
                 folder.mkdir()
                 (folder/'stat').write_text(f'{pid} (sdk) S {parent}')
-                (folder/'smaps_rollup').write_text(f'Rss: {pss*2} kB\nPss: {pss} kB\n')
+                (folder/'smaps_rollup').write_text(f'Rss: {pss*2} kB\nPss: {pss} kB\nPss_Anon: {pss-5} kB\nPss_File: 5 kB\nPss_Shmem: 0 kB\nPrivate_Dirty: {pss-5} kB\n')
             actual = memory.tree(10, proc_root=root)
             self.assertEqual(actual['pss_bytes'], 151*1024)
             self.assertEqual(actual['process_count'], 3)
+            self.assertEqual(actual['pss_anon_bytes'], 136*1024)
+            self.assertEqual(actual['pss_file_bytes'], 15*1024)
+            self.assertEqual(actual['pss_shmem_bytes'], 0)
+            self.assertEqual(actual['private_dirty_bytes'], 136*1024)
+            # Older kernels may expose only aggregate PSS, while /status
+            # supplies RSS when smaps_rollup is unavailable.
+            (root/'11'/'smaps_rollup').unlink()
+            (root/'11'/'status').write_text('VmRSS: 240 kB\n')
+            actual = memory.tree(10, proc_root=root)
+            self.assertEqual(actual['rss_bytes'], 302*1024)
+            self.assertIsNone(actual['pss_bytes'])
+            self.assertIsNone(actual['pss_file_bytes'])
+            self.assertEqual(memory.tree(None)['pss_file_bytes'], 0)
 
     def test_engine_totals_no_double_count(self):
         tts = Mock()

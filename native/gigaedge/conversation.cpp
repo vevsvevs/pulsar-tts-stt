@@ -8,6 +8,7 @@
 #include "giga_edge/modules/web_transport_curl/curl_web_transport.h"
 #include "giga_edge/nodes/registration.h"
 #include <yaml-cpp/yaml.h>
+#include "idle_trim.h"
 #include <any>
 #include <chrono>
 #include <cstdint>
@@ -71,6 +72,9 @@ void Configure(const std::filesystem::path& dir, int threads) {
       params["debug_dump_prompt"]=false;
       params["llm_interpreter_params"]["n_threads"]=threads;
       params["llm_interpreter_params"]["n_threads_batch"]=threads;
+      // Keep exactly the same weights and inference parameters; map GGUF
+      // rather than duplicating the filesystem cache in anonymous memory.
+      params["llm_interpreter_params"]["use_mmap"]=true;
     } else if(type=="ha_catalog") {
       catalog=true;
       // The pinned SDK emits a static room by default. Keep its catalog
@@ -147,7 +151,10 @@ int Run(const std::filesystem::path& model, int threads, const std::string& url,
   tick(); drain();
   WriteU32(kReady); Finish();
   uint32_t size=0, flags=0, room_size=0;
-  while(ReadU32(size)) {
+  IdleTrim idle_trim;
+  while(true) {
+    idle_trim.BeforeRead();
+    if(!ReadU32(size)) break;
     if(!size || size>64000 || !ReadU32(flags) || flags>3 || !ReadU32(room_size) || room_size>1024) throw std::runtime_error("invalid request");
     std::string text(size,'\0');
     if(fread(text.data(),1,size,stdin)!=size) throw std::runtime_error("truncated request");
