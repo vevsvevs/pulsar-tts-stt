@@ -47,7 +47,7 @@ GNU AGPL-3.0-only, см. LICENSE. Это не лицензия на
 (включая *.dist-info/licenses и onnxruntime/ThirdPartyNotices.txt).
 ONNX Runtime — MIT; PyTorch CPU (только этап сборки) и NumPy — BSD и условия включённых компонентов;
 SymPy, mpmath, NetworkX, fsspec, Jinja2, MarkupSafe, protobuf — семейство BSD;
-FlatBuffers (Google), sentence-stream — Apache-2.0; packaging — Apache-2.0 или
+FlatBuffers (Google), sentence-stream, websocket-client 1.9.0 (https://pypi.org/project/websocket-client/1.9.0/) — Apache-2.0; packaging — Apache-2.0 или
 BSD-2-Clause; regex — Apache-2.0 AND CNRI-Python; typing-extensions — PSF-2.0;
 filelock, pathvalidate, docopt, pip, setuptools — MIT, см. также уведомления
 включённых библиотек. Тексты Apache-2.0 и GPLv3 находятся в licenses/.
@@ -68,14 +68,6 @@ CPython — PSF и включённые лицензии; образ Debian Book
 записей и синтезированных демонстраций не переносятся на программный код.
 Обучающие данные, исходные записи, чекпойнты и демонстрации не поставляются.
 
-4. FlashSR
-
-FlashSR by Yatharth Sharma, ONNX conversion by Xenova, Apache License 2.0.
-https://github.com/ysharma3501/FlashSR
-https://huggingface.co/YatharthS/FlashSR/tree/3e19cc92e655c2e0661e6268efdade60f42fd0b8
-Unmodified onnx/model.onnx, installed as /app/flash.onnx. Pulsar TTS uses only
-the estimated high band. See licenses/Apache-2.0.txt for the license.
-
 Pulsar TTS/STT — дополнительные компоненты распознавания речи
 * onnx-asr 0.13.0, Ilya Stupakov, MIT, https://github.com/istupakov/onnx-asr
   Лицензия поставляется в метаданных установленного пакета.
@@ -84,3 +76,19 @@ Pulsar TTS/STT — дополнительные компоненты распо�
   INT8 ONNX by istupakov, https://huggingface.co/istupakov/gigaam-v3-onnx/tree/7f6d12bba540bd0b3bb1c198ad18d7e5b0f043c2
   Выбранный вариант загружается по запросу вместе с LICENSE.txt.
   SHA-256 и состав файлов закреплены в runtime/gigaam.py.
+* GigaAM v4, официальный исходный код и веса GigaChat Team (MIT).
+  https://github.com/salute-developers/GigaAM/tree/323ca6982c2238f9a7dd728e769dce09e1bcb908
+  INT8 ONNX производится из исходных весов в tools/gigaam_export.py и
+  проверяется в tools/verify_gigaam_export.py. Лицензия и manifest.json
+  поставляются с каждым комплектом, SHA-256 закреплены в runtime/gigaam.py.
+* GigaEdge SDK, Copyright (c) 2026 Giga, MIT.
+  https://github.com/salute-developers/giga-edge-sdk/tree/2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+  Включены отдельные собственные мосты VITS и function_calling. Рецепт
+  нативной сборки и изменение параметров ggml: scripts/build-gigaedge.sh.
+  Уведомления SDK и зависимостей сохраняются в licenses/gigaedge/.
+* GigaEdge-Models и GigaEdge-LLM, оригинальные модели ai-sage.
+  https://huggingface.co/ai-sage/GigaEdge-Models/tree/d73a095e41605a0c943b3058d37b63e62c77fb5f
+  https://huggingface.co/ai-sage/GigaEdge-LLM/tree/90f4c04fa7611ecec7f8c9294d2055cf5070befc
+  Веса не встроены в образ. При первом выборе загружаются соответствующие
+  файлы выбранной части, включая NOTICE и лицензии словарей TTS.
+  Фиксация ревизий и SHA-256: runtime/gigaedge_models.json.
