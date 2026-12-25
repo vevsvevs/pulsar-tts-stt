@@ -1,0 +1,437 @@
+"""Private GigaEdge tool adapter for the native Home Assistant Assist API.
+
+Only this module sees the Supervisor credential. The model receives a filtered
+catalog and the results of a fixed set of native intents, never a generic API.
+"""
+import http.client
+import json
+import math
+import os
+import re
+import secrets
+import threading
+from contextlib import contextmanager
+from hmac import compare_digest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+URI = 'homeassistant://assist/context-snapshot'
+HEAD = 'Live Context: An overview of the areas and the devices in this smart home:\n'
+READ = 'homeassistant__GetLiveContext'
+DOMAINS = frozenset('light switch climate fan humidifier cover valve media_player vacuum sensor binary_sensor scene script'.split())
+ATTRIBUTES = frozenset('device_class unit_of_measurement brightness brightness_pct rgb_color color_temp_kelvin current_position temperature current_temperature temperature_unit humidity percentage volume_level is_volume_muted'.split())
+ID = re.compile(r'[a-z0-9_]+\.[a-z0-9_]+\Z')
+TARGET = {'name': {'type': 'string'}, 'area': {'type': 'string'},
+          'domain': {'type': 'array', 'items': {'type': 'string'}}}
+NUMBER = {'type': 'number'}
+PERCENT = {'type': 'number', 'minimum': 0, 'maximum': 100}
+TOOLS = {
+    'intent__HassTurnOn': ({}, DOMAINS - {'sensor', 'binary_sensor'}),
+    'intent__HassTurnOff': ({}, DOMAINS - {'sensor', 'binary_sensor', 'scene'}),
+    'intent__HassSetPosition': ({'position': PERCENT}, {'cover', 'valve'}),
+    'intent__HassStopMoving': ({}, {'cover', 'valve'}),
+    'light__HassLightSet': ({'brightness': PERCENT, 'color': {'type': 'string'}, 'temperature': NUMBER}, {'light'}),
+    'vacuum__HassVacuumStart': ({}, {'vacuum'}),
+    'vacuum__HassVacuumReturnToBase': ({}, {'vacuum'}),
+    'climate__HassClimateSetTemperature': ({'temperature': NUMBER}, {'climate'}),
+    'fan__HassFanSetSpeed': ({'percentage': PERCENT}, {'fan'}),
+    'humidifier__HassHumidifierSetpoint': ({'humidity': PERCENT}, {'humidifier'}),
+    'media_player__HassSetVolume': ({'volume_level': PERCENT}, {'media_player'}),
+    'media_player__HassMediaPlayerMute': ({}, {'media_player'}),
+    'media_player__HassMediaPlayerUnmute': ({}, {'media_player'}),
+}
+
+
+def credential():
+    token = os.environ.get('SUPERVISOR_TOKEN', '')
+    if not token or len(token) > 8192 or any(c.isspace() for c in token):
+        raise ValueError('Supervisor token unavailable')
+    return token
+
+
+def check_private_port(token):
+    """Never enable unauthenticated home control on a published Wyoming port."""
+    conn = http.client.HTTPConnection('supervisor', timeout=5)
+    try:
+        conn.request('GET', '/addons/self/info', headers={'Authorization': 'Bearer ' + token})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError('Supervisor app info unavailable')
+        result = json.loads(response.read(1024 * 1024))
+        data = result['data']
+        network = data['network']
+        if data['host_network'] is not False or (network is not None and (not isinstance(network, dict) or network.get('10200/tcp') is not None)):
+            raise ValueError('Wyoming host port must be disabled for Conversation')
+    finally:
+        conn.close()
+
+
+def clean_text(value):
+    return isinstance(value, str) and 0 < len(value) <= 256 and not any(ord(c) < 32 for c in value)
+
+
+def safe_value(value):
+    if value is None or type(value) is bool or (type(value) in (int, float) and math.isfinite(value)):
+        return True
+    if isinstance(value, str):
+        return clean_text(value)
+    return isinstance(value, list) and len(value) <= 8 and all(type(x) in (int, float) and math.isfinite(x) for x in value)
+
+
+class AssistCore:
+    """Fixed destinations and operations, with no redirects or user-provided URLs."""
+    def __init__(self, token=None):
+        self.token = credential() if token is None else token
+
+    @contextmanager
+    def _connection(self):
+        import websocket
+        ws = websocket.create_connection('ws://supervisor/core/websocket', timeout=5,
+                                         suppress_origin=True, http_no_proxy=['supervisor'])
+        try:
+            def recv():
+                value = json.loads(ws.recv())
+                if not isinstance(value, dict):
+                    raise ValueError('Invalid HA message')
+                return value
+
+            if recv().get('type') != 'auth_required':
+                raise ValueError('Unexpected HA authentication challenge')
+            ws.send(json.dumps({'type': 'auth', 'access_token': self.token}))
+            if recv().get('type') != 'auth_ok':
+                raise ValueError('HA authentication failed')
+
+            def get(number, command):
+                ws.send(json.dumps({'id': number, 'type': command}))
+                result = recv()
+                if result.get('id') != number or result.get('type') != 'result' or result.get('success') is not True:
+                    raise ValueError('HA catalog request failed')
+                return result['result']
+
+            yield get
+        finally:
+            ws.close(timeout=0)
+
+    def snapshot(self):
+        with self._connection() as get:
+            exposure = get(1, 'homeassistant/expose_entity/list')['exposed_entities']
+            entities = get(2, 'config/entity_registry/list')
+            devices = get(3, 'config/device_registry/list')
+            areas = get(4, 'config/area_registry/list')
+            states = get(5, 'get_states')
+            return catalog(exposure, entities, devices, areas, states)
+
+    def room(self, context):
+        with self._connection() as get:
+            entities = get(1, 'config/entity_registry/list')
+            devices = get(2, 'config/device_registry/list')
+            areas = get(3, 'config/area_registry/list')
+        return source_room(context, entities, devices, areas)
+
+    def intent(self, name, slots, context):
+        check_private_port(self.token)
+        body = {'name': name, 'data': slots, 'language': 'ru', 'assistant': 'conversation'}
+        for key in ('device_id', 'satellite_id'):
+            value = context.get(key)
+            if clean_text(value):
+                body[key] = value
+        conn = http.client.HTTPConnection('supervisor', timeout=8)
+        try:
+            conn.request('POST', '/core/api/intent/handle', json.dumps(body),
+                         {'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError('HA intent failed')
+            raw = response.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise ValueError('HA response too large')
+            result = json.loads(raw)
+            if not isinstance(result, dict) or result.get('response_type') not in ('action_done', 'query_answer'):
+                raise ValueError('HA rejected the intent')
+            return result
+        finally:
+            conn.close()
+
+
+def source_room(context, entities, devices, areas):
+    """Use only the source satellite/device's configured HA area."""
+    device_map = {x['id']: x for x in devices}
+    area_map = {x['area_id']: x for x in areas}
+    satellite = context.get('satellite_id')
+    device = context.get('device_id')
+    entry = next((e for e in entities if clean_text(satellite) and
+                  e['entity_id'] == satellite and satellite.startswith('assist_satellite.')), {})
+    # The satellite entity's area override takes precedence over its device.
+    area_id = entry.get('area_id')
+    device_id = entry.get('device_id') or device
+    seen = set()
+    while not area_id and clean_text(device_id) and device_id not in seen:
+        seen.add(device_id)
+        row = device_map.get(device_id, {})
+        area_id = row.get('area_id')
+        device_id = row.get('via_device_id')
+    name = area_map.get(area_id, {}).get('name')
+    return name if clean_text(name) and len(name.encode('utf-8')) <= 1024 else ''
+
+
+def catalog(exposure, entities, devices, areas, states):
+    """Fail closed; only explicitly exposed, live entities enter the model's view."""
+    if not isinstance(exposure, dict) or not all(isinstance(v, list) for v in (entities, devices, areas, states)):
+        raise ValueError('Invalid HA catalog')
+    entity_map = {x['entity_id']: x for x in entities}
+    device_map = {x['id']: x for x in devices}
+    area_map = {x['area_id']: x for x in areas}
+    rows = []
+    for state in states:
+        ident = state['entity_id']
+        if not isinstance(ident, str) or not ID.fullmatch(ident):
+            continue
+        domain = ident.split('.')[0]
+        if domain not in DOMAINS or exposure.get(ident, {}).get('conversation') is not True:
+            continue
+        entry = entity_map.get(ident, {})
+        if entry.get('disabled_by') or entry.get('hidden_by'):
+            continue
+        attrs = state.get('attributes', {})
+        name = attrs.get('friendly_name') or entry.get('name') or entry.get('original_name') or ident.split('.')[1]
+        if not clean_text(name):
+            continue
+        area_id = entry.get('area_id') or device_map.get(entry.get('device_id'), {}).get('area_id')
+        if not area_id:
+            device = device_map.get(entry.get('device_id'), {})
+            seen = set()
+            while device.get('via_device_id') in device_map and device['via_device_id'] not in seen:
+                seen.add(device['via_device_id'])
+                device = device_map[device['via_device_id']]
+                if area_id := device.get('area_id'):
+                    break
+        area_entry = area_map.get(area_id, {})
+        area = area_entry.get('name')
+        value = state.get('state', 'unknown')
+        row = {'id': ident, 'name': name, 'domain': domain, 'state': value if clean_text(value) else 'unknown',
+               'area': area if clean_text(area) else '',
+               'aliases': list(dict.fromkeys(a for a in [*(entry.get('aliases') or []), entry.get('name')] if clean_text(a) and a != name)),
+               'area_aliases': [a for a in (area_entry.get('aliases') or []) if clean_text(a) and a != area],
+               'attributes': {k: v for k, v in attrs.items() if k in ATTRIBUTES and safe_value(v)}}
+        if domain == 'light' and type(attrs.get('brightness')) is int and 0 <= attrs['brightness'] <= 255:
+            brightness = attrs['brightness']
+            row['attributes']['brightness_pct'] = str(max(1, round(brightness / 255 * 100)) if brightness else 0)
+        rows.append(row)
+    return rows
+
+
+def domains_arg(value):
+    if value is None:
+        return []
+    value = [value] if isinstance(value, str) else value
+    if not isinstance(value, list) or not value or any(not isinstance(x, str) or x not in DOMAINS for x in value):
+        raise ValueError('Invalid domain')
+    return value
+
+
+def targets(rows, args):
+    names = args.get('name', '')
+    area = args.get('area', '')
+    domains = domains_arg(args.get('domain'))
+    if ('name' in args and not clean_text(names)) or ('area' in args and not clean_text(area)):
+        raise ValueError('Invalid target')
+    return [r for r in rows if (not names or names.casefold() in {r['name'].casefold(), *(a.casefold() for a in r['aliases'])})
+            and (not area or area.casefold() in {r['area'].casefold(), *(a.casefold() for a in r['area_aliases'])}) and (not domains or r['domain'] in domains)]
+
+
+def context_text(rows):
+    # JSON scalars are also YAML scalars, including strings such as 'on' and 'off'.
+    def q(value):
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    result = []
+    for r in rows:
+        if r['domain'] == 'script':
+            continue
+        names = ', '.join([r['name'], *r['aliases']])
+        result.extend((f"- names: {q(names)}", f"  domain: {r['domain']}", f"  state: {q(r['state'])}"))
+        if r['area']:
+            area_names = ', '.join([r['area'], *r['area_aliases']])
+            result.append(f"  areas: {q(area_names)}")
+        if r['attributes']:
+            result.append('  attributes:')
+            result.extend(f'    {k}: {q(v)}' for k, v in r['attributes'].items())
+    text = HEAD + '\n'.join(result or ['[]']) + '\n'
+    if len(text.encode()) > 262144:
+        raise ValueError('HA catalog too large')
+    return text
+
+
+def schema(name, properties, title=None):
+    return {'name': name, 'title': title or name.split('__')[-1], 'description': title or name.split('__')[-1],
+            'inputSchema': {'type': 'object', 'properties': properties, 'additionalProperties': False}}
+
+
+class Adapter:
+    def __init__(self, api):
+        self.api = api
+        self.context = {}
+        self.authorized = False
+        self.generation = 0
+        self.write_lock = threading.Lock()
+
+    def begin(self, context):
+        self.generation += 1
+        self.context = dict(context)
+        self.authorized = True
+
+    def end(self):
+        self.authorized = False
+        self.generation += 1
+        self.context = {}
+
+    def tools(self):
+        rows = self.api.snapshot()
+        return [schema(READ, TARGET), *(schema(n, {**TARGET, **extra}) for n, (extra, _) in TOOLS.items()),
+                *(schema('script__' + r['id'].split('.')[1], {}, r['name']) for r in rows if r['domain'] == 'script')]
+
+    def call(self, name, args):
+        if not isinstance(args, dict):
+            raise ValueError('Invalid tool arguments')
+        if name == READ:
+            if set(args) - TARGET.keys():
+                raise ValueError('Unknown read arguments')
+            rows = targets(self.api.snapshot(), args)
+            if args and not rows:
+                raise ValueError('No matching exposed entities')
+            return {'result': context_text(rows)}
+        with self.write_lock:
+            return self.write(name, args)
+
+    def write(self, name, args):
+        if not self.authorized:
+            raise ValueError('No active conversation')
+        generation, context = self.generation, self.context
+
+        def execute(intent, slots):
+            if not self.authorized or self.generation != generation:
+                raise ValueError('Conversation ended')
+            return self.api.intent(intent, slots, context)
+
+        rows = self.api.snapshot()  # refresh exposure immediately before every write
+        if isinstance(name, str) and name.startswith('script__'):
+            matches = [r for r in rows if r['domain'] == 'script' and name == 'script__' + r['id'].split('.')[1]]
+            if args or len(matches) != 1:
+                raise ValueError('Script not exposed')
+            r = matches[0]
+            args = {'name': r['name'], 'domain': ['script']}
+            if r['area']:
+                args['area'] = r['area']
+            if len(targets(rows, args)) != 1:
+                raise ValueError('Ambiguous script')
+            execute('HassTurnOn', args)
+            return {'result': {}}
+        if name not in TOOLS:
+            raise ValueError('Unknown intent')
+        extra, allowed = TOOLS[name]
+        if set(args) - (TARGET.keys() | extra.keys()):
+            raise ValueError('Unknown intent arguments')
+        if not (args.get('name') or args.get('area') or args.get('domain')):
+            raise ValueError('Missing target')
+        for key, spec in extra.items():
+            if key not in args:
+                continue
+            val = args[key]
+            if spec['type'] == 'string':
+                if not clean_text(val):
+                    raise ValueError('Invalid text argument')
+            elif type(val) not in (int, float) or not math.isfinite(val) or not spec.get('minimum', -10000) <= val <= spec.get('maximum', 10000):
+                raise ValueError('Invalid numeric argument')
+        rows = targets(rows, args)
+        if not rows or any(r['domain'] not in allowed for r in rows):
+            raise ValueError('Target not exposed or unsupported')
+        # General intents can otherwise match a same-name entity outside the
+        # model vocabulary. Narrow their domain to the verified catalog.
+        if name.startswith('intent__'):
+            args = dict(args, domain=sorted({r['domain'] for r in rows}))
+        return execute(name.split('__', 1)[1], args)
+
+    def dispatch(self, method, params):
+        if method == 'initialize':
+            return {'protocolVersion': params.get('protocolVersion', '2025-11-25'),
+                    'capabilities': {'tools': {}, 'resources': {}}, 'serverInfo': {'name': 'pulsar-assist', 'version': '1'}}
+        if method == 'ping':
+            return {}
+        if method == 'tools/list':
+            return {'tools': self.tools()}
+        if method == 'resources/list':
+            return {'resources': [{'uri': URI, 'name': 'Assist context', 'mimeType': 'text/plain'}]}
+        if method == 'resources/templates/list':
+            return {'resourceTemplates': []}
+        if method == 'resources/read' and params.get('uri') == URI:
+            return {'contents': [{'uri': URI, 'mimeType': 'text/plain', 'text': context_text(self.api.snapshot())}]}
+        if method == 'tools/call':
+            try:
+                value = self.call(params.get('name'), params.get('arguments', {}))
+                return {'content': [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False)}], 'isError': False}
+            except Exception:
+                # No credentials, device names, input or traceback in logs/external errors.
+                return {'content': [{'type': 'text', 'text': 'Команда недоступна или отклонена Home Assistant.'}], 'isError': True}
+        raise ValueError('Unsupported adapter request')
+
+
+class LocalAdapter:
+    """Loopback only, ephemeral port and per-worker random token; never ingress."""
+    def __init__(self, api):
+        self.adapter = Adapter(api)
+        self.secret = secrets.token_urlsafe(32)
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def setup(self):
+                super().setup()
+                self.connection.settimeout(10)
+
+            def respond(self, code, payload=None):
+                body = b'' if payload is None else json.dumps(payload, ensure_ascii=False).encode()
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+
+            def do_POST(self):
+                if self.path != '/assist' or not compare_digest(self.headers.get('Authorization', '').encode(), ('Bearer ' + owner.secret).encode()):
+                    self.respond(401)
+                    return
+                try:
+                    length = int(self.headers.get('Content-Length', 0))
+                    if not 0 < length <= 65536:
+                        raise ValueError('Request too large')
+                    message = json.loads(self.rfile.read(length))
+                    if not isinstance(message, dict) or message.get('jsonrpc') != '2.0':
+                        raise ValueError('Bad request')
+                    if 'id' not in message:
+                        self.respond(202)
+                        return
+                    ident = message['id']
+                    try:
+                        result = owner.adapter.dispatch(message.get('method'), message.get('params') or {})
+                        response = {'jsonrpc': '2.0', 'id': ident, 'result': result}
+                    except Exception:
+                        response = {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32000, 'message': 'Assist unavailable'}}
+                    self.respond(200, response)
+                except (ValueError, TypeError, OSError):
+                    self.close_connection = True
+                    try:
+                        self.respond(400)
+                    except OSError:
+                        pass
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .1}, daemon=True)
+        self.thread.start()
+        self.url = f'http://127.0.0.1:{self.server.server_port}/assist'
+
+    def close(self):
+        self.adapter.end()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
