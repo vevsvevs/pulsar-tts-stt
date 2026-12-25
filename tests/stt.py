@@ -72,7 +72,7 @@ async def run():
     assert info.tts[0].name == "Pulsar TTS" + suffix
     assert len(info.asr) == 1 and info.asr[0].name == "Pulsar STT" + suffix, info
     (model,) = info.asr[0].models
-    assert model.name == label and model.languages == ["ru"] and model.installed
+    assert model.name == label and model.languages == ["ru"] and model.installed and model.version == key[1]
     (folder,) = gigaam.CACHE.iterdir()
     assert folder.name == key and sorted(p.name for p in folder.iterdir()) == sorted(
         gigaam.files(key)
@@ -90,7 +90,7 @@ async def run():
     text = await request(read_pcm(Path("/samples/lite-1.wav")))
     print(label, text)
     assert "мая" in text.lower() or "дожд" in text.lower()
-    if key == "v3_ctc":
+    if key.endswith("_ctc") and "_e2e_" not in key:
         tail = read_pcm(Path("/samples/lite-1.wav"))
         long_text = (await request(pcm + bytes(31 * 32000) + tail)).lower()
         assert "дом" in long_text and ("мая" in long_text or "дожд" in long_text), long_text
