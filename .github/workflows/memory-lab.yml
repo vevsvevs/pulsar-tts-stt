@@ -1,0 +1,97 @@
+name: Isolated memory laboratory (rc6, no release)
+on:
+  push:
+    branches: [experiments/memory-rc6]
+    paths: ['experiments/memory/**', '.github/workflows/memory-lab.yml']
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: memory-lab-rc6
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/experiments/memory-rc6'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt@sha256:3de5f0e49a9ec08d18a965af31eb1d602e7bb040dddf38202a30d3a754dde1b3
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+          path: sdk
+          persist-credentials: false
+      - name: Pull exact candidate and prepare verified data
+        run: |
+          set -euxo pipefail
+          mkdir results state
+          docker pull "$IMAGE"
+          docker image inspect "$IMAGE" --format '{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
+          test "$(docker image inspect "$IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = c30a92879e46ec23789f8a4c4996597416b29fb1
+          lscpu > results/cpu.txt
+          docker create --name memory-lab --init --memory=3g \
+            -v "$PWD/experiments/memory:/lab:ro" -v "$PWD/tests:/tests:ro" \
+            -v "$PWD/sdk/example/offline_assistant/virtual_house:/fixture:ro" \
+            -v "$PWD/state:/data" -v "$PWD/results:/results" \
+            -e PYTHONPATH=/app:/opt/stress:/tests:/lab -e TTS_THREADS=1 \
+            --entrypoint sleep "$IMAGE" infinity
+          docker start memory-lab
+          docker exec memory-lab python /lab/bench.py setup
+          # After pinned downloads, all comparisons are offline. No real HA.
+          docker network disconnect bridge memory-lab
+      - name: LLM exact model and same MTP, context, threads
+        run: |
+          set -euxo pipefail
+          for variant in baseline mmap mmap-q8 mmap-swa; do
+            docker exec memory-lab python /lab/bench.py llm "$variant" 0
+          done
+          for variant in mmap-swa mmap-q8 mmap baseline; do
+            docker exec memory-lab python /lab/bench.py llm "$variant" 1
+          done
+      - name: Real Wyoming Alisa, Silero loading, ONNX prepacking, idle trim
+        run: |
+          set -euxo pipefail
+          for variant in baseline lazy no-piper-prepack no-stress-prepack; do
+            docker exec memory-lab python /lab/bench.py alisa "$variant" 0
+          done
+          for variant in no-stress-prepack no-piper-prepack lazy baseline; do
+            docker exec memory-lab python /lab/bench.py alisa "$variant" 1
+          done
+      - name: Real GigaAM idle trim and GigaEdge volume estimate
+        run: |
+          docker exec memory-lab python /lab/bench.py stt v3_ctc
+          docker exec memory-lab python /lab/bench.py stt v4_e2e_rnnt
+          docker exec memory-lab python /lab/bench.py edge
+      - name: Summarize
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p results
+          python experiments/memory/summary.py results | tee -a "$GITHUB_STEP_SUMMARY" results/summary.md
+      - name: Upload measurements only
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: rc6-memory-${{ matrix.arch }}
+          path: |
+            results/*.jsonl
+            results/*.md
+            results/cpu.txt
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Clean local test container
+        if: always()
+        run: docker rm -f memory-lab || true
