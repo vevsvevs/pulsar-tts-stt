@@ -68,14 +68,6 @@ CPython — PSF и включённые лицензии; образ Debian Book
 записей и синтезированных демонстраций не переносятся на программный код.
 Обучающие данные, исходные записи, чекпойнты и демонстрации не поставляются.
 
-4. FlashSR
-
-FlashSR by Yatharth Sharma, ONNX conversion by Xenova, Apache License 2.0.
-https://github.com/ysharma3501/FlashSR
-https://huggingface.co/YatharthS/FlashSR/tree/3e19cc92e655c2e0661e6268efdade60f42fd0b8
-Unmodified onnx/model.onnx, installed as /app/flash.onnx. Pulsar TTS uses only
-the estimated high band. See licenses/Apache-2.0.txt for the license.
-
 Pulsar TTS/STT — дополнительные компоненты распознавания речи
 * onnx-asr 0.13.0, Ilya Stupakov, MIT, https://github.com/istupakov/onnx-asr
   Лицензия поставляется в метаданных установленного пакета.
