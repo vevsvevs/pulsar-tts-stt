@@ -4,65 +4,266 @@ on:
     - cron: '17 4 * * 1'
   workflow_dispatch:
     inputs:
-      retry:
-        description: Группы повторной проверки (автоматически, обычно оставьте пустым)
-        type: string
-        default: ''
       patch:
-        description: Подготовить выпуск даже без изменений зависимостей
+        description: Build even when no upstream changes are detected
         type: boolean
         default: false
+      scope:
+        description: Update domain (normally all)
+        type: choice
+        options: [all, voice, python, edge, asr, base]
+        default: all
+      queue:
+        description: Internal recovery queue; leave empty
+        type: string
+        default: ''
   push:
-    branches: [main]
-    paths: ['pulsar/initial.yaml', 'lite/watch.py']
+    branches: [candidates/gigaedge-1.1.0]
 concurrency:
   group: prepare-multiarch-release
   cancel-in-progress: false
 permissions:
   contents: read
+  actions: read
 env:
   IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt
+  SEED_REV: ''
+  SCOPE: ${{ inputs.scope || 'all' }}
+  QUEUE: ${{ inputs.queue || '' }}
 jobs:
-  prepare:
-    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/main'
+  select:
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/candidates/gigaedge-1.1.0')
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    permissions:
-      contents: write
     outputs:
-      plans: ${{ steps.scan.outputs.plans }}
-      draft: ${{ steps.commit.outputs.draft }}
-      old_rev: ${{ steps.commit.outputs.old_rev }}
-      sha: ${{ steps.commit.outputs.sha }}
-      version: ${{ steps.commit.outputs.version }}
-      arm_previous: ${{ steps.commit.outputs.arm_previous }}
-      previous: ${{ steps.commit.outputs.previous }}
-      identity: ${{ steps.commit.outputs.identity }}
+      source: ${{ steps.select.outputs.source }}
+      base: ${{ steps.select.outputs.base }}
+      beta: ${{ steps.select.outputs.beta }}
+      version: ${{ steps.select.outputs.version }}
+      stable: ${{ steps.select.outputs.stable }}
+      previous: ${{ steps.select.outputs.previous }}
+      identity: ${{ steps.select.outputs.identity }}
+      scan: ${{ steps.select.outputs.scan }}
+      force: ${{ steps.select.outputs.force }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
+          ref: main
           persist-credentials: false
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATCH: ${{ inputs.patch }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          base=$(git rev-parse HEAD)
+          stable=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
+          gh api "$api/contents/beta.json?ref=beta" --jq .content | base64 -d > beta.json
+          beta=$(jq -er .revision beta.json)
+          beta_version=$(jq -er .beta beta.json)
+          [[ $beta =~ ^[0-9a-f]{40}$ && $beta_version =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
+          if [[ -n "$SEED_REV" ]]; then
+            [[ "$GITHUB_REF" == refs/heads/candidates/gigaedge-1.1.0 && "$SEED_REV" =~ ^[0-9a-f]{40}$ ]]
+            source=$SEED_REV
+            scan=false
+            force=true
+          else
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+            source=$base; scan=true; force=${PATCH:-false}
+            if python3 - "$stable" "${beta_version%-rc.*}" <<'PYV'
+          import sys
+          raise SystemExit(0 if tuple(map(int,sys.argv[2].split(".")))>tuple(map(int,sys.argv[1].split("."))) else 1)
+          PYV
+            then
+              source=$beta
+            fi
+          fi
+          if [[ "$source" != "$base" ]]; then
+            # A candidate must be based on the current stable main.
+            test "$(gh api "$api/commits/$source" --jq '.parents[].sha')" = "$base"
+            gh api "$api/contents/pulsar/config.yaml?ref=$source" --jq .content | base64 -d > selected.yaml
+            version=$(awk '/^version:/ {print $2}' selected.yaml | tr -d '"')
+          else
+            version=$(python3 - "$stable" <<'PYV'
+          import sys
+          a,b,c=map(int,sys.argv[1].split("."));print(f"{a}.{b}.{c+1}")
+          PYV
+            )
+            test -f lite/update_sources.json
+          fi
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          python3 - "$stable" "$version" "${beta_version%-rc.*}" <<'PYV'
+          import sys
+          stable,version,beta=(tuple(map(int,x.split("."))) for x in sys.argv[1:])
+          assert version>stable and version>=beta, "Refusing to overwrite newer beta"
+          PYV
+          printf 'base=%s\nsource=%s\nbeta=%s\nversion=%s\nstable=%s\nprevious=%s:%s\nidentity=Pulsar TTS\nscan=%s\nforce=%s\n' "$base" "$source" "$beta" "$version" "$stable" "$IMAGE" "$stable" "$scan" "$force" >> "$GITHUB_OUTPUT"
+          echo "Stable $stable; beta $beta_version; candidate $version ($source)" >> "$GITHUB_STEP_SUMMARY"
+  inventory:
+    needs: select
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.select.outputs.source }}
+          persist-credentials: false
+      - run: bash scripts/apt-inventory.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: inventory-${{ matrix.arch }}
+          path: inventory/packages.json
+          retention-days: 3
+          if-no-files-found: error
+  plan:
+    needs: [select, inventory]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.commit.outputs.version }}
+      export: ${{ steps.scan.outputs.export }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.select.outputs.source }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Inventory results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for arch in amd64 arm64; do
+            gh run download "$GITHUB_RUN_ID" -n "inventory-$arch" -D "inventory/$arch"
+          done
       - id: scan
         env:
           GH_TOKEN: ${{ github.token }}
-          RETRY_PLANS: ${{ inputs.retry }}
-          FORCE_PATCH: ${{ inputs.patch }}
-        run: PYTHONPATH=tools python3 lite/watch.py
+          BASE_SHA: ${{ needs.select.outputs.base }}
+          SCAN_UPSTREAM: ${{ needs.select.outputs.scan }}
+          FORCE_PATCH: ${{ needs.select.outputs.force }}
+          TARGET_VERSION: ${{ needs.select.outputs.version }}
+          UPDATE_SCOPE: ${{ env.SCOPE }}
+        run: |
+          python3 -m venv .scan-venv
+          source .scan-venv/bin/activate
+          grep '^packaging==' requirements/common.lock > scan.lock
+          pip install --require-hashes --no-deps -r scan.lock
+          PYTHONPATH=tools:lite:runtime python -m unittest discover -s tests -p test_updates.py
+          PYTHONPATH=tools python lite/watch.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
         with:
           name: review
-          path: report.md
+          path: |
+            report.md
+            export-plan.json
+          if-no-files-found: ignore
       - if: steps.scan.outputs.errors == 'true'
         run: exit 1
       - id: commit
         if: steps.scan.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          REBUILD: ${{ inputs.patch }}
+          BASE_SHA: ${{ needs.select.outputs.base }}
+          TARGET_VERSION: ${{ needs.select.outputs.version }}
+          PREVIOUS_VERSION: ${{ needs.select.outputs.stable }}
         run: bash scripts/prepare.sh
+  export:
+    needs: [select, plan]
+    if: needs.plan.outputs.sha != '' && needs.plan.outputs.export != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      EXPORT_PLAN: ${{ needs.plan.outputs.export }}
+      PREVIOUS: ${{ needs.select.outputs.previous }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - run: bash scripts/export-gigaam.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: checked-gigaam
+          path: exported/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 1
+  verify-exports:
+    needs: [plan, export]
+    if: needs.export.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARCH: ${{ matrix.arch }}
+      EXPORT_PLAN: ${{ needs.plan.outputs.export }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - run: |
+          gh run download "$GITHUB_RUN_ID" -n checked-gigaam -D exported
+          bash scripts/verify-exports.sh
+  finalize:
+    needs: [select, plan, export, verify-exports]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.sha != '' && (needs.plan.outputs.export == '[]' || (needs.export.result == 'success' && needs.verify-exports.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      sha: ${{ steps.final.outputs.sha }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: final
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.select.outputs.base }}
+          PLAN_SHA: ${{ needs.plan.outputs.sha }}
+          EXPORT_PLAN: ${{ needs.plan.outputs.export }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$BASE"
+          if [[ "$EXPORT_PLAN" != '[]' ]]; then
+            gh run download "$GITHUB_RUN_ID" -n checked-gigaam -D exported
+            python3 tools/catalog_exports.py --plan "$EXPORT_PLAN"
+            git add runtime/gigaam_catalog.json pulsar/config.yaml THIRD_PARTY_NOTICES
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --amend --no-edit
+            gh auth setup-git
+            git push origin "HEAD:refs/heads/candidates/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-final"
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   test:
-    needs: prepare
-    if: needs.prepare.outputs.sha != ''
+    needs: [select, finalize]
+    if: needs.finalize.outputs.sha != ''
     strategy:
       fail-fast: false
       matrix:
@@ -74,26 +275,52 @@ jobs:
             hass: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 180
     env:
       ARCH: ${{ matrix.arch }}
       HASS_ARCH: ${{ matrix.hass }}
-      SKIP_REFERENCE: ${{ matrix.arch == 'arm64' && needs.prepare.outputs.arm_previous != 'true' }}
-      PREVIOUS: ${{ needs.prepare.outputs.previous }}
-      PREVIOUS_NAME: ${{ needs.prepare.outputs.identity }}
+      SKIP_REFERENCE: 'false'
+      PREVIOUS: ${{ needs.select.outputs.previous }}
+      PREVIOUS_NAME: ${{ needs.select.outputs.identity }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ needs.finalize.outputs.sha }}
       - name: Fetch and verify inputs
         run: |
           version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
           [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           echo "VERSION=$version" >> "$GITHUB_ENV"
           python3 -m unittest discover -s tests -p test_archive.py
+          PYTHONPATH=runtime python3 tests/test_worker.py
+          PYTHONPATH=runtime python3 tests/test_ha_assist.py
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
+      - id: pins
+        name: Resolve verified SDK and image inputs
+        run: |
+          echo "sdk=$(jq -er .sdk.revision lite/update_sources.json)" >> "$GITHUB_OUTPUT"
+          echo "base=$(jq -er '.python_base.tag+"@"+.python_base.digest' lite/update_sources.json)" >> "$GITHUB_OUTPUT"
+          echo "apt=$(sha256sum lite/debian-packages.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          key=$( { git rev-parse HEAD:native/gigaedge HEAD:scripts/build-gigaedge.sh; jq -c '{sdk,python_base,native_cmake}' lite/update_sources.json; sha256sum lite/debian-packages.json; } | sha256sum | cut -d' ' -f1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: ${{ steps.pins.outputs.sdk }}
+          path: sdk
+          persist-credentials: false
+      - id: native-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build/gigaedge/
+          key: gigaedge-verified-${{ matrix.arch }}-${{ steps.pins.outputs.key }}
+      - name: Native GigaEdge SDK bridges
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-gigaedge.sh sdk
+      - name: Verify native binaries
+        run: (cd build/gigaedge && sha256sum -c SHA256SUMS && test -x pulsar-gigaedge-tts && test -x pulsar-gigaedge-conversation)
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
       - name: Build and verify FP32 export
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
@@ -107,7 +334,9 @@ jobs:
           build-args: |
             HASS_ARCH=${{ matrix.hass }}
             VERSION=${{ env.VERSION }}
-            REVISION=${{ needs.prepare.outputs.sha }}
+            REVISION=${{ needs.finalize.outputs.sha }}
+            PYTHON_BASE=${{ steps.pins.outputs.base }}
+            APT_FINGERPRINT=${{ steps.pins.outputs.apt }}
           cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
           cache-to: type=gha,scope=pulsar-${{ matrix.arch }},mode=max,ignore-error=true
       - name: Check single-model cache offline
@@ -119,6 +348,10 @@ jobs:
           bash lite/test.sh
       - name: Wyoming STT, model switch and offline reload
         run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
+      - name: Independently disabled engines, monitor and idle TTS
+        run: bash scripts/test-components.sh "$IMAGE:$VERSION"
+      - name: GigaEdge voices, output modes, memory and native Assist
+        run: bash scripts/test-gigaedge.sh "$IMAGE:$VERSION" sdk/example/offline_assistant/virtual_house
       - name: Cold boot and offline restart
         run: |
           bash scripts/boot.sh "$IMAGE:$VERSION"
@@ -129,7 +362,7 @@ jobs:
           docker save -o release/image.tar "$IMAGE:$VERSION"
           if [[ $ARCH == amd64 ]]; then
             mkdir release/audio
-            cp samples/{lite,resample48,hybrid}-0.wav release/audio/
+            cp samples/{lite,resample48}-0.wav release/audio/
           fi
           docker run --rm --network none -i --entrypoint python "$IMAGE:$VERSION" -c '
           import silero_stress, sys
@@ -146,26 +379,10 @@ jobs:
           retention-days: 2
           compression-level: 1
           if-no-files-found: error
-  retry:
-    needs: [prepare, test]
-    if: failure() && needs.test.result == 'failure' && needs.prepare.outputs.plans != ''
+  stage:
+    needs: [select, plan, finalize, test]
     runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - name: Recheck dependency groups separately
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLANS: ${{ needs.prepare.outputs.plans }}
-        run: |
-          [[ $PLANS =~ ^[DPWSO,]+$ ]]
-          if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) != "$GITHUB_SHA" ]]; then exit 0; fi
-          gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main -f retry="$PLANS"
-  draft:
-    needs: [prepare, test]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: write
@@ -173,16 +390,63 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
+          ref: ${{ needs.finalize.outputs.sha }}
           persist-credentials: false
-      - name: Stage tested digest and create draft
+      - name: Publish tested beta and create/update the stable draft
         env:
-          DRAFT_ID: ${{ needs.prepare.outputs.draft }}
-          OLD_REV: ${{ needs.prepare.outputs.old_rev }}
-          REV: ${{ needs.prepare.outputs.sha }}
-          VERSION: ${{ needs.prepare.outputs.version }}
           GH_TOKEN: ${{ github.token }}
+          REV: ${{ needs.finalize.outputs.sha }}
+          BASE: ${{ needs.select.outputs.base }}
+          EXPECTED_BETA: ${{ needs.select.outputs.beta }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/commits/main" --jq .sha)" = "$BASE"
+          test "$(gh api "$api/commits/$REV" --jq '.parents[].sha')" = "$BASE"
+          previous=$(gh api "$api/contents/beta.json?ref=beta" --jq .content | base64 -d | jq -r .revision)
+          [[ "$previous" == "$EXPECTED_BETA" || "$previous" == "$REV" ]]
+          gh api "$api/releases?per_page=100" --paginate --slurp | jq --arg tag "v$VERSION" '[.[][]|select(.tag_name==$tag)]' > existing.json
+          if jq -e 'length>0' existing.json >/dev/null; then
+            jq -e 'length==1 and .[0].draft and .[0].author.login=="github-actions[bot]"' existing.json
+            export DRAFT_ID=$(jq -er '.[0].id' existing.json)
+            export OLD_REV=$(jq -er '.[0].target_commitish' existing.json)
+            [[ "$OLD_REV" =~ ^[0-9a-f]{40}$ ]]
+          fi
           for arch in amd64 arm64; do
             gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
           done
-          bash scripts/stage.sh
+          GITHUB_SHA="$BASE" bash scripts/stage.sh
+  recover:
+    needs: [select, inventory, plan, export, verify-exports, finalize, test, stage]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE: ${{ needs.select.outputs.base }}
+      FAILED: ${{ contains(needs.*.result, 'failure') }}
+    steps:
+      - name: Retry independent dependency domains sequentially
+        run: |
+          [[ "$QUEUE" =~ ^(voice|python|edge|asr|base)(,(voice|python|edge|asr|base))*$ || -z "$QUEUE" ]]
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) != "$BASE" ]]; then exit 0; fi
+          if [[ "$SCOPE" == all && "$FAILED" == true ]]; then QUEUE=voice,python,edge,asr,base; fi
+          [[ -n "$QUEUE" ]] || exit 0
+          next=${QUEUE%%,*}
+          rest=""
+          if [[ "$QUEUE" == *,* ]]; then rest=${QUEUE#*,}; fi
+          gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main -f scope="$next" -f queue="$rest"
+  first-scan:
+    needs: stage
+    if: github.ref == 'refs/heads/candidates/gigaedge-1.1.0' && needs.stage.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Run first automatic upstream scan after baseline beta
+        run: gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main
