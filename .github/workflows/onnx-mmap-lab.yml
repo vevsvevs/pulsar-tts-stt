@@ -1,0 +1,73 @@
+name: Isolated ONNX external weights and prepacking probe
+on:
+  push:
+    branches: [experiments/memory-rc6]
+    paths: ['experiments/onnx-mmap/**', '.github/workflows/onnx-mmap-lab.yml']
+permissions:
+  contents: read
+  packages: read
+jobs:
+  benchmark:
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/experiments/memory-rc6'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt@sha256:3de5f0e49a9ec08d18a965af31eb1d602e7bb040dddf38202a30d3a754dde1b3
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Prepare the unchanged candidate with pinned model files
+        run: |
+          set -euxo pipefail
+          mkdir results state
+          docker pull "$IMAGE"
+          test "$(docker image inspect "$IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = c30a92879e46ec23789f8a4c4996597416b29fb1
+          docker create --name onnx-mmap-lab --init --memory=3g \
+            -v "$PWD/experiments/memory:/lab:ro" -v "$PWD/experiments/onnx-mmap:/external:ro" \
+            -v "$PWD/state:/data" -v "$PWD/results:/results" \
+            -e PYTHONPATH=/app:/opt/stress:/lab:/external -e TTS_THREADS=1 \
+            --entrypoint sleep "$IMAGE" infinity
+          docker start onnx-mmap-lab
+          docker exec onnx-mmap-lab python /lab/bench.py setup
+          docker network disconnect bridge onnx-mmap-lab
+          docker exec onnx-mmap-lab python -c 'import onnxruntime; print(onnxruntime.__version__)'
+      - name: Baseline, serialize actual sessions, reload mapped weight files
+        run: |
+          set -euxo pipefail
+          for variant in baseline external-save external-load; do
+            docker exec onnx-mmap-lab python /external/external.py alisa "$variant" 0
+            for key in v3_ctc v4_e2e_rnnt; do
+              docker exec onnx-mmap-lab python /external/external.py stt "$variant" "$key"
+            done
+          done
+          for variant in external-load baseline; do
+            docker exec onnx-mmap-lab python /external/external.py alisa "$variant" 1
+            for key in v3_ctc v4_e2e_rnnt; do
+              docker exec onnx-mmap-lab python /external/external.py stt "$variant" "$key"
+            done
+          done
+      - name: Verify transcripts, normalization and report resident memory
+        if: always()
+        run: |
+          set -o pipefail
+          docker exec onnx-mmap-lab python /external/summary.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload measurements only, never derived weights or audio
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: onnx-mmap-${{ matrix.arch }}
+          path: results/*.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Remove isolated container
+        if: always()
+        run: docker rm -f onnx-mmap-lab || true
