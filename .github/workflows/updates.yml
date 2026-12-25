@@ -450,3 +450,5 @@ jobs:
     steps:
       - name: Run first automatic upstream scan after baseline beta
         run: gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main
+
+# Verified source is now anchored in candidates/unified-1.1.0.
