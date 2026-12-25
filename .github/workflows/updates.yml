@@ -27,7 +27,7 @@ permissions:
   actions: read
 env:
   IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt
-  SEED_REV: '6e78a7b61646d6e1028660a7df0b3bb5527ab500'
+  SEED_REV: '894d36b5d61db9bb7322646d30d8d8c75c7066cc'
   SCOPE: ${{ inputs.scope || 'all' }}
   QUEUE: ${{ inputs.queue || '' }}
 jobs:
@@ -228,7 +228,7 @@ jobs:
           bash scripts/verify-exports.sh
   finalize:
     needs: [select, plan, export, verify-exports]
-    if: always() && needs.plan.result == 'success' && needs.plan.outputs.sha != '' && (needs.plan.outputs.export == '[]' || (needs.export.result == 'success' && needs.verify-exports.result == 'success'))
+    if: always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.sha != '' && (needs.plan.outputs.export == '[]' || (needs.export.result == 'success' && needs.verify-exports.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -263,7 +263,7 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   test:
     needs: [select, finalize]
-    if: needs.finalize.outputs.sha != ''
+    if: always() && !cancelled() && needs.select.result == 'success' && needs.finalize.result == 'success' && needs.finalize.outputs.sha != ''
     strategy:
       fail-fast: false
       matrix:
@@ -381,6 +381,7 @@ jobs:
           if-no-files-found: error
   stage:
     needs: [select, plan, finalize, test]
+    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && needs.finalize.result == 'success' && needs.test.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -416,8 +417,17 @@ jobs:
             gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
           done
           GITHUB_SHA="$BASE" bash scripts/stage.sh
+  result:
+    needs: [select, plan, finalize, test, stage]
+    if: always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    env:
+      PUBLISH_RESULT: ${{ needs.stage.result }}
+    steps:
+      - name: Require actual publication for a prepared candidate
+        run: test "$PUBLISH_RESULT" = success
   recover:
-    needs: [select, inventory, plan, export, verify-exports, finalize, test, stage]
+    needs: [select, inventory, plan, export, verify-exports, finalize, test, stage, result]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
@@ -440,7 +450,7 @@ jobs:
           gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main -f scope="$next" -f queue="$rest"
   first-scan:
     needs: stage
-    if: github.ref == 'refs/heads/candidates/gigaedge-1.1.0' && needs.stage.result == 'success'
+    if: always() && !cancelled() && github.ref == 'refs/heads/candidates/gigaedge-1.1.0' && needs.stage.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       actions: write
@@ -450,5 +460,3 @@ jobs:
     steps:
       - name: Run first automatic upstream scan after baseline beta
         run: gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main
-
-# Verified source is now anchored in candidates/unified-1.1.0.
