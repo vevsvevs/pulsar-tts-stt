@@ -1,0 +1,99 @@
+name: Isolated validation of memory candidate (no publication)
+on:
+  push:
+    branches: [experiments/memory-rc6]
+    paths: ['experiments/validation/**', '.github/workflows/memory-validation.yml']
+permissions:
+  contents: read
+  packages: read
+jobs:
+  verify-python-and-mappings:
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/experiments/memory-rc6'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ce80e03b094215af5892f43fb3d1448ea13c5256
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+          path: sdk
+          persist-credentials: false
+      - name: Candidate timer and diagnostic unit tests
+        working-directory: candidate
+        run: |
+          PYTHONPATH=runtime python3 tests/test_worker.py
+          PYTHONPATH=runtime python3 tests/test_memory.py
+      - name: Real Python worker, original and idle-trim candidate
+        run: |
+          bash experiments/validation/run.sh python baseline
+          bash experiments/validation/run.sh python candidate
+      - name: Attribute page mappings in the original native SDK binaries
+        if: always()
+        run: bash experiments/validation/run.sh native baseline
+      - name: Upload measurements only
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: python-and-maps-${{ matrix.arch }}
+          path: results/*.json
+          retention-days: 7
+
+  verify-rebuilt-native:
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/experiments/memory-rc6'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ce80e03b094215af5892f43fb3d1448ea13c5256
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+          path: sdk
+          persist-credentials: false
+      - name: Rebuild private bridges with the ordinary pinned SDK build
+        working-directory: candidate
+        run: bash scripts/build-gigaedge.sh ../sdk
+      - name: Verify binaries, then compare actual synthesis and conversation
+        run: |
+          (cd candidate/build/gigaedge && sha256sum -c SHA256SUMS)
+          bash experiments/validation/run.sh native baseline
+          bash experiments/validation/run.sh native candidate
+      - name: Upload measurements only
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: rebuilt-native-${{ matrix.arch }}
+          path: results/*.json
+          if-no-files-found: warn
+          retention-days: 7
