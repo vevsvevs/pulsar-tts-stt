@@ -47,7 +47,7 @@ GNU AGPL-3.0-only, см. LICENSE. Это не лицензия на
 (включая *.dist-info/licenses и onnxruntime/ThirdPartyNotices.txt).
 ONNX Runtime — MIT; PyTorch CPU (только этап сборки) и NumPy — BSD и условия включённых компонентов;
 SymPy, mpmath, NetworkX, fsspec, Jinja2, MarkupSafe, protobuf — семейство BSD;
-FlatBuffers (Google), sentence-stream — Apache-2.0; packaging — Apache-2.0 или
+FlatBuffers (Google), sentence-stream, websocket-client 1.9.0 (https://pypi.org/project/websocket-client/1.9.0/) — Apache-2.0; packaging — Apache-2.0 или
 BSD-2-Clause; regex — Apache-2.0 AND CNRI-Python; typing-extensions — PSF-2.0;
 filelock, pathvalidate, docopt, pip, setuptools — MIT, см. также уведомления
 включённых библиотек. Тексты Apache-2.0 и GPLv3 находятся в licenses/.
