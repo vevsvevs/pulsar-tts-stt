@@ -6,30 +6,28 @@ cp build/sources/mitrokun.tar.gz assets/sources/
 mkdir -p settings
 cp -r tests tests48
 sed -i 's/^PCM = (22050/PCM = (48000/' tests48/smoke.py
-modes=(lite resample48 hybrid)
+modes=(lite resample48)
 if [[ ${SKIP_REFERENCE:-false} != true ]]; then modes=(reference "${modes[@]}"); fi
 for kind in "${modes[@]}"; do
     tests=tests
     options=()
-    mode="Оригинал · 22 050 Гц"
+    mode="Оригинал"
     expected="Pulsar TTS"
     if [[ $kind == reference ]]; then expected="$PREVIOUS_NAME"; fi
-    if [[ $kind == resample48 || $kind == hybrid ]]; then
+    if [[ $kind == resample48 ]]; then
         mode="Пересчёт · 48 000 Гц"
-        if [[ $kind == hybrid ]]; then mode="Гибрид FlashSR · 48 000 Гц"; fi
         tests=tests48
     fi
     if [[ $kind != reference ]]; then
         code=native
         if [[ $kind == resample48 ]]; then code=resample48; fi
-        if [[ $kind == hybrid ]]; then code=flashsr48; fi
         printf '{"threads":1,"mode":"%s"}\n' "$code" >settings/options.json
         options=(-v "$PWD/settings/options.json:/data/options.json:ro")
     fi
     image=$IMAGE:$VERSION
     if [[ $kind == reference ]]; then
         image=$PREVIOUS
-        mode="Оригинал · 22 050 Гц"
+        mode="Оригинал"
     fi
     net=none
     if [[ $kind == reference ]]; then net=bridge; fi
@@ -45,7 +43,13 @@ for _ in range(240):
     except OSError:
         time.sleep(0.5)
 else: raise TimeoutError()'
-    stats() { docker exec "$cid" grep -E "VmRSS|VmHWM" /proc/1/status; }
+    stats() {
+        if [[ $kind == reference ]]; then
+            docker exec "$cid" grep -E "VmRSS|VmHWM" /proc/1/status
+        else
+            docker exec "$cid" python -c 'from memory import tree; print("VmRSS:", tree(1)["rss_bytes"] // 1024, "kB")'
+        fi
+    }
     echo "$kind ready"
     idle=$(stats | awk '/VmRSS/ {print int($2/1024)}')
     if [[ $kind != reference ]]; then
@@ -58,8 +62,10 @@ else: raise TimeoutError()'
         docker exec "$cid" python /tests/bridge.py
         docker exec "$cid" python /tests/representations.py --voice-dir /voice | sha256sum | diff - tests/representations.sha256
     fi
+    smoke_args=()
+    if [[ $kind == reference ]]; then smoke_args=(--reference); fi
     for i in 1 2; do
-        docker exec "$cid" python /tests/smoke.py --timeout 60
+        docker exec "$cid" python /tests/smoke.py --timeout 60 "${smoke_args[@]}"
         stats
     done
     docker exec -i "$cid" python -c 'import sys;sys.path.insert(0,"/tests");exec(sys.stdin.read())' < lite/series.py

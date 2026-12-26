@@ -19,6 +19,7 @@ for _ in range(240):
     except OSError:
         time.sleep(1)
 else: raise TimeoutError()'
+  docker exec "$cid" python -c 'import urllib.request,json; data=json.load(urllib.request.urlopen("http://127.0.0.1:8099/api/status",timeout=5)); assert data["components"] and "auxiliary" not in data'
   docker exec "$cid" python /tests/smoke.py --timeout 60
   docker exec "$cid" test ! -e /data/gigaam
   docker exec "$cid" du -sh /data/assets-v1
