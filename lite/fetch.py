@@ -12,18 +12,17 @@ if "piper" in PINS:
     )
 else:
     prepare.source("piper")
-for name in ("espeak", "num2words"):
-    prepare.source(name)
+for name, url in (("espeak", "https://codeload.github.com/espeak-ng/espeak-ng/tar.gz/"), ("num2words", "")):
+    if name in PINS:
+        pin = PINS[name]
+        prepare.download(pin.get("url") or url + pin["rev"], pin["sha"],
+                         prepare.BUILD / "sources" / f"{name}.tar.gz")
+    else:
+        prepare.source(name)
 prepare.download(prepare.RELEASE, prepare.expected_hash(), prepare.BUILD / prepare.NAME)
 norm = PINS["normalizer"]
 prepare.download(
     "https://codeload.github.com/mitrokun/espeak-ng-data/tar.gz/" + norm["rev"],
     norm["sha"],
     prepare.BUILD / "sources/mitrokun.tar.gz",
-)
-flash = PINS["flashsr"]
-prepare.download(
-    "https://huggingface.co/YatharthS/FlashSR/resolve/" + flash["revision"] + "/onnx/model.onnx",
-    flash["sha"],
-    prepare.BUILD / "flash.onnx",
 )
