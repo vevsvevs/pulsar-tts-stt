@@ -27,7 +27,7 @@ permissions:
   actions: read
 env:
   IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt
-  SEED_REV: '750cb2ac6e140a1e317f0fe9b122b248b713d8e0'
+  SEED_REV: 'a296bdeafb80a247b65de8cf4c6aaade367abdf1'
   SCOPE: ${{ inputs.scope || 'all' }}
   QUEUE: ${{ inputs.queue || '' }}
 jobs:
