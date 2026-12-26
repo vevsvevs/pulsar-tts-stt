@@ -362,7 +362,7 @@ jobs:
           docker save -o release/image.tar "$IMAGE:$VERSION"
           if [[ $ARCH == amd64 ]]; then
             mkdir release/audio
-            cp samples/{lite,resample48}-0.wav release/audio/
+            cp samples/*-0.wav release/audio/
           fi
           docker run --rm --network none -i --entrypoint python "$IMAGE:$VERSION" -c '
           import silero_stress, sys
