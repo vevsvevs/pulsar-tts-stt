@@ -33,7 +33,7 @@ def threads(path: Path, env: Mapping[str, str]) -> int:
     return int(value)
 
 
-def main(engine=None):
+def main(engine=None, uri="tcp://0.0.0.0:10200"):
     try:
         os.environ["TTS_THREADS"] = str(threads(Path("/data/options.json"), os.environ))
     except SettingsError as exc:
@@ -73,7 +73,7 @@ def main(engine=None):
     server.PiperEventHandler = with_stt(LocalHandler, engine)
     sys.argv[1:] = [
         "--uri",
-        "tcp://0.0.0.0:10200",
+        uri,
         "--data-dir",
         "/voice",
         "--download-dir",
