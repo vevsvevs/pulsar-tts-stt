@@ -43,18 +43,40 @@ jobs:
       - name: Baseline, serialize actual sessions, reload mapped weight files
         run: |
           set -euxo pipefail
-          for variant in baseline external-save external-load; do
-            docker exec onnx-mmap-lab python /external/external.py alisa "$variant" 0
-            for key in v3_ctc v4_e2e_rnnt; do
-              docker exec onnx-mmap-lab python /external/external.py stt "$variant" "$key"
-            done
+          # Capture shared audio once before creating any derived files.
+          docker exec onnx-mmap-lab python /external/external.py alisa baseline 0
+          for key in v3_ctc v4_e2e_rnnt; do
+            docker exec onnx-mmap-lab python /external/external.py stt baseline "$key"
+          done
+          docker exec onnx-mmap-lab python /external/external.py alisa external-save 0
+          for key in v3_ctc v4_e2e_rnnt; do
+            docker exec onnx-mmap-lab python /external/external.py stt external-save "$key"
+          done
+          docker exec onnx-mmap-lab python /external/external.py check-cache
+          docker exec onnx-mmap-lab python /external/external.py alisa external-load 0
+          for key in v3_ctc v4_e2e_rnnt; do
+            docker exec onnx-mmap-lab python /external/external.py stt external-load "$key"
           done
           for variant in external-load baseline; do
-            docker exec onnx-mmap-lab python /external/external.py alisa "$variant" 1
+            docker exec -e LAB_REPEAT=1 onnx-mmap-lab python /external/external.py alisa "$variant" 1
             for key in v3_ctc v4_e2e_rnnt; do
-              docker exec onnx-mmap-lab python /external/external.py stt "$variant" "$key"
+              docker exec -e LAB_REPEAT=1 onnx-mmap-lab python /external/external.py stt "$variant" "$key"
             done
           done
+          # Constrain only this disposable container, no host-wide cache drops.
+          # 256 MiB ballast represents other resident components. This forces
+          # the kernel to reclaim cached model pages as inference proceeds.
+          docker update --memory=768m --memory-swap=768m onnx-mmap-lab
+          for repeat in 2 3; do
+            if [[ "$repeat" == 2 ]]; then variants="baseline external-load"; else variants="external-load baseline"; fi
+            for variant in $variants; do
+              docker exec -e LAB_PRESSURE_MIB=256 -e LAB_REPEAT="$repeat" onnx-mmap-lab python /external/external.py alisa "$variant" "$repeat"
+              for key in v3_ctc v4_e2e_rnnt; do
+                docker exec -e LAB_PRESSURE_MIB=256 -e LAB_REPEAT="$repeat" onnx-mmap-lab python /external/external.py stt "$variant" "$key"
+              done
+            done
+          done
+          docker exec onnx-mmap-lab python /external/external.py check-cache
       - name: Verify transcripts, normalization and report resident memory
         if: always()
         run: |
