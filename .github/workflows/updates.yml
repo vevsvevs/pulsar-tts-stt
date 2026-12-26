@@ -27,7 +27,7 @@ permissions:
   actions: read
 env:
   IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt
-  SEED_REV: 'a1d0f6109bc98e63e5e6f13ed25b59a809cccf88'
+  SEED_REV: 'ce3427109230505ce507e208f8b7f6f4bb9e7741'
   SCOPE: ${{ inputs.scope || 'all' }}
   QUEUE: ${{ inputs.queue || '' }}
 jobs:
@@ -362,7 +362,7 @@ jobs:
           docker save -o release/image.tar "$IMAGE:$VERSION"
           if [[ $ARCH == amd64 ]]; then
             mkdir release/audio
-            cp samples/{lite,resample48}-0.wav release/audio/
+            cp samples/*-0.wav release/audio/
           fi
           docker run --rm --network none -i --entrypoint python "$IMAGE:$VERSION" -c '
           import silero_stress, sys
