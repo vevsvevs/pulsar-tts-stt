@@ -24,6 +24,15 @@ else
   # Retired release numbers may still be cached by Supervisor or reserved in GHCR.
   if [[ -s channel/beta.json ]]; then
     previous=$(jq -r '.last_candidate // .beta' channel/beta.json)
+    python3 - "$VERSION" "$previous" <<'PY3'
+import re,sys
+def version(s):
+    m=re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-rc\.[0-9]+)?",s)
+    if not m: raise ValueError("Invalid beta version")
+    return tuple(map(int,m.groups()))
+if version(sys.argv[1]) < version(sys.argv[2]):
+    raise SystemExit("Refusing to replace a newer beta with an older release")
+PY3
     if [[ $previous == "$VERSION"-rc.* && ${previous##*.} =~ ^[0-9]+$ ]]; then
       if (( number <= ${previous##*.} )); then number=$((${previous##*.}+1)); fi
     fi
