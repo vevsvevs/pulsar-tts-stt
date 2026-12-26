@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pulsar — настройки</title>
+<style>
+:root{color-scheme:light dark;--bg:#101820;--card:#1b2731;--text:#e3edf3;--muted:#9bb0c0;--accent:#68d5cd;--line:#354754}
+@media(prefers-color-scheme:light){:root{--bg:#edf3f5;--card:#fff;--text:#172c39;--muted:#506775;--accent:#126e67;--line:#cbd9df}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding:24px}header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:25px;margin:0}h2{font-size:17px;margin:0}h3{font-size:14px;margin:0 0 8px}p{line-height:1.55}.muted{color:var(--muted);font-size:13px}
+nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:18px 0}nav a{padding:10px 15px;text-decoration:none;color:var(--muted);font-weight:600}nav a[aria-current]{color:var(--accent);border-bottom:2px solid var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:17px;margin-bottom:12px}
+.row{display:grid;grid-template-columns: minmax(180px,1fr) minmax(180px,1fr);align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}.row:first-child{border-top:none}
+.heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+label strong{display:block;font-weight:600} input,select,button{font:inherit;color:var(--text)} input:not([type=checkbox]),select{background:var(--bg);border:1px solid var(--line);border-radius:7px;min-width:0;width:100%;padding:9px 10px}
+input[type=checkbox]{accent-color:var(--accent);height:18px;width:18px;vertical-align:middle}
+button{border:1px solid var(--line);border-radius:7px;padding:9px 15px;cursor:pointer;background:var(--bg)}button.primary{color:var(--bg);background:var(--accent);border-color:var(--accent);font-weight:650}button[disabled]{opacity:.5;cursor:default}
+.actions{display:flex;align-items:center;gap:10px;justify-content:flex-end;flex-wrap:wrap}.err{color:#e88e79;font-weight:600}.pair{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-bottom:8px}.pair button{padding:7px 10px}.hidden,[hidden]{display:none!important}.warning{border-left:3px solid var(--accent);padding-left:12px}
+@media(max-width:540px){main{padding:16px}.row{grid-template-columns:1fr}.pair{grid-template-columns:1fr auto}.pair input:first-child{grid-column:1/-1}.actions{justify-content:stretch}.actions button{flex:1}}
+</style></head>
+<body><main><header><h1>Pulsar · настройки</h1><span id="status" class="muted" role="status">Загрузка…</span></header>
+<nav aria-label="Разделы"><a href="./" aria-current="page">Настройки</a><a href="./monitor">Мониторинг</a></nav>
+<section id="login" class="card" hidden><h2>Доступ администратора Docker</h2><p class="muted">Ключ создаётся автоматически в защищённом файле данных. На хосте Docker выполните <code>docker exec pulsar-tts-stt cat /data/web-admin.token</code> (замените имя на имя вашего контейнера).</p>
+<form id="loginForm"><label for="adminKey">Ключ администратора</label><input id="adminKey" type="password" required autocomplete="off"><p><button class="primary">Открыть настройки</button></p></form></section>
+<p id="bootError" class="warning err" hidden></p>
+<form id="form" hidden>
+<section class="card"><div class="heading"><h2>Синтез речи · TTS</h2><label><input type="checkbox" name="tts"> Включён</label></div>
+<div class="row"><label for="tts_model"><strong>Голос по умолчанию</strong><span class="muted">Если Wyoming явно не запросил голос.</span></label><select name="tts_model" id="tts_model"></select></div>
+<div class="row"><label for="threads"><strong>Потоки CPU</strong></label><input name="threads" id="threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="tts_idle"><strong>Выгрузка моделей, мин</strong><span class="muted">0 — не выгружать; для каждой акустической модели отдельно.</span></label><input name="tts_idle" id="tts_idle" type="number" min="0" max="1440" required></div>
+<div class="row"><label for="mode"><strong>Частота звука</strong></label><select name="mode" id="mode"></select></div></section>
+<section class="card"><h2>Общий текстовый конвейер</h2><p class="muted">Один для Alisa, женского и мужского голосов GigaEdge. При смене голоса конвейер остаётся в памяти.</p>
+<div class="row"><label for="frontend_normalizer"><strong>Нормализация</strong><span class="muted">Числа, даты, единицы, сокращения и морфологические правила.</span></label><select name="frontend_normalizer" id="frontend_normalizer"><option value="pulsar">Mitrokun · RussianNormalizer</option><option value="gigaedge">GigaEdge · TextNormalizer</option></select></div>
+<div class="row"><label for="frontend_foreign"><strong>Иностранные слова</strong><span class="muted">Чтение латиницы вне встроенных сокращений и единиц.</span></label><select name="frontend_foreign" id="frontend_foreign"><option value="pulsar">EnglishNormalizer</option><option value="gigaedge">GigaEdge · EnglishReader</option></select></div>
+<div class="row"><label for="frontend_yo"><strong>Ёфикация</strong><span class="muted">Восстановление ё в словах.</span></label><select name="frontend_yo" id="frontend_yo"><option value="pulsar">Mitrokun / Silero Stress</option><option value="gigaedge">GigaEdge · Yo Dictionary</option></select></div>
+<div class="row"><label for="frontend_homographs"><strong>Омографы</strong><span class="muted">Контекстные правила, варианты произношения и нейросеть — единый блок.</span></label><select name="frontend_homographs" id="frontend_homographs"><option value="pulsar">Silero · HomoSolver</option><option value="gigaedge">GigaEdge · HomographModel</option></select></div>
+<div class="row"><label for="frontend_dictionary"><strong>Словарь ударений</strong><span class="muted">Известные слова и исключения.</span></label><select name="frontend_dictionary" id="frontend_dictionary"><option value="pulsar">Mitrokun / Silero · словари</option><option value="gigaedge">GigaEdge · StressDict</option></select></div>
+<div class="row"><label for="frontend_stress"><strong>Нейросеть ударений</strong><span class="muted">Ударения в ещё не размеченных словах.</span></label><select name="frontend_stress" id="frontend_stress"><option value="pulsar">Silero · Accentor</option><option value="gigaedge">GigaEdge · StressModel</option></select></div>
+<div class="row"><label for="frontend_pulsar_rules"><strong>Контекстные исправления Pulsar</strong><span class="muted">Например, «все уже до́ма».</span></label><input type="checkbox" name="frontend_pulsar_rules" id="frontend_pulsar_rules"></div>
+<p class="muted">При выборе Silero для ёфикации и ударений используется одна модель Accentor. Смешанный выбор может потребовать дополнительной памяти.</p></section>
+<section class="card"><div class="heading"><h2>Распознавание · STT</h2><label><input type="checkbox" name="stt"> Включено</label></div>
+<div class="row"><label for="stt_model"><strong>Модель GigaAM</strong></label><select name="stt_model" id="stt_model"></select></div>
+<div class="row"><label for="stt_threads"><strong>Потоки CPU</strong></label><input name="stt_threads" id="stt_threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="stt_idle"><strong>Выгрузка после простоя, мин</strong><span class="muted">0 — не выгружать.</span></label><input name="stt_idle" id="stt_idle" type="number" min="0" max="1440" required></div>
+<h3 style="margin-top:16px">Замены в распознанном тексте</h3><div id="rows"></div><button id="addRow" type="button">Добавить замену</button></section>
+<section class="card"><div class="heading"><h2>Разговорный агент · Conversation</h2><label><input type="checkbox" name="conversation"> Включён</label></div>
+<div class="row"><label for="conversation_threads"><strong>Потоки CPU</strong></label><input name="conversation_threads" id="conversation_threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="conversation_idle"><strong>Выгрузка после простоя, мин</strong><span class="muted">0 — не выгружать.</span></label><input name="conversation_idle" id="conversation_idle" type="number" min="0" max="1440" required></div>
+<h3 style="margin-top:16px">Подключение к Home Assistant</h3><p class="muted" id="haHint"></p>
+<div class="row"><label for="ha_url"><strong>Адрес Home Assistant</strong></label><input name="ha_url" id="ha_url" type="url" placeholder="http://homeassistant.local:8123"></div>
+<div class="row"><label for="ha_token"><strong>Долгосрочный токен</strong><span class="muted" id="tokenHint"></span></label><div><input name="ha_token" id="ha_token" type="password" autocomplete="new-password"><label class="muted"><input type="checkbox" id="clearToken"> Удалить сохранённый токен</label></div></div>
+<div class="row"><label for="ha_allowed_ip"><strong>Разрешённый IPv4 клиента Wyoming</strong><span class="muted">Необязательно, для отдельного Docker-контейнера.</span></label><input name="ha_allowed_ip" id="ha_allowed_ip" placeholder="192.168.1.10" autocomplete="off"></div></section>
+<div class="actions"><button type="button" id="reset">Отменить изменения</button><button type="submit" class="primary" id="save">Сохранить и перезапустить</button></div><p class="muted">Приложение завершит текущие процессы, перечитает настройки и заново объявит возможности Wyoming. При необходимости подождите загрузки ресурсов.</p>
+</form>
+</main><script>
+const byId=id=>document.getElementById(id), form=byId('form'), status=byId('status'), rows=byId('rows');
+let original=null, csrf='', admin='', waiting=false;
+function message(s,bad=false){status.textContent=s;status.className=bad?'err':'muted'}
+function headers(extra={}){return {...extra,...(admin?{Authorization:'Bearer '+admin}:{})}}
+function options(id,values){const e=byId(id);e.replaceChildren(...values.map(v=>{const x=document.createElement('option');x.value=v;x.textContent=v;return x}))}
+function row(item={heard:'',replace_with:''}){const div=document.createElement('div');div.className='pair';const a=document.createElement('input'),b=document.createElement('input'),remove=document.createElement('button');a.placeholder='Распознано';b.placeholder='Заменить на';a.setAttribute('aria-label','Распознанная фраза');b.setAttribute('aria-label','Замена');a.value=item.heard;b.value=item.replace_with;a.required=b.required=true;a.maxLength=b.maxLength=1024;remove.type='button';remove.textContent='Удалить';remove.onclick=()=>div.remove();div.append(a,b,remove);rows.append(div)}
+function show(data){original=data;csrf=data.csrf;options('tts_model',data.choices.voices);options('stt_model',data.choices.stt_models);options('mode',data.choices.modes);
+for(const [k,v] of Object.entries(data.settings)){const el=form.elements.namedItem(k);if(!el)continue;if(el.type==='checkbox')el.checked=v;else el.value=v;}
+rows.replaceChildren();data.settings.stt_replacements.forEach(row);byId('ha_token').value='';byId('clearToken').checked=false;byId('tokenHint').textContent=data.settings.ha_token_set?'Сохранён; пустое поле не изменяет его.':'Не установлен.';
+byId('haHint').textContent=data.supervised?'Оставьте адрес и токен пустыми для подключения через Supervisor.':'Для Conversation укажите адрес и токен. Wyoming не должен быть открыт недоверенным клиентам.';
+byId('login').hidden=true;form.hidden=false;byId('bootError').hidden=!data.error;byId('bootError').textContent=data.error||'';message('Настройки загружены');}
+async function load(){try{const r=await fetch('./api/settings',{headers:headers(),cache:'no-store'});if(r.status===401){byId('login').hidden=false;form.hidden=true;message('Нужен ключ администратора');return false}if(!r.ok)throw Error();show(await r.json());return true}catch(e){message('Нет связи с приложением',true);return false}}
+byId('loginForm').onsubmit=e=>{e.preventDefault();admin=byId('adminKey').value;byId('adminKey').value='';load()};
+byId('addRow').onclick=()=>row();byId('reset').onclick=()=>{if(original)show(original)};
+form.onsubmit=async e=>{e.preventDefault();if(waiting)return;const value={};for(const el of form.elements){if(!el.name)continue;if(el.name==='ha_token'&&!el.value)continue;value[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value}
+value.stt_replacements=[...rows.children].map(d=>({heard:d.children[0].value,replace_with:d.children[1].value}));if(!confirm('Сохранить настройки и перезапустить приложение? Активные запросы будут прерваны.'))return;
+waiting=true;byId('save').disabled=true;message('Сохранение…');try{const r=await fetch('./api/settings',{method:'POST',headers:headers({'Content-Type':'application/json','X-Pulsar-CSRF':csrf}),body:JSON.stringify({settings:value,clear_token:byId('clearToken').checked})});const data=await r.json();if(!r.ok){message(data.error||'Ошибка сохранения',true);return}if(!data.restart){message('Изменений нет');return}message('Перезапуск приложения…');form.hidden=true;
+for(let i=0;i<180;i++){await new Promise(r=>setTimeout(r,2000));try{const check=await fetch('./api/settings',{headers:headers(),cache:'no-store'});if(check.ok){const next=await check.json();if(next.csrf!==csrf){show(next);message(next.error?'Запуск завершился с ошибкой':'Настройки применены',!!next.error);return}}}catch{}}
+message('Перезапуск ещё не подтверждён. Обновите страницу.',true);
+}catch(e){message('Связь прервана; проверьте настройки после обновления страницы.',true)}finally{waiting=false;byId('save').disabled=false}};
+load();
+</script></body></html>

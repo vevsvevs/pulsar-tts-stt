@@ -1,36 +1,34 @@
 #!/bin/bash
+# Called in the selected main or beta source checkout. A candidate is always
+# a direct child of the *current* main, even when extending a pending beta.
 set -euo pipefail
+: "${BASE_SHA:?required}" "${TARGET_VERSION:?required}" "${PREVIOUS_VERSION:?required}"
+api="repos/$GITHUB_REPOSITORY"
+test "$(gh api "$api/commits/main" --jq .sha)" = "$BASE_SHA"
+source_revision=$(git rev-parse HEAD)
 git add -u
-git add pulsar/config.yaml
-git diff --cached --name-only | grep -Ev '^(README.md|pulsar/(README.md|DOCS.md|initial.yaml|next.md|config.yaml|CHANGELOG.md)|lite/(upstream|sources).json|THIRD_PARTY_NOTICES|requirements/(runtime-amd64|runtime-arm64|common).lock|voices/alisa/(manifest.json|SHA256SUMS)|runtime/(stress_fix_ru|units_ru|latin_ru).py)$' > unexpected || true
+for file in lite/debian-packages.json runtime/gigaam_catalog.json; do
+  [[ ! -f $file ]] || git add "$file"
+done
+# Only scanner-owned tracked data and previously allowlisted source rules.
+git diff --cached --name-only | grep -Ev '^(README.md|pulsar/(README.md|DOCS.md|initial.yaml|next.md|config.yaml|CHANGELOG.md)|lite/(upstream|sources|update_sources|debian-packages).json|lite/convert.lock|THIRD_PARTY_NOTICES|requirements/(runtime-amd64|runtime-arm64|common|build).lock|voices/alisa/(manifest.json|SHA256SUMS|user.txt)|runtime/(stress_fix_ru|units_ru|latin_ru|gigaam).py|runtime/(gigaam_catalog|gigaedge_models).json)$' > unexpected || true
 test ! -s unexpected
 version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
-[[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
-git show HEAD:pulsar/config.yaml > previous.yaml
-echo "arm_previous=true" >> "$GITHUB_OUTPUT"
-old=$(awk '/^version:/ {print $2}' previous.yaml | tr -d '"')
-echo "previous=$IMAGE:$old" >> "$GITHUB_OUTPUT"
-echo "identity=Pulsar TTS" >> "$GITHUB_OUTPUT"
-api="repos/$GITHUB_REPOSITORY"
-gh api "$api/releases" --paginate --slurp | jq --arg tag "v$version" '[.[][] | select(.tag_name==$tag)]' > existing.json
-if jq -e 'length > 0' existing.json >/dev/null; then
-  if ! jq -e 'length==1 and .[0].draft and .[0].author.login=="github-actions[bot]"' existing.json >/dev/null; then
-    echo "Версия $version уже занята." >> "$GITHUB_STEP_SUMMARY"
-    exit 0
-  fi
-  old_rev=$(jq -r '.[0].target_commitish' existing.json)
-  [[ $old_rev =~ ^[a-f0-9]{40}$ ]]
-  if [[ $GITHUB_EVENT_NAME == schedule || ( $(gh api "$api/commits/$old_rev" --jq '.parents[].sha') == "$GITHUB_SHA" && ${REBUILD:-false} != true ) ]]; then
-    echo "Уже есть черновик $version. Проверьте раздел Releases." >> "$GITHUB_STEP_SUMMARY"
-    exit 0
-  fi
-  echo "draft=$(jq -r '.[0].id' existing.json)" >> "$GITHUB_OUTPUT"
-  echo "old_rev=$old_rev" >> "$GITHUB_OUTPUT"
-fi
+test "$version" = "$TARGET_VERSION"
+python3 - "$version" "$PREVIOUS_VERSION" <<'PY'
+import re,sys
+def ver(v):
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",v)
+    return tuple(map(int,v.split(".")))
+assert ver(sys.argv[1])>ver(sys.argv[2])
+PY
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-git commit -m "Prepare Pulsar TTS/STT $version"
+git fetch --no-tags origin main
+test "$(git rev-parse origin/main)" = "$BASE_SHA"
+git reset --soft "$BASE_SHA"
+git commit -m "Prepare Pulsar TTS/STT $version from $source_revision"
 gh auth setup-git
-git push origin "HEAD:refs/heads/candidates/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+git push origin "HEAD:refs/heads/candidates/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-plan"
 echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 echo "version=$version" >> "$GITHUB_OUTPUT"

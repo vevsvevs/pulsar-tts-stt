@@ -1,0 +1,72 @@
+name: Alisa GigaEdge frontend experiment
+on:
+  push:
+    branches: [experiments/alisa-gigaedge-frontend]
+permissions:
+  contents: read
+concurrency:
+  group: alisa-gigaedge-frontend-experiment
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/experiments/alisa-gigaedge-frontend'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            hass: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            hass: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Offline unit regressions and pinned assets
+        run: |
+          PYTHONPATH=runtime python3 tests/test_experiment_frontend.py
+          PYTHONPATH=runtime python3 tests/test_worker.py
+          PYTHONPATH=tools python3 lite/fetch.py
+          PYTHONPATH=tools python3 lite/check_cache.py
+      - id: pins
+        run: |
+          echo "sdk=$(jq -er .sdk.revision lite/update_sources.json)" >> "$GITHUB_OUTPUT"
+          echo "base=$(jq -er '.python_base.tag+"@"+.python_base.digest' lite/update_sources.json)" >> "$GITHUB_OUTPUT"
+          echo "version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: ${{ steps.pins.outputs.sdk }}
+          path: sdk
+          persist-credentials: false
+      - name: Build native text and unchanged acoustic bridges
+        run: bash scripts/build-gigaedge.sh sdk
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: pulsar/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          provenance: false
+          tags: pulsar-frontend-experiment:local
+          build-args: |
+            HASS_ARCH=${{ matrix.hass }}
+            VERSION=${{ steps.pins.outputs.version }}
+            REVISION=${{ github.sha }}
+            PYTHON_BASE=${{ steps.pins.outputs.base }}
+          cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
+      - name: Paired speech, startup, first audio, warm RTF, and real process memory
+        run: bash scripts/test-experiment-frontend.sh pulsar-frontend-experiment:local
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: alisa-frontend-${{ matrix.arch }}
+          path: experiment-results/
+          if-no-files-found: warn
+          retention-days: 30

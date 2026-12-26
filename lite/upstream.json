@@ -5,7 +5,8 @@
   "rules": [
     "runtime/stress_fix_ru.py",
     "runtime/units_ru.py",
-    "runtime/latin_ru.py"
+    "runtime/latin_ru.py",
+    "voices/alisa/user.txt"
   ],
   "files": {
     "LICENSE": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
@@ -19,6 +20,7 @@
     "voices/alisa/user.txt": "4866b1644175d1c17acca1eee8e10bc484155de8fd6b4ae44972a32c47fdb0e6"
   },
   "local_overrides": {
-    "runtime/run.py": "f07e3af37ffa307a00870b7e16bebd8ecf4b50926bb16bf6d0c63e7a081b511e"
+    "runtime/run.py": "62b554a0354dcfecfc1f1b7526f639b5c6de7b329b49c7718518d408ab47d5e3",
+    "runtime/native/build.sh": "3d721b800b3be4f96c6ab71b5e2d8b25099c3f0309fe352406eb514f80a08edb"
   }
 }

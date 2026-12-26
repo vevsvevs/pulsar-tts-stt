@@ -295,6 +295,9 @@ jobs:
           python3 -m unittest discover -s tests -p test_archive.py
           PYTHONPATH=runtime python3 tests/test_worker.py
           PYTHONPATH=runtime python3 tests/test_ha_assist.py
+          PYTHONPATH=runtime python3 tests/test_shared_settings.py
+          PYTHONPATH=runtime python3 tests/test_memory.py
+          node tests/test_web_ui.js
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
       - id: pins

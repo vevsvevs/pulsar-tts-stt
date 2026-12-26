@@ -1,0 +1,162 @@
+name: Shared frontend beta
+on:
+  push:
+    branches: [candidates/modular-frontend-web]
+concurrency:
+  group: prepare-multiarch-release
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: read
+env:
+  IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            hass: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            hass: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      ARCH: ${{ matrix.arch }}
+      HASS_ARCH: ${{ matrix.hass }}
+      SKIP_REFERENCE: 'true'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Fetch and verify inputs
+        run: |
+          version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          python3 -m unittest discover -s tests -p test_archive.py
+          PYTHONPATH=runtime python3 tests/test_worker.py
+          PYTHONPATH=runtime python3 tests/test_ha_assist.py
+          PYTHONPATH=runtime python3 tests/test_shared_settings.py
+          PYTHONPATH=runtime python3 tests/test_memory.py
+          node tests/test_web_ui.js
+          PYTHONPATH=tools:lite:runtime python3 -m unittest discover -s tests -p test_updates.py
+          PYTHONPATH=tools python3 lite/fetch.py
+          PYTHONPATH=tools python3 lite/check_cache.py
+      - id: pins
+        name: Resolve verified SDK and image inputs
+        run: |
+          echo "sdk=$(jq -er .sdk.revision lite/update_sources.json)" >> "$GITHUB_OUTPUT"
+          echo "base=$(jq -er '.python_base.tag+"@"+.python_base.digest' lite/update_sources.json)" >> "$GITHUB_OUTPUT"
+          echo "apt=$(sha256sum lite/debian-packages.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          key=$( { git rev-parse HEAD:native/gigaedge HEAD:scripts/build-gigaedge.sh; jq -c '{sdk,python_base,native_cmake}' lite/update_sources.json; sha256sum lite/debian-packages.json; } | sha256sum | cut -d' ' -f1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: ${{ steps.pins.outputs.sdk }}
+          path: sdk
+          persist-credentials: false
+      - id: native-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build/gigaedge/
+          key: gigaedge-verified-${{ matrix.arch }}-${{ steps.pins.outputs.key }}
+      - name: Native GigaEdge SDK bridges
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-gigaedge.sh sdk
+      - name: Verify native binaries
+        run: (cd build/gigaedge && sha256sum -c SHA256SUMS && test -x pulsar-gigaedge-tts && test -x pulsar-gigaedge-conversation)
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Build and verify FP32 export
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: pulsar/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          build-args: |
+            HASS_ARCH=${{ matrix.hass }}
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+            PYTHON_BASE=${{ steps.pins.outputs.base }}
+            APT_FINGERPRINT=${{ steps.pins.outputs.apt }}
+          cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
+          cache-to: type=gha,scope=pulsar-${{ matrix.arch }},mode=max,ignore-error=true
+      - name: Check single-model cache offline
+        run: PYTHONPATH=runtime python3 tests/cache_stt.py
+      - name: Offline Wyoming and memory checks
+        run: |
+          test "$(docker inspect --format '{{.Architecture}}' "$IMAGE:$VERSION")" = "$ARCH"
+          test "$(docker inspect --format '{{index .Config.Labels "io.hass.arch"}}' "$IMAGE:$VERSION")" = "$HASS_ARCH"
+          bash lite/test.sh
+      - name: Wyoming STT, model switch and offline reload
+        run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
+      - name: Independently disabled engines, monitor and idle TTS
+        run: bash scripts/test-components.sh "$IMAGE:$VERSION"
+      - name: GigaEdge voices, output modes, memory and native Assist
+        run: bash scripts/test-gigaedge.sh "$IMAGE:$VERSION" sdk/example/offline_assistant/virtual_house
+      - name: Cold boot and offline restart
+        run: |
+          bash scripts/boot.sh "$IMAGE:$VERSION"
+          bash scripts/boot.sh "$IMAGE:$VERSION" beta
+      - name: Save tested image and audio
+        run: |
+          mkdir release
+          docker save -o release/image.tar "$IMAGE:$VERSION"
+          if [[ $ARCH == amd64 ]]; then
+            mkdir release/audio
+            cp samples/*-0.wav release/audio/
+          fi
+          docker run --rm --network none -i --entrypoint python "$IMAGE:$VERSION" -c '
+          import silero_stress, sys
+          stress = silero_stress.load_accentor()
+          for line in sys.stdin:
+              print(stress(line.strip()))' < tests/phrases.txt > release/stress.txt
+          test -s release/stress.txt
+          cp samples/memory.md release/
+          awk '/^## / && ++n==2 {exit} {print}' pulsar/CHANGELOG.md > release/changes.md
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: tested-${{ matrix.arch }}
+          path: release/
+          retention-days: 2
+          compression-level: 1
+          if-no-files-found: error
+  stage:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Publish tested beta only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REV: ${{ github.sha }}
+          BASE: d4dea04ea34a3361d7bd338f73bb767b26d6d19c
+          EXPECTED_BETA: 0de26e16392cca1f536f2643239167be5d1a3453
+          BETA_ONLY: 'true'
+        run: |
+          export VERSION=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/commits/main" --jq .sha)" = "$BASE"
+          test "$(gh api "$api/commits/candidates/modular-frontend-web" --jq .sha)" = "$REV"
+          test "$(gh api "$api/commits/$REV" --jq '.parents[].sha')" = "$BASE"
+          previous=$(gh api "$api/contents/beta.json?ref=beta" --jq .content | base64 -d | jq -r .revision)
+          [[ "$previous" == "$EXPECTED_BETA" || "$previous" == "$REV" ]]
+          for arch in amd64 arm64; do
+            gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
+          done
+          GITHUB_SHA="$BASE" bash scripts/stage.sh

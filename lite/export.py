@@ -110,8 +110,11 @@ def context(module):
 
 def frontend():
     # Keep packaged Python rules verbatim except for tensor call sites.
-    root = "silero_stress-v1.5-public/"
     with zipfile.ZipFile(Path(silero_stress.__file__).parent / "data/accentor.pt") as z:
+        roots=[n[:-len("models/model.py")] for n in z.namelist()
+               if n.endswith("/models/model.py") and "/.data/" not in n]
+        if len(roots)!=1: raise ValueError("Silero package layout changed")
+        root=roots[0]
         parts = ["import re, collections, unicodedata, json, os"]
         for file in [
             "custom_tokenizers/bert_tokenizer",
@@ -181,4 +184,9 @@ del (
     t.ids_to_tokens,
     t.wordpiece_tokenizer.vocab,
 )
-(out / "rules.bin").write_bytes(pickle.dumps(a, protocol=5))
+
+
+# Store independent adapter objects. Models themselves are opened only by the
+# selected stage, and the same Accent session serves both heads when requested.
+(out / "accent-rules.bin").write_bytes(pickle.dumps(a.accentor, protocol=5))
+(out / "homograph-rules.bin").write_bytes(pickle.dumps(a.homosolver, protocol=5))

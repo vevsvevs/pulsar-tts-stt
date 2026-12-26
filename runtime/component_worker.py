@@ -1,0 +1,99 @@
+"""Private Unix-socket workers. Keep inference imports out of the gateway."""
+
+import asyncio
+import ctypes
+import os
+import signal
+import sys
+from pathlib import Path
+
+
+def tts(socket, argv):
+    import output_mode
+    import run
+    import settings
+
+    cfg = settings.load()
+    threads = cfg['threads']
+    shared = '--prepared' in argv
+    output_mode.activate(cfg.get('mode', output_mode.ORIGINAL), threads)
+    if argv and argv[0] == 'GigaEdge':
+        from gigaedge_models import prepare
+        from gigaedge_tts import serve
+        folder = prepare('tts', acoustic_only=shared) / 'model'
+        asyncio.run(serve(socket, folder, threads, 'GigaEdge · женский', prepared=shared))
+    else:
+        if not Path('/tmp/pulsar-alisa-ready').is_file():
+            from boot import install
+            install()
+        run.main(uri='unix://' + socket, prepared=shared)
+
+
+
+def frontend(socket):
+    import settings
+    from frontend_pipeline import Pipeline, serve
+    cfg = settings.load()
+    from frontend_contract import needs_fork
+    if needs_fork(cfg):
+        from boot import install_frontend
+        install_frontend()
+    asyncio.run(serve(socket, Pipeline(cfg)))
+
+
+async def stt(socket, argv):
+    from recognition import Engine, with_stt
+    from settings import load
+    from wyoming.server import AsyncEventHandler, AsyncServer
+
+    label, folder, count = argv
+    cfg = load()
+    from model_ready import mark_model_ready
+
+    class MeasuredEngine(Engine):
+        def load(self):
+            first = self.model is None
+            super().load()
+            if first and self.model is not None:
+                mark_model_ready(socket)
+
+    engine = MeasuredEngine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []))
+
+    class Base(AsyncEventHandler):
+        async def handle_event(self, event):
+            return False
+
+    await AsyncServer.from_uri('unix://' + socket).run(with_stt(Base, engine))
+
+
+def install_idle_trim():
+    # The gateway signals only an idle worker after its lease expires.
+    # Python executes this handler on the main thread, not in libc's
+    # asynchronous signal context. malloc_trim releases only free heap pages;
+    # inference sessions and live buffers remain allocated.
+    trim = getattr(ctypes.CDLL(None), 'malloc_trim', None)
+    if trim is not None:
+        trim.argtypes = [ctypes.c_size_t]
+        trim.restype = ctypes.c_int
+    def release(_signal, _frame):
+        if trim is not None:
+            trim(0)
+    signal.signal(signal.SIGUSR1, release)
+
+
+if __name__ == '__main__':
+    kind, socket, *args = sys.argv[1:]
+    if kind == 'stt' or (kind == 'tts' and args[:1] != ['GigaEdge']):
+        install_idle_trim()
+    if kind == 'tts':
+        tts(socket, args)
+    elif kind == 'frontend':
+        frontend(socket)
+    elif kind == 'stt':
+        asyncio.run(stt(socket, args))
+    elif kind == 'conversation':
+        from gigaedge_conversation import serve
+        folder, threads = args
+        asyncio.run(serve(socket, folder, int(threads)))
+    else:
+        sys.exit('Unknown model worker')
