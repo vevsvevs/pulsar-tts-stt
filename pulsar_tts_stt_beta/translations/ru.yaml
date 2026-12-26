@@ -35,12 +35,18 @@ configuration:
         description: Например, «Roborock».
   conversation:
     name: Включить разговорный агент · Pulsar Conversation
-    description: Локальная модель GigaEdge. Подключается автоматически и управляет только сущностями, доступными Assist. Не открывайте порт Wyoming для внешних клиентов.
+    description: Локальная модель GigaEdge. По умолчанию подключается через Supervisor. Управляет только сущностями, доступными Assist. Не открывайте порт Wyoming для внешних клиентов.
   conversation_threads:
     name: Потоки процессора разговорного агента
     description: От 1 до 16.
   conversation_idle:
     name: Выгружать разговорный агент после простоя, мин
     description: 0 — оставить модель в памяти; 1–1440 — минут до выгрузки.
+  ha_url:
+    name: Адрес Home Assistant (необязательно)
+    description: Оставьте пустым вместе с токеном для автоматического подключения через Supervisor. Для прямого подключения укажите полный адрес Core.
+  ha_token:
+    name: Токен Home Assistant (необязательно)
+    description: Долгосрочный токен администратора для прямого подключения. Не нужен при использовании Supervisor.
 network:
   10200/tcp: "Wyoming для внешних клиентов TTS/STT. Не открывайте при включённом разговорном агенте: Wyoming не имеет авторизации."
