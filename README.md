@@ -22,4 +22,4 @@
 Особая благодарность [Morvex885 и проекту Pulsar Voices](https://github.com/Morvex885/pulsar-voices) за создание модели голоса Alisa, а также всем авторам и участникам проектов, благодаря которым стала возможна локальная работа с русской речью.
 
 [Репозиторий проекта](https://github.com/vevsvevs/pulsar-tts-stt) · [Примеры звучания](https://github.com/vevsvevs/pulsar-tts-stt/releases/latest/download/Audio.zip) · [Лицензии](https://github.com/vevsvevs/pulsar-tts-stt/blob/main/THIRD_PARTY_NOTICES)
-[Исходный код](https://github.com/vevsvevs/pulsar-tts-stt/tree/0de26e16392cca1f536f2643239167be5d1a3453)
+[Исходный код](https://github.com/vevsvevs/pulsar-tts-stt/tree/2bf397e4ba8bd0d65ed56c85985267cc6d594901)
