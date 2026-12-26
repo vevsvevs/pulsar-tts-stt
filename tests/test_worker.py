@@ -1,0 +1,114 @@
+"""Timer and state tests without depending on Unix sockets or neural weights."""
+
+import asyncio
+import tempfile
+import signal
+import unittest
+from unittest.mock import AsyncMock, Mock
+
+from worker import Worker
+
+
+class TimerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_idle_lease_and_cancel(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker = Worker('tts', 'Alisa', root, .03)
+            writer = Mock()
+            writer.wait_closed = AsyncMock()
+            worker._connect = AsyncMock(return_value=(object(), writer))
+            proc = Mock(pid=42, returncode=None)
+            worker.process = proc
+            worker.ready = True
+            async def stop():
+                worker.process = None
+                worker.ready = False
+            worker._stop = AsyncMock(side_effect=stop)
+            async with worker.connection():
+                await asyncio.sleep(.06)
+                self.assertEqual(worker.active, 1)
+                worker._stop.assert_not_called()
+            self.assertEqual(worker.active, 0)
+            self.assertIsNotNone(worker.deadline)
+            async with worker.connection():
+                await asyncio.sleep(.06)
+                worker._stop.assert_not_called()
+            await asyncio.sleep(.08)
+            worker._stop.assert_awaited_once()
+            self.assertEqual(worker.status()['state'], 'unloaded')
+
+    async def test_memory_visible_until_process_terminates(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker = Worker('tts', 'Alisa', root, 1)
+            ended = asyncio.Event()
+            proc = Mock(pid=42, returncode=None)
+            proc.wait = AsyncMock(side_effect=ended.wait)
+            worker.process = proc
+            worker.ready = True
+            task = asyncio.create_task(worker._stop())
+            await asyncio.sleep(0)
+            self.assertEqual(worker.status()['state'], 'unloading')
+            self.assertEqual(worker.pid, 42)
+            ended.set()
+            await task
+            self.assertEqual(worker.status()['state'], 'unloaded')
+            self.assertIsNone(worker.pid)
+
+    async def test_zero_idle(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker = Worker('stt', 'GigaAM', root, 0)
+            writer = Mock()
+            writer.wait_closed = AsyncMock()
+            worker._connect = AsyncMock(return_value=(object(), writer))
+            worker.process = Mock(pid=42, returncode=None)
+            worker.ready = True
+            async with worker.connection():
+                pass
+            self.assertIsNone(worker.timer)
+            self.assertEqual(worker.status()['state'], 'idle')
+            worker._cancel_timer()
+
+    async def test_trim_idle_only_without_unloading(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker = Worker('tts', 'Alisa', root, 0)
+            worker.TRIM_DELAY = .02
+            worker.TRIM_INTERVAL = .10
+            writer = Mock()
+            writer.wait_closed = AsyncMock()
+            worker._connect = AsyncMock(return_value=(object(), writer))
+            proc = Mock(pid=42, returncode=None)
+            worker.process = proc
+            worker.ready = True
+            async with worker.connection():
+                await asyncio.sleep(.04)
+                proc.send_signal.assert_not_called()
+            async with worker.connection():
+                await asyncio.sleep(.04)
+                proc.send_signal.assert_not_called()
+            await asyncio.sleep(.06)
+            proc.send_signal.assert_called_once_with(signal.SIGUSR1)
+            self.assertEqual(worker.status()['state'], 'idle')
+            async with worker.connection():
+                pass
+            await asyncio.sleep(.04)
+            proc.send_signal.assert_called_once_with(signal.SIGUSR1)
+            await asyncio.sleep(.08)
+            self.assertEqual(proc.send_signal.call_count, 2)
+            worker._cancel_timer()
+
+
+    async def test_native_workers_are_not_trimmed(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name, args in [('conversation', ()), ('tts', ('GigaEdge',))]:
+                worker = Worker(name, 'native', root, 0, args)
+                worker.TRIM_DELAY = .01
+                worker.ready = True
+                proc = Mock(pid=42, returncode=None)
+                worker.process = proc
+                worker._schedule()
+                await asyncio.sleep(.03)
+                self.assertIsNone(worker.trim_timer)
+                proc.send_signal.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()
