@@ -12,10 +12,7 @@ sources_dir=$native_dir/../../build/sources
 
 (
     cd -- "$sources_dir"
-    sha256sum --check <<'EOF'
-a7045b7ef4268d1088047c20a69ae447b552e579dacb42d3dc18f53576aa54ce  piper.tar.gz
-7d8ebd78201923a443245362a928999977d1721c3eeba596eafc6ea8db7e243c  espeak.tar.gz
-EOF
+    python -c 'import json,sys; p=json.load(open(sys.argv[1])); print("\n".join(p[n]["sha"]+"  "+n+".tar.gz" for n in ("piper","espeak")))' "$native_dir/../../lite/sources.json" | sha256sum --check
 )
 
 work=$(mktemp -d)

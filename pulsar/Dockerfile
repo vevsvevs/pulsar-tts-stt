@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 ARG TARGETARCH
-FROM mirror.gcr.io/library/python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS python
+ARG PYTHON_BASE=mirror.gcr.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM ${PYTHON_BASE} AS python
 
 FROM python AS builder
 ARG TARGETARCH
@@ -10,8 +11,10 @@ COPY requirements/ requirements/
 RUN python -m pip install --require-hashes -r requirements/build.lock && \
     python -m pip install --prefix /stage --no-compile --ignore-installed --no-build-isolation \
     --require-hashes -r "requirements/runtime-${TARGETARCH}.lock"
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential patch libsonic-dev
+ARG APT_FINGERPRINT
+RUN echo "$APT_FINGERPRINT" >/dev/null && apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends build-essential patch libsonic-dev
 COPY runtime/native/ runtime/native/
+COPY lite/sources.json lite/sources.json
 COPY build/sources/piper.tar.gz build/sources/espeak.tar.gz build/sources/
 RUN --network=none set -eu; dest=/stage/lib/python3.12/site-packages/piper; \
     if [ -d "$dest"_tts ]; then test -f "$(find "$dest"_tts -name 'espeakbridge*.so' -print -quit)"; else rm "$dest"/espeakbridge*.so; CMAKE_BUILD_PARALLEL_LEVEL=4 sh runtime/native/build.sh "$dest"; fi
@@ -34,7 +37,7 @@ ARG TARGETARCH
 RUN case "$TARGETARCH/$HASS_ARCH" in amd64/amd64|arm64/aarch64) true ;; *) exit 1 ;; esac
 LABEL io.hass.arch="${HASS_ARCH}" io.hass.type="app" io.hass.version="${VERSION}" \
     org.opencontainers.image.title="Pulsar TTS/STT" \
-    org.opencontainers.image.description="Local Alisa TTS and optional GigaAM v3 STT over Wyoming" \
+    org.opencontainers.image.description="Local Alisa / GigaEdge TTS, GigaAM v3/v4 STT and optional GigaEdge Conversation over Wyoming" \
     org.opencontainers.image.source="https://github.com/vevsvevs/pulsar-tts-stt" \
     org.opencontainers.image.version="${VERSION}" org.opencontainers.image.revision="${REVISION}"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app:/opt/stress OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2 HOME=/tmp
@@ -53,15 +56,24 @@ RUN --network=none python lite/fix_ipa.py && python -W error::SyntaxWarning -c "
 RUN --network=none grep -Fx "version: \"$VERSION\"" config.yaml && test -n "$REVISION" && \
     dpkg-query -W -f='${binary:Package}\t${source:Package}\t${source:Version}\n' > debian-sources.tsv && \
     python -m pip check && python -m pip freeze --all > python-packages.txt
+ARG APT_FINGERPRINT
+RUN echo "$APT_FINGERPRINT" >/dev/null && apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends libcurl4 libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/* && dpkg-query -W -f='${binary:Package}\t${source:Package}\t${source:Version}\n' > debian-sources.tsv
+COPY build/gigaedge/pulsar-gigaedge-tts build/gigaedge/pulsar-gigaedge-conversation /usr/local/bin/
+COPY build/gigaedge/licenses/ /usr/share/doc/pulsar-tts-stt/licenses/gigaedge/
+COPY build/gigaedge/SHA256SUMS /usr/share/doc/pulsar-tts-stt/gigaedge-SHA256SUMS
+RUN --network=none cd /usr/local/bin && sha256sum -c /usr/share/doc/pulsar-tts-stt/gigaedge-SHA256SUMS && \
+    for name in pulsar-gigaedge-tts pulsar-gigaedge-conversation; do \
+       ldd "$name" | tee /tmp/gigaedge-ldd; ! grep -F "not found" /tmp/gigaedge-ldd; \
+    done && rm /tmp/gigaedge-ldd
 WORKDIR /app
-COPY runtime/*.py voices/alisa/manifest.json ./
+COPY runtime/*.py runtime/monitor.html runtime/gigaedge_models.json runtime/gigaam_catalog.json runtime/gigaedge_core.yaml voices/alisa/manifest.json ./
 COPY tools/prepare.py /tools/prepare.py
 COPY voices/alisa/manifest.json voices/alisa/SHA256SUMS voices/alisa/user.txt /voices/alisa/
-COPY lite/boot.py lite/cpu_threads.py lite/resampler.py lite/output_mode.py lite/flashsr.py lite/assets.py lite/sources.json build/flash.onnx ./
-RUN --network=none python -c "import json,hashlib,pathlib; assert hashlib.sha256(pathlib.Path('flash.onnx').read_bytes()).hexdigest()==json.load(open('sources.json'))['flashsr']['sha']" && \
+COPY lite/boot.py lite/cpu_threads.py lite/resampler.py lite/output_mode.py lite/assets.py lite/sources.json ./
+RUN --network=none \
     sed -n 's/^silero-stress==\([^ ]*\).*/\1/p' /usr/share/doc/pulsar-tts-stt/requirements/common.lock > stress.version && test -s stress.version
 RUN --network=none python /usr/share/doc/pulsar-tts-stt/lite/check_resampler.py && \
-    for mode in ORIGINAL RESAMPLE HYBRID; do \
+    for mode in ORIGINAL RESAMPLE; do \
       python -P -c 'import runpy; runpy.run_path("/usr/share/doc/pulsar-tts-stt/lite/check_output.py")' "$mode" || exit 1; \
     done
 RUN --network=none python -c "import importlib.util, silero_stress as s; assert importlib.util.find_spec('torch') is None; assert importlib.util.find_spec('nvidia') is None; assert s.load_accentor()('Домой.')"
