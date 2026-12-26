@@ -15,8 +15,7 @@ jobs:
       - run: |
           grep '^silero-stress==' requirements/common.lock > /tmp/stress.lock
           python -m pip download --only-binary=:all: --no-deps --require-hashes -r /tmp/stress.lock -d /tmp/stress
-          curl --fail --location --silent --show-error https://codeload.github.com/mitrokun/espeak-ng-data/tar.gz/397534d7f35c9abd83c850ccaabe1850e5d29ac -o /tmp/fork.tgz
-          echo '9c290dd694583b5a156140b9513063894f6608274a25f8074f0c3e8b8036bfea  /tmp/fork.tgz' | sha256sum -c
+          PYTHONPATH=tools python3 lite/fetch.py
           python - <<'PY'
           import io,zipfile,tarfile,pathlib
           wheel=next(pathlib.Path('/tmp/stress').glob('*.whl'))
@@ -26,7 +25,7 @@ jobs:
                       if name.endswith(('/models/model.py','/models/accentor.py','/models/homosolver.py')):
                           print('SOURCE',name,flush=True)
                           print(z.read(name).decode(),flush=True)
-          with tarfile.open('/tmp/fork.tgz','r:gz') as t:
+          with tarfile.open('build/sources/mitrokun.tar.gz','r:gz') as t:
               for m in t:
                   if m.name.endswith(tuple('/wyoming_piper_accent/2.0+/'+n for n in ('english_normalizer.py','russian_normalizer.py','homographs.py','vse_yoficator.py'))):
                       print('SOURCE',m.name,flush=True)
