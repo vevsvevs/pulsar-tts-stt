@@ -41,23 +41,28 @@ def information(tts, stt, conversation=None):
 
 
 class VoiceRouter:
-    """Only one TTS engine at a time; the two VITS speakers share one process."""
+    """One independent cache per engine family; zero retains both once used.
+
+    Global request lease still prevents interrupting a stream and respects
+    the selected total TTS CPU thread budget. No model loads during discovery.
+    """
     def __init__(self, directory, idle, default='Alisa', worker_factory=Worker):
         self.directory, self.idle, self.default = directory, idle, default
         self.factory = worker_factory
         self.lock = asyncio.Lock()
         self.label = default
         self.family = self._family(default)
-        self.worker = self._worker(self.family)
-        self.previous_requests = self.previous_failures = 0
+        self.workers = {family: self._worker(family) for family in ('Alisa', 'GigaEdge')}
+        self.labels = {'Alisa': 'Alisa', 'GigaEdge': 'GigaEdge'}
+        self.labels[self.family] = default
 
     @staticmethod
     def _family(label):
         return 'Alisa' if VOICES[label][1] is None else 'GigaEdge'
 
     def _worker(self, family):
-        return self.factory('tts', family, self.directory, self.idle,
-                            (family,), startup_timeout=600)
+        return self.factory('tts', family, self.directory, self.idle, (family,),
+                            startup_timeout=600, socket_id='tts-' + family.lower())
 
     def select(self, event):
         voice = event.data.get('voice') or {}
@@ -73,29 +78,39 @@ class VoiceRouter:
 
     @contextlib.asynccontextmanager
     async def route(self, label):
-        # Hold a lease throughout synthesis, including streamed audio. A new
-        # model must wait for the active request rather than terminate it.
         async with self.lock:
             family = self._family(label)
-            if family != self.family:
-                await self.worker.close()
-                self.previous_requests += self.worker.requests
-                self.previous_failures += self.worker.failures
-                self.worker = self._worker(family)
-                self.family = family
-            self.label = label
-            yield self.worker
+            # Each worker owns its own idle timer, including no timeout.
+            # A request to Alisa does not reset or end GigaEdge's lease.
+            self.family = family
+            self.label = self.labels[family] = label
+            yield self.workers[family]
 
     def status(self):
-        row = self.worker.status()
-        row.update(label=self.label, model_family=self.family,
-                   requests=row['requests'] + self.previous_requests,
-                   failures=row['failures'] + self.previous_failures)
+        models = {
+            family: dict(worker.status(), model_family=family, label=self.labels[family])
+            for family, worker in self.workers.items()
+        }
+        row = dict(models[self.family])
+        loaded = [m for m in models.values() if m['pid'] is not None]
+        if len(loaded) > 1:
+            row['label'] = 'Alisa + GigaEdge'
+        row.update(models=list(models.values()),
+                   active=sum(m['active'] for m in models.values()),
+                   requests=sum(m['requests'] for m in models.values()),
+                   failures=sum(m['failures'] for m in models.values()))
+        # Another cached engine may still be resident while the latest is
+        # unloaded (for example after an unsuccessful new load).
+        states = {m['state'] for m in models.values()}
+        for state in ('active', 'loading', 'unloading', 'idle', 'unloaded'):
+            if state in states:
+                row['state'] = state
+                break
         return row
 
     async def close(self):
         async with self.lock:
-            await self.worker.close()
+            await asyncio.gather(*(worker.close() for worker in self.workers.values()))
 
 
 async def proxy(worker, first, client_reader, client_writer):
@@ -216,7 +231,7 @@ class Gateway:
         await asyncio.gather(*(worker.close() for worker in self.workers.values()))
 
 
-async def serve(tts, tts_idle, stt, webui, supervised=False, tts_model='Alisa', conversation=None):
+async def serve(tts, tts_idle, stt, webui, supervised=False, tts_model='Alisa', conversation=None, supervisor_token=None):
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -232,7 +247,7 @@ async def serve(tts, tts_idle, stt, webui, supervised=False, tts_model='Alisa', 
         if conversation is not None:
             from conversation import program
             folder, threads, idle = conversation
-            workers['conversation'] = Worker('conversation', 'GigaEdge LLM', directory, idle, (folder, str(threads)))
+            workers['conversation'] = Worker('conversation', 'GigaEdge LLM', directory, idle, (folder, str(threads)), supervisor_token=supervisor_token)
             handle = program(os.getenv('PULSAR_CHANNEL') == 'beta')
         gateway = Gateway(workers, information(tts, stt, handle))
         server = await asyncio.start_server(gateway.handle, '0.0.0.0', 10200)

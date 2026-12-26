@@ -6,7 +6,7 @@ cp build/sources/mitrokun.tar.gz assets/sources/
 mkdir -p settings
 cp -r tests tests48
 sed -i 's/^PCM = (22050/PCM = (48000/' tests48/smoke.py
-modes=(lite resample48 hybrid)
+modes=(lite resample48)
 if [[ ${SKIP_REFERENCE:-false} != true ]]; then modes=(reference "${modes[@]}"); fi
 for kind in "${modes[@]}"; do
     tests=tests
@@ -14,15 +14,13 @@ for kind in "${modes[@]}"; do
     mode="Оригинал"
     expected="Pulsar TTS"
     if [[ $kind == reference ]]; then expected="$PREVIOUS_NAME"; fi
-    if [[ $kind == resample48 || $kind == hybrid ]]; then
+    if [[ $kind == resample48 ]]; then
         mode="Пересчёт · 48 000 Гц"
-        if [[ $kind == hybrid ]]; then mode="Гибрид FlashSR · 48 000 Гц"; fi
         tests=tests48
     fi
     if [[ $kind != reference ]]; then
         code=native
         if [[ $kind == resample48 ]]; then code=resample48; fi
-        if [[ $kind == hybrid ]]; then code=flashsr48; fi
         printf '{"threads":1,"mode":"%s"}\n' "$code" >settings/options.json
         options=(-v "$PWD/settings/options.json:/data/options.json:ro")
     fi

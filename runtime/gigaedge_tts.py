@@ -76,6 +76,18 @@ def handler_factory(engine):
         async def handle_event(self, event):
             try:
                 if Synthesize.is_type(event.type):
+                    if self.buffered is not None:
+                        # During streaming Home Assistant sends the assembled
+                        # Synthesize event for backwards compatibility before
+                        # SynthesizeStop. Chunks were already consumed.
+                        # A client sending only the final text still gets one
+                        # synthesis when it closes the stream.
+                        if self.total == 0:
+                            self.buffered = Synthesize.from_event(event).text
+                            self.total = len(self.buffered.encode("utf-8"))
+                            if self.total > MAX_TEXT:
+                                return await self.fail("text_too_long")
+                        return True
                     speaker = self.speaker_for(event)
                     data = Synthesize.from_event(event).text.encode("utf-8")
                     await engine.speak(data, self.write_event, speaker)

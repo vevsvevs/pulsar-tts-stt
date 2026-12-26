@@ -10,17 +10,21 @@ case "$arch" in
   aarch64) sdk_os=linux_aarch64 ;;
   *) exit 1 ;;
 esac
-test "$(git -C "$sdk" rev-parse HEAD)" = 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+SDK_REV=$(python3 -c 'import json; print(json.load(open("lite/update_sources.json"))["sdk"]["revision"])')
+BASE_IMAGE=$(python3 -c 'import json; x=json.load(open("lite/update_sources.json"))["python_base"]; print(x["tag"]+"@"+x["digest"])')
+SDK_CMAKE=$(python3 -c 'import json; print(json.load(open("lite/update_sources.json"))["native_cmake"])')
+test "$(git -C "$sdk" rev-parse HEAD)" = "$SDK_REV"
 mkdir -p "$out"
-docker run --rm -e "SDK_OS=$sdk_os" -v "$sdk:/sdk" -v "$PWD/native/gigaedge:/bridge:ro" -v "$out:/out" \
-  mirror.gcr.io/library/python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 \
+docker run --rm -e "SDK_OS=$sdk_os" -e SDK_REV="$SDK_REV" -e SDK_CMAKE="$SDK_CMAKE" -v "$sdk:/sdk" -v "$PWD/native/gigaedge:/bridge:ro" -v "$out:/out" \
+  "$BASE_IMAGE" \
   bash -euxo pipefail -c '
     apt-get update
+    apt-get -y upgrade
     apt-get install -y --no-install-recommends build-essential git curl ca-certificates ninja-build pkg-config autoconf automake libtool unzip zip xz-utils patch libssl-dev libcurl4-openssl-dev
-    python -m pip install --no-cache-dir cmake==3.31.6
+    python -m pip install --no-cache-dir "cmake==$SDK_CMAKE"
     git config --global --add safe.directory /sdk
     cd /sdk
-    test "$(git rev-parse HEAD)" = 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+    test "$(git rev-parse HEAD)" = "$SDK_REV"
     # GCC 12 ICE in KleidiAI on ARM64; generic ARMv8 kernels work on older HA hosts.
     # Generic x86 SIMD baseline also supports pre-AVX2 low-power devices.
     sed -i "s/-DGGML_CPU_KLEIDIAI=ON/-DGGML_CPU_KLEIDIAI=OFF/g; s/-DGGML_AVX=ON/-DGGML_AVX=OFF/g; s/-DGGML_AVX2=ON/-DGGML_AVX2=OFF/g; s/-DGGML_FMA=ON/-DGGML_FMA=OFF/g; s/-DGGML_F16C=ON/-DGGML_F16C=OFF/g" tools/dependencies/CMakeLists.txt

@@ -37,18 +37,41 @@ def weights_bytes(worker, row):
 
 def snapshot(workers):
     components = []
+    index = memory.process_index()
     for name in ('tts', 'stt', 'conversation'):
         worker = workers.get(name)
         if worker is None:
-            components.append(dict(name=name, state='disabled', pid=None, rss_bytes=0, pss_bytes=0, weights_bytes=None))
+            components.append(dict(name=name, state='disabled', pid=None,
+                                   **memory.process(None), process_count=0, weights_bytes=None))
+            continue
+        row = worker.status()
+        if name == 'tts' and 'models' in row:
+            for model in row['models']:
+                model.update(memory.tree(model['pid'], index))
+                model['weights_bytes'] = weights_bytes(worker, model)
+            # PSS adds across process trees without double-counting shared
+            # pages. If any PSS is unavailable expose RSS as fallback.
+            for field in (*memory.PROCESS_FIELDS, 'process_count'):
+                values = [m.get(field) for m in row['models']]
+                row[field] = sum(values) if all(v is not None for v in values) else None
+            sizes = [m['weights_bytes'] for m in row['models'] if m['weights_bytes'] is not None]
+            row['weights_bytes'] = sum(sizes) if sizes else None
         else:
-            row = worker.status()
-            row.update(memory.tree(row['pid']) if row['pid'] is not None else memory.process(None))
+            row.update(memory.tree(row['pid'], index))
             row['weights_bytes'] = weights_bytes(worker, row)
-            components.append(row)
+        components.append(row)
     gateway = memory.process(os.getpid())
+    # The TTS row already aggregates both worker trees. Never sum them again.
+    engines = {field: sum(row[field] for row in components)
+               if all(row[field] is not None for row in components) else None
+               for field in ('pss_bytes', 'rss_bytes')}
+    alisa = next((model for row in components for model in row.get('models', ())
+                  if model.get('model_family') == 'Alisa'), None)
+    auxiliary = {'name': 'Silero Stress', 'included_in': 'Alisa',
+                 'resident': bool(alisa and alisa['pid'] is not None)}
     return dict(timestamp=int(time.time()), uptime_seconds=round(time.monotonic() - START),
-                container=memory.container(), gateway=gateway, components=components)
+                container=memory.container(), gateway=gateway, engines=engines,
+                auxiliary=auxiliary, components=components)
 
 
 async def respond(writer, status, content_type, body):

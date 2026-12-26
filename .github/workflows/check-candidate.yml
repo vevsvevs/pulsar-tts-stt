@@ -33,13 +33,18 @@ jobs:
           python3 -m unittest discover -s tests -p test_archive.py
           PYTHONPATH=runtime python3 tests/cache_stt.py
           PYTHONPATH=runtime python3 tests/test_worker.py
+          PYTHONPATH=runtime python3 tests/test_ha_assist.py
           PYTHONPATH=tools python3 tests/test_gigaam_export.py
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
+      - id: pins
+        run: |
+          echo "sdk=$(jq -er .sdk.revision lite/update_sources.json)" >> "$GITHUB_OUTPUT"
+          echo "base=$(jq -er '.python_base.tag+"@"+.python_base.digest' lite/update_sources.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: salute-developers/giga-edge-sdk
-          ref: 2b6ffad3c4f07be7a1447f267c1e12009698c6eb
+          ref: ${{ steps.pins.outputs.sdk }}
           path: sdk
           persist-credentials: false
       - name: Native GigaEdge SDK bridges
@@ -64,7 +69,7 @@ jobs:
         run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
       - name: Disabled engines and monitor
         run: bash scripts/test-components.sh "$IMAGE:$VERSION"
-      - name: GigaEdge voices, output modes and virtual-house MCP
+      - name: GigaEdge voices, output modes and virtual-house Assist
         run: bash scripts/test-gigaedge.sh "$IMAGE:$VERSION" sdk/example/offline_assistant/virtual_house
       - name: Offline restart
         run: |

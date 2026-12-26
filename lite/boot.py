@@ -75,7 +75,7 @@ if __name__ == "__main__":
         import run
 
         mode = output_mode.resolve_mode(cfg.get("mode", output_mode.ORIGINAL))
-        if mode not in (output_mode.ORIGINAL, output_mode.RESAMPLE, output_mode.HYBRID):
+        if mode not in (output_mode.ORIGINAL, output_mode.RESAMPLE):
             sys.exit(f"Неизвестный режим {mode!r}")
         threads = run.threads(Path("/data/options.json"), os.environ)
         os.environ["TTS_THREADS"] = str(threads)
@@ -90,17 +90,18 @@ if __name__ == "__main__":
 
     conversation = None
     if config.boolean(cfg, "conversation", False):
-        from gigaedge_conversation import BINARY, settings as mcp_settings
+        from gigaedge_conversation import BINARY
+        from ha_assist import credential, check_private_port
         count = config.integer(cfg, "conversation_threads", 2, 1, 16)
         idle = config.integer(cfg, "conversation_idle", 1, 0, 1440)
         try:
-            mcp_settings(cfg)
+            check_private_port(credential())
             if not Path(BINARY).is_file():
                 raise FileNotFoundError("GigaEdge Conversation binary")
             folder = prepare_gigaedge("function_calling")
             conversation = (str(folder), count, idle*60)
-        except (OSError, ValueError, EOFError) as exc:
-            print("Pulsar Conversation · недоступен", type(exc).__name__)
+        except (OSError, ValueError, EOFError, KeyError, http.client.HTTPException) as exc:
+            print("Pulsar Conversation · недоступен: проверьте Supervisor и отключите внешний порт Wyoming", type(exc).__name__)
     else:
         print("Pulsar Conversation · выключен")
 
@@ -108,6 +109,8 @@ if __name__ == "__main__":
     from gateway import serve
 
     engine = recognition.configure(cfg)
-    supervised = bool(os.environ.get("SUPERVISOR_TOKEN"))
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    supervised = bool(token)
     discover()
-    asyncio.run(serve(tts, tts_idle, engine, webui, supervised, tts_model, conversation))
+    asyncio.run(serve(tts, tts_idle, engine, webui, supervised, tts_model, conversation,
+                      supervisor_token=token if conversation else None))

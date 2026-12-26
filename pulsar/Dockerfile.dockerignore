@@ -24,7 +24,6 @@
 !pulsar/config.yaml
 !pulsar/Dockerfile
 
-!build/flash.onnx
 
 !lite/sources.json
 !runtime/gigaedge_models.json
@@ -34,3 +33,4 @@
 !build/gigaedge/SHA256SUMS
 !build/gigaedge/licenses/
 !build/gigaedge/licenses/**
+!runtime/gigaam_catalog.json

@@ -22,7 +22,7 @@ class DockerOptions(unittest.TestCase):
         for code, label in [
             ("native", output.ORIGINAL),
             ("resample48", output.RESAMPLE),
-            ("flashsr48", output.HYBRID),
+            ("flashsr48", output.RESAMPLE),
         ]:
             for value in (code, label):
                 self.assertEqual(output.resolve_mode(value), label)
@@ -40,7 +40,7 @@ class DockerOptions(unittest.TestCase):
                     self.assertEqual(engine.label, label)
                     prepare.assert_called_with("v3_" + code, True)
             for label, key in gigaam.MODELS.items():
-                if key.startswith("v4_"):
+                if not key.startswith("v3_"):
                     for value in (key, label):
                         engine = recognition.configure({"stt": True, "stt_model": value})
                         self.assertEqual(engine.label, label)

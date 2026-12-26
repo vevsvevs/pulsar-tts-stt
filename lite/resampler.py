@@ -46,4 +46,10 @@ def convert(pcm, rate=22050):
         rows = (count + up - 1) // up
         windows = frames[index[: rows * up]].reshape(rows, up, -1)
         y = np.einsum("ijk,jk->ij", windows, bank).ravel()[:count]
+        # Only GigaEdge uses 24 kHz. Preserve the waveform if a rare
+        # interpolation overshoot would exceed PCM16; leave Alisa unchanged.
+        if rate == 24000:
+            peak = float(np.max(np.abs(y)))
+            if peak > 32700:
+                y *= 32700 / peak
         yield np.clip(np.rint(y), -32768, 32767).astype("<i2").tobytes()

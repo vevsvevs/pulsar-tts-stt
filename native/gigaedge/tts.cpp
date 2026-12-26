@@ -37,10 +37,19 @@ bool ReadU32(uint32_t& value) {
 }
 void Audio(const std::vector<float>& chunk) {
   if (chunk.size()>24000*10) throw std::runtime_error("oversized chunk");
-  std::vector<unsigned char> bytes; bytes.reserve(chunk.size()*2);
+  // GigaEdge is much quieter than Alisa. Increase the previous gain by 35% (about +10.6 dB total), using one
+  // gain for the whole native chunk, with headroom for 48 kHz resampling.
+  // Never hard-clip individual samples or amplify silence/noise to full scale.
+  float peak=0.f;
   for (float f:chunk) {
     if (!std::isfinite(f)) throw std::runtime_error("invalid sample");
-    const auto sample=static_cast<int16_t>(std::lround(std::clamp(f,-1.f,1.f)*32767.f));
+    peak=std::max(peak,std::abs(f));
+  }
+  constexpr float kGain=3.39104664f, kCeiling=0.85f;
+  const float gain=peak>0.f ? std::min(kGain,kCeiling/peak) : kGain;
+  std::vector<unsigned char> bytes; bytes.reserve(chunk.size()*2);
+  for (float f:chunk) {
+    const auto sample=static_cast<int16_t>(std::lround(f*gain*32767.f));
     auto u=static_cast<uint16_t>(sample);
     bytes.push_back(static_cast<unsigned char>(u)); bytes.push_back(static_cast<unsigned char>(u>>8));
   }

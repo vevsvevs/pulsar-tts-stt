@@ -18,12 +18,19 @@ from pathlib import Path
 
 GIGAAM_REV = '323ca6982c2238f9a7dd728e769dce09e1bcb908'
 ONNX_ASR_REV = 'caa76298c5e42c970feabffb27dbfb39d103944a'
-VARIANTS = {
-    'v4_ctc': ('v4_ctc', 'v4_ctc_vocab.txt', ('v4_ctc',)),
-    'v4_e2e_ctc': ('v4_ctc', 'v4_ctc_e2e_vocab.txt', ('v4_ctc',)),
-    'v4_rnnt': ('v4_rnnt', 'v4_rnnt_vocab.txt', ('v4_rnnt_encoder', 'v4_rnnt_decoder', 'v4_rnnt_joint')),
-    'v4_e2e_rnnt': ('v4_rnnt', 'v4_rnnt_e2e_vocab.txt', ('v4_rnnt_encoder', 'v4_rnnt_e2e_decoder', 'v4_rnnt_e2e_joint')),
-}
+def variants(generation=4):
+    if not isinstance(generation, int) or not 4 <= generation <= 99:
+        raise ValueError("Unsupported GigaAM generation")
+    c, r = f"v{generation}_ctc", f"v{generation}_rnnt"
+    return {
+        c: (c, c+"_vocab.txt", (c,)),
+        f"v{generation}_e2e_ctc": (c, c+"_e2e_vocab.txt", (c,)),
+        r: (r, r+"_vocab.txt", (r+"_encoder", r+"_decoder", r+"_joint")),
+        f"v{generation}_e2e_rnnt": (r, r+"_e2e_vocab.txt", (r+"_encoder", r+"_e2e_decoder", r+"_e2e_joint")),
+    }
+
+
+VARIANTS = variants()
 
 
 def words(text):
@@ -70,9 +77,11 @@ def verified_source(path, revision):
     return path
 
 
-def export(output, corpus, gigaam_source, wrapper_source):
-    gigaam_source = verified_source(gigaam_source, GIGAAM_REV)
-    wrapper_source = verified_source(wrapper_source, ONNX_ASR_REV)
+def export(output, corpus, gigaam_source, wrapper_source, generation=4,
+           gigaam_revision=GIGAAM_REV, wrapper_revision=ONNX_ASR_REV, onnx_asr_version="0.13.0"):
+    selected = variants(generation)
+    gigaam_source = verified_source(gigaam_source, gigaam_revision)
+    wrapper_source = verified_source(wrapper_source, wrapper_revision)
     sys.path[:0] = [str(gigaam_source), str(wrapper_source)]
     license_path = gigaam_source / 'LICENSE'
 
@@ -88,8 +97,8 @@ def export(output, corpus, gigaam_source, wrapper_source):
 
     if output.exists():
         raise FileExistsError(output)
-    if importlib.metadata.version('onnx-asr') != '0.13.0':
-        raise RuntimeError('The exporter must match onnx-asr 0.13.0 in the runtime image')
+    if importlib.metadata.version('onnx-asr') != onnx_asr_version:
+        raise RuntimeError('The exporter must match onnx-asr in the candidate runtime image')
     if not license_path.is_file():
         raise FileNotFoundError(license_path)
     rows = json.loads(corpus.read_text(encoding='utf-8'))
@@ -114,7 +123,7 @@ def export(output, corpus, gigaam_source, wrapper_source):
     opts.enable_mem_pattern = False
     out = output.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
-    manifest = dict(gigaam_revision=GIGAAM_REV, onnx_asr_revision=ONNX_ASR_REV,
+    manifest = dict(generation=generation, gigaam_revision=gigaam_revision, onnx_asr_revision=wrapper_revision,
                     corpus_sha256=hash_file(corpus),
                     corpus_audio_sha256={row['wav']: hash_file((corpus.parent / row['wav']).resolve()) for row in rows},
                     packages={n: importlib.metadata.version(n) for n in ('torch', 'onnx', 'onnxruntime', 'onnx-asr')},
@@ -123,7 +132,7 @@ def export(output, corpus, gigaam_source, wrapper_source):
         work = Path(tmp)
         final = work / 'checked'
         final.mkdir()
-        for base in ('v4_ctc', 'v4_rnnt'):
+        for base in (f'v{generation}_ctc', f'v{generation}_rnnt'):
             graphs = work / base
             wrapper = GigaamASR(base, device='cpu')
             wrapper.export(graphs)
@@ -132,7 +141,7 @@ def export(output, corpus, gigaam_source, wrapper_source):
             for graph in sorted(graphs.glob('*.onnx')):
                 quantize_dynamic(str(graph), str(graph.with_suffix('.int8.onnx')),
                                  weight_type=QuantType.QInt8, op_types_to_quantize=['MatMul', 'Gemm'])
-            for key, (family, vocab, parts) in VARIANTS.items():
+            for key, (family, vocab, parts) in selected.items():
                 if family != base:
                     continue
                 model = 'gigaam-' + key.replace('_', '-')
@@ -164,5 +173,10 @@ if __name__ == '__main__':
     parser.add_argument('--corpus', type=Path, required=True, help='JSON list: wav (relative path), text (spoken words)')
     parser.add_argument('--gigaam-source', type=Path, required=True)
     parser.add_argument('--wrapper-source', type=Path, required=True)
+    parser.add_argument('--generation', type=int, default=4)
+    parser.add_argument('--gigaam-revision', default=GIGAAM_REV)
+    parser.add_argument('--wrapper-revision', default=ONNX_ASR_REV)
+    parser.add_argument('--onnx-asr-version', default='0.13.0')
     args = parser.parse_args()
-    export(args.output, args.corpus, args.gigaam_source, args.wrapper_source)
+    export(args.output, args.corpus, args.gigaam_source, args.wrapper_source, args.generation,
+           args.gigaam_revision, args.wrapper_revision, args.onnx_asr_version)

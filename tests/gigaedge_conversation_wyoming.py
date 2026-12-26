@@ -12,59 +12,51 @@ from wyoming.client import AsyncTcpClient
 from wyoming.handle import Handled
 from wyoming.info import Describe, Info
 
-sys.path.insert(0, '/fixture')
-import house
-
-
-class AuthHandler(house.Handler):
-    def do_POST(self):
-        if self.headers.get('Authorization') != 'Bearer pulsar-test':
-            self.reply(401)
-            return
-        super().do_POST()
-
-
 async def request():
     async with AsyncTcpClient('127.0.0.1', 10200) as c:
         await c.write_event(Describe().event())
         info = Info.from_event(await c.read_event())
         assert len(info.handle) == 1 and info.handle[0].supports_home_control
         assert not info.tts and not info.asr
-        await c.write_event(Transcript(text='Включи свет в ванной.', language='ru',
-                                       context={'conversation_id': 'ci-dialogue'}).event())
+        await c.write_event(Transcript(text='Включи свет.', language='ru',
+                                       context={'conversation_id': 'ci-dialogue', 'satellite_id': 'assist_satellite.bath'}).event())
         event = await c.read_event()
         assert Handled.is_type(event.type), event
         print(Handled.from_event(event))
 
 
 def state():
-    with urllib.request.urlopen('http://127.0.0.1:8099/api/status') as r:
-        return next(x for x in json.load(r)['components'] if x['name'] == 'conversation')
+    with urllib.request.urlopen('http://127.0.0.1/test/state', timeout=5) as r:
+        return json.load(r)
+
+
+def worker_running():
+    for path in Path('/proc').glob('[0-9]*/cmdline'):
+        try:
+            args = path.read_bytes().split(b'\0')
+            if b'component_worker' in args and b'conversation' in args:
+                return True
+        except OSError:
+            pass
+    return False
 
 
 async def main():
-    virtual = house.House(Path('/fixture/houses'), 'lake_house')
-    AuthHandler.house = virtual
-    srv = ThreadingHTTPServer(('127.0.0.1', 8124), AuthHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        assert virtual.values['light_2']['on_off'] is False
-        await request()
-        assert virtual.values['light_2']['on_off']
-        assert state()['rss_bytes'] > 0
-        for _ in range(75):
-            if state()['state'] == 'unloaded':
-                break
-            await asyncio.sleep(1)
-        else:
-            raise TimeoutError('Conversation worker not unloaded')
-        virtual.reset()
-        await request()
-        assert virtual.values['light_2']['on_off']
-        print('Wyoming conversation, idle and restart OK')
-    finally:
-        srv.shutdown()
-        srv.server_close()
+    assert state()['light_2']['on_off'] is False
+    await request()
+    assert state()['light_2']['on_off']
+    assert worker_running()
+    for _ in range(75):
+        if not worker_running():
+            break
+        await asyncio.sleep(1)
+    else:
+        raise TimeoutError('Conversation worker not unloaded')
+    with urllib.request.urlopen(urllib.request.Request('http://127.0.0.1/test/reset', data=b'{}'), timeout=5) as r:
+        assert r.status == 200
+    await request()
+    assert state()['light_2']['on_off']
+    print('Wyoming native Assist, idle and restart OK')
 
 if __name__ == '__main__':
     asyncio.run(asyncio.wait_for(main(), 420))

@@ -1,10 +1,12 @@
-"""Actual private engines, model caches, and one authorized virtual-house MCP action.
+"""Actual private engines, model caches, and authorized virtual-house Assist actions.
 
 Run in the built image with the pinned SDK fixture mounted at /fixture.
 Never connect tests to the user's Home Assistant.
 """
 import asyncio
 import hashlib
+import math
+from array import array
 import os
 import threading
 from http.server import ThreadingHTTPServer
@@ -32,47 +34,36 @@ async def synthesize(folder, label):
     try:
         await engine.speak('Проверь, пожалуйста, включён ли свет в доме.'.encode(), write)
         assert 24000 < len(audio) < 24000*2*30 and any(audio)
-        print(label, len(audio), hashlib.sha256(audio).hexdigest())
+        samples = array('h', audio)
+        peak = max(map(abs, samples))
+        rms = math.sqrt(sum(x*x for x in samples)/len(samples))
+        assert 0 < peak <= 27854, peak
+        print(label, len(audio), hashlib.sha256(audio).hexdigest(),
+              'peak dBFS', round(20*math.log10(peak/32768),1),
+              'RMS dBFS', round(20*math.log10(rms/32768),1))
         return bytes(audio)
     finally:
         await engine.bridge.close()
 
 
 async def conversation(folder):
-    import sys
-
-    sys.path.insert(0, '/fixture')
-    import house
-
-    class AuthHandler(house.Handler):
-        def do_POST(self):
-            if self.headers.get('Authorization') != 'Bearer pulsar-test':
-                self.reply(401)
-                return
-            super().do_POST()
-
-    virtual = house.House(Path('/fixture/houses'), 'lake_house')
-    AuthHandler.house = virtual
-    srv = ThreadingHTTPServer(('127.0.0.1', 0), AuthHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    backend = Backend(folder, 2, {
-        'ha_mcp_url': f'http://127.0.0.1:{srv.server_port}/api/mcp/assist',
-        'ha_mcp_token': 'pulsar-test',
-        'conversation_room': 'Кухня',
-    })
+    from virtual_ha import VirtualAPI
+    api = VirtualAPI()
+    virtual = api.house
+    backend = Backend(folder, 2, api=api)
     try:
         assert virtual.values['light_2']['on_off'] is False
-        result = await backend.ask('Включи свет в ванной.', {'conversation_id': 'one'})
+        result = await backend.ask('Включи свет.', {'conversation_id': 'one', 'device_id':'voice-bath'})
         print('virtual house reply', result)
         assert result.handled and virtual.values['light_2']['on_off'] is True
-        result = await backend.ask('Выключи свет в ванной.', {'conversation_id': 'two'})
+        pid = backend.bridge.process.pid
+        result = await backend.ask('Выключи свет в ванной.', {'conversation_id': 'two', 'device_id':'voice-other'})
+        assert backend.bridge.process.pid == pid
         print('virtual house reply', result)
         assert result.handled and virtual.values['light_2']['on_off'] is False
         assert virtual.values['light_0']['on_off'] is True and virtual.values['light_1']['on_off'] is True
     finally:
         await backend.close()
-        srv.shutdown()
-        srv.server_close()
 
 
 async def main():

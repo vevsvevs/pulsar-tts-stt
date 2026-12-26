@@ -11,15 +11,22 @@ docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$i
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_voice_routing.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_worker.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_conversation.py
-codes=(ctc e2e_ctc rnnt e2e_rnnt 'GigaAM v3 E2E RNN-T' v4_ctc v4_e2e_ctc v4_rnnt v4_e2e_rnnt 'GigaAM v4 E2E RNN-T')
-index=0
-for label in "GigaAM v3 CTC" "GigaAM v3 E2E CTC" "GigaAM v3 RNN-T" "GigaAM v3 E2E RNN-T" "GigaAM v3 E2E RNN-T" "GigaAM v4 CTC" "GigaAM v4 E2E CTC" "GigaAM v4 RNN-T" "GigaAM v4 E2E RNN-T" "GigaAM v4 E2E RNN-T"; do
-  index=$((index+1))
+# The runtime catalogue is the test matrix; new generations automatically
+# get all four variants and a repeated offline/cache-unload run.
+mapfile -t cases < <(PYTHONPATH=runtime python3 -c '
+import gigaam
+entries=list(gigaam.MODELS.items())
+for i,(label,key) in enumerate(entries):
+    print(key+"|"+label+"|stable")
+    if i+1==len(entries) or entries[i+1][1].split("_",1)[0]!=key.split("_",1)[0]:
+        print(key+"|"+label+"|beta")
+')
+for entry in "${cases[@]}"; do
+  IFS="|" read -r code label channel <<< "$entry"
   net=bridge
-  channel=stable
   expected="Pulsar TTS"
-  if [[ $index == 5 || $index == 10 ]]; then net=none; channel=beta; expected+=" Beta"; fi
-  printf '{"threads":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"webui":true,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "${codes[index-1]}" > "$state/options.json"
+  if [[ $channel == beta ]]; then net=none; expected+=" Beta"; fi
+  printf '{"threads":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"webui":true,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "$code" > "$state/options.json"
   cid=$(docker run -d --memory=1500m --network "$net" -v "$state:/data" -v "$state/config:/config:ro" -e CHECK_REPLACEMENTS=1 -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" \
     -e "PULSAR_CHANNEL=$channel" -e "EXPECTED_TTS=$expected" -e "CHECK_MODEL=$label" "$image")
   trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
@@ -38,7 +45,7 @@ else: raise TimeoutError()'
   docker exec "$cid" python /tests/stt.py
   after=$(rss)
   echo "STT $label · RSS $before -> $after MiB"
-  if [[ $index == 5 || $index == 10 ]]; then
+  if [[ $channel == beta ]]; then
     docker exec "$cid" python /tests/smoke.py --timeout 60
     echo "RSS TTS + STT $(rss) MiB"
     for _ in {1..70}; do

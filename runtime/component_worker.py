@@ -1,7 +1,9 @@
 """Private Unix-socket workers. Keep inference imports out of the gateway."""
 
 import asyncio
+import ctypes
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -43,16 +45,32 @@ async def stt(socket, argv):
     await AsyncServer.from_uri('unix://' + socket).run(with_stt(Base, engine))
 
 
+def install_idle_trim():
+    # The gateway signals only an idle worker after its lease expires.
+    # Python executes this handler on the main thread, not in libc's
+    # asynchronous signal context. malloc_trim releases only free heap pages;
+    # inference sessions and live buffers remain allocated.
+    trim = getattr(ctypes.CDLL(None), 'malloc_trim', None)
+    if trim is not None:
+        trim.argtypes = [ctypes.c_size_t]
+        trim.restype = ctypes.c_int
+    def release(_signal, _frame):
+        if trim is not None:
+            trim(0)
+    signal.signal(signal.SIGUSR1, release)
+
+
 if __name__ == '__main__':
     kind, socket, *args = sys.argv[1:]
+    if kind == 'stt' or (kind == 'tts' and args[:1] != ['GigaEdge']):
+        install_idle_trim()
     if kind == 'tts':
         tts(socket, args)
     elif kind == 'stt':
         asyncio.run(stt(socket, args))
     elif kind == 'conversation':
         from gigaedge_conversation import serve
-        from settings import load
         folder, threads = args
-        asyncio.run(serve(socket, folder, int(threads), load()))
+        asyncio.run(serve(socket, folder, int(threads)))
     else:
         sys.exit('Unknown model worker')

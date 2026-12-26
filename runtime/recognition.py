@@ -49,7 +49,7 @@ class Engine:
         if not Info.is_type(event.type):
             return event
         info = Info.from_event(event)
-        version = self.key[1]
+        version = self.key.split("_", 1)[0].removeprefix("v")
         model = AsrModel(
             name=self.label,
             description=self.label + " INT8",
@@ -57,7 +57,7 @@ class Engine:
             installed=True,
             languages=["ru"],
             attribution=Attribution(
-                name="GigaChat Team", url=("https://github.com/salute-developers/GigaAM" if version == "4" else "https://huggingface.co/istupakov/gigaam-v3-onnx")
+                name="GigaChat Team", url=("https://github.com/salute-developers/GigaAM" if version != "3" else "https://huggingface.co/istupakov/gigaam-v3-onnx")
             ),
         )
         info.asr = [

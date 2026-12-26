@@ -57,7 +57,7 @@ void Reply(uint32_t status, std::string text) {
   if(fwrite(text.data(),1,text.size(),protocol)!=text.size()) throw std::runtime_error("protocol closed");
   Finish();
 }
-void Configure(const std::filesystem::path& dir, int threads, const std::string& room) {
+void Configure(const std::filesystem::path& dir, int threads) {
   auto path=dir/"function_calling/model/config.yaml";
   YAML::Node graph=YAML::LoadFile(path.string());
   bool llm=false, catalog=false;
@@ -71,9 +71,17 @@ void Configure(const std::filesystem::path& dir, int threads, const std::string&
       params["debug_dump_prompt"]=false;
       params["llm_interpreter_params"]["n_threads"]=threads;
       params["llm_interpreter_params"]["n_threads_batch"]=threads;
+      // Keep exactly the same weights and inference parameters; map GGUF
+      // rather than duplicating the filesystem cache in anonymous memory.
+      params["llm_interpreter_params"]["use_mmap"]=true;
     } else if(type=="ha_catalog") {
       catalog=true;
-      params["current_room"]=room;
+      // The pinned SDK emits a static room by default. Keep its catalog
+      // and tool resolver, but supply the persona room from each HA turn.
+      if(node["outputs"]["current_room"].as<std::string>()!="speaker_room")
+        throw std::runtime_error("unexpected room graph");
+      node["outputs"].remove("current_room");
+      params["current_room"]="";
     }
   }
   if(!llm || !catalog) throw std::runtime_error("invalid pinned function calling graph");
@@ -83,10 +91,10 @@ void Configure(const std::filesystem::path& dir, int threads, const std::string&
 }
 
 int Run(const std::filesystem::path& model, int threads, const std::string& url,
-        const std::string& room, const std::string& gender) {
+        const std::string& gender) {
   const char* token=std::getenv("GIGA_EDGE_HA_TOKEN");
   if(!token || !*token) throw std::runtime_error("MCP token missing");
-  Configure(model, threads, room);
+  Configure(model, threads);
   EnsureNodesRegistered();
   const auto layout=ReadModelLayout(model);
   std::mutex mutex;
@@ -95,7 +103,7 @@ int Run(const std::filesystem::path& model, int threads, const std::string& url,
   RuntimeManager manager(layout.core,layout.parts,{},{});
   if(!manager.InitialUpdateState().inactive_versions.empty()) throw std::runtime_error("graph failed");
   auto runtime=manager.Model();
-  std::unordered_set<std::string> fed={"text","follow_up","cancel","dialogue_reset","speech_synthesized","gender","pronoun"};
+  std::unordered_set<std::string> fed={"text","follow_up","cancel","dialogue_reset","speech_synthesized","gender","pronoun","speaker_room"};
   const auto& names=runtime->InputNames();
   if(std::unordered_set<std::string>(names.begin(),names.end())!=fed) throw std::runtime_error("unexpected input graph");
   auto transport=web_transport_curl::CreateCurlWebTransport(url);
@@ -119,6 +127,7 @@ int Run(const std::filesystem::path& model, int threads, const std::string& url,
     if(armed && !completed) completed=result;
   });
   int32_t tick_id=0;
+  std::string room;
   auto tick=[&](std::string text="",bool reset=false,bool follow=false) {
     ++tick_id;
     runtime->Push<std::string>({},"text",std::move(text),tick_id);
@@ -128,6 +137,7 @@ int Run(const std::filesystem::path& model, int threads, const std::string& url,
     runtime->Push<bool>({},"speech_synthesized",false,tick_id);
     runtime->Push<std::string>({},"gender",gender,tick_id);
     runtime->Push<std::string>({},"pronoun","formal",tick_id);
+    runtime->Push<std::string>({},"speaker_room",room,tick_id);
     std::this_thread::sleep_for(50ms);
   };
   auto drain=[&] {
@@ -139,11 +149,13 @@ int Run(const std::filesystem::path& model, int threads, const std::string& url,
   };
   tick(); drain();
   WriteU32(kReady); Finish();
-  uint32_t size=0, flags=0;
+  uint32_t size=0, flags=0, room_size=0;
   while(ReadU32(size)) {
-    if(!size || size>64000 || !ReadU32(flags) || flags>3) throw std::runtime_error("invalid request");
+    if(!size || size>64000 || !ReadU32(flags) || flags>3 || !ReadU32(room_size) || room_size>1024) throw std::runtime_error("invalid request");
     std::string text(size,'\0');
     if(fread(text.data(),1,size,stdin)!=size) throw std::runtime_error("truncated request");
+    room.resize(room_size);
+    if(fread(room.data(),1,room_size,stdin)!=room_size) throw std::runtime_error("truncated room");
     if(flags&1) { tick("",true); drain(); }
     {
       std::lock_guard<std::mutex> guard(mutex);
@@ -187,10 +199,10 @@ int main(int argc,char** argv) {
   if(fd<0) return 1;
   protocol=fdopen(fd,"wb"); if(!protocol || dup2(STDERR_FILENO,STDOUT_FILENO)<0) return 1;
   try {
-    if(argc!=6) throw std::runtime_error("invalid parameters");
+    if(argc!=5) throw std::runtime_error("invalid parameters");
     int threads=std::stoi(argv[2]);
     if(threads<1 || threads>16) throw std::runtime_error("invalid thread count");
-    return Run(argv[1],threads,argv[3],argv[4],argv[5]);
+    return Run(argv[1],threads,argv[3],argv[4]);
   } catch(const std::exception&) {
     std::cerr<<"Pulsar GigaEdge conversation bridge failed\n";
     return 1;

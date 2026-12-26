@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import os
+import signal
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -10,17 +11,25 @@ from pathlib import Path
 
 
 class Worker:
-    def __init__(self, name, label, directory, idle, args=(), startup_timeout=180):
+    # Let short bursts reuse buffers; reclaim freed heap pages only in a
+    # quiet interval, independently of the model's unload setting.
+    TRIM_DELAY = 5
+    TRIM_INTERVAL = 30
+
+    def __init__(self, name, label, directory, idle, args=(), startup_timeout=180, socket_id=None, supervisor_token=None):
         self.name = name
         self.label = label
-        self.socket = Path(directory) / (name + '.sock')
+        self.socket = Path(directory) / ((socket_id or name) + '.sock')
         self.idle = idle
         self.args = tuple(args)
         self.startup_timeout = startup_timeout
+        self.supervisor_token = supervisor_token
         self.process = None
         self.lock = asyncio.Lock()
         self.active = 0
         self.timer = None
+        self.trim_timer = None
+        self.last_trim = None
         self.deadline = None
         self.started = None
         self.last_load = None
@@ -39,13 +48,36 @@ class Worker:
         if self.timer is not None:
             self.timer.cancel()
         self.timer = self.deadline = None
+        if self.trim_timer is not None:
+            self.trim_timer.cancel()
+            self.trim_timer = None
 
     def _schedule(self):
         self._cancel_timer()
-        if not self.closing and self.idle and not self.active and self.pid:
-            loop = asyncio.get_running_loop()
+        if self.closing or self.stopping or self.active or not self.pid:
+            return
+        loop = asyncio.get_running_loop()
+        if self.idle:
             self.deadline = loop.time() + self.idle
             self.timer = loop.call_later(self.idle, self._expired)
+        # Measured heap retention is in Alisa and GigaAM, not in the native
+        # GigaEdge bridges. Leave native workers' request loops untouched.
+        if self.ready and (self.name == 'stt' or
+                           (self.name == 'tts' and self.args[:1] != ('GigaEdge',))):
+            delay = self.TRIM_DELAY
+            if self.last_trim is not None:
+                delay = max(delay, self.TRIM_INTERVAL - (loop.time() - self.last_trim))
+            if not self.idle or delay < self.idle:
+                self.trim_timer = loop.call_later(delay, self._trim_if_idle, self.process)
+
+    def _trim_if_idle(self, process):
+        self.trim_timer = None
+        if (self.active or not self.ready or self.stopping or self.closing or
+                self.process is not process or not self.pid):
+            return
+        with contextlib.suppress(ProcessLookupError):
+            process.send_signal(signal.SIGUSR1)
+            self.last_trim = asyncio.get_running_loop().time()
 
     def _expired(self):
         self.timer = self.deadline = None
@@ -57,6 +89,8 @@ class Worker:
                 await self._stop()
 
     async def _stop(self):
+        self._cancel_timer()
+        self.last_trim = None
         self.ready = False
         proc = self.process
         self.stopping = True
@@ -82,6 +116,8 @@ class Worker:
             await self._stop()
             env = dict(os.environ)
             env.pop('SUPERVISOR_TOKEN', None)
+            if self.name == 'conversation' and self.supervisor_token:
+                env['SUPERVISOR_TOKEN'] = self.supervisor_token
             self.started = time.monotonic()
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable, '-m', 'component_worker', self.name, str(self.socket),
@@ -145,6 +181,14 @@ class Worker:
                 self.failures += 1
             finally:
                 self._schedule()
+
+    async def unload(self):
+        """Unload a reusable worker without forgetting counters or its socket."""
+        async with self.lock:
+            if self.active:
+                raise RuntimeError('Cannot unload an active model')
+            self._cancel_timer()
+            await self._stop()
 
     async def close(self):
         self.closing = True

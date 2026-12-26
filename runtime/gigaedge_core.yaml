@@ -29,6 +29,7 @@ submodels:
       speech_synthesized: speech_synthesized
       gender: gender
       pronoun: pronoun
+      speaker_room: speaker_room
     outputs:
       assistant_result: assistant_result
 default_submodels:

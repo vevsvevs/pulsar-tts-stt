@@ -5,19 +5,20 @@ import json
 from pathlib import Path
 import wave
 
-from gigaam_export import VARIANTS, GIGAAM_REV, ONNX_ASR_REV, hash_file, check_results
+from gigaam_export import variants, GIGAAM_REV, ONNX_ASR_REV, hash_file, check_results
 
 
-def verify(bundle, corpus):
+def verify(bundle, corpus, generation=4, gigaam_revision=GIGAAM_REV, wrapper_revision=ONNX_ASR_REV):
+    selected = variants(generation)
     import numpy as np
     import onnx_asr
     import onnxruntime as ort
 
     manifest = json.loads((bundle / 'manifest.json').read_text())
-    assert manifest['gigaam_revision'] == GIGAAM_REV
-    assert manifest['onnx_asr_revision'] == ONNX_ASR_REV
+    assert manifest['gigaam_revision'] == gigaam_revision
+    assert manifest['onnx_asr_revision'] == wrapper_revision
     assert manifest['corpus_sha256'] == hash_file(corpus)
-    assert set(manifest['models']) == set(VARIANTS)
+    assert set(manifest['models']) == set(selected)
     rows = json.loads(corpus.read_text())
     audio, texts = [], []
     for row in rows:
@@ -33,7 +34,7 @@ def verify(bundle, corpus):
     opts.intra_op_num_threads = 2
     opts.inter_op_num_threads = 1
     opts.enable_mem_pattern = opts.enable_cpu_mem_arena = False
-    for key, (_, vocab, parts) in VARIANTS.items():
+    for key, (_, vocab, parts) in selected.items():
         folder = bundle / key
         spec = manifest['models'][key]
         wanted = {'LICENSE.txt', 'config.json', vocab, *(p+'.int8.onnx' for p in parts)}
@@ -56,5 +57,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', type=Path)
     parser.add_argument('corpus', type=Path)
+    parser.add_argument('--generation', type=int, default=4)
+    parser.add_argument('--gigaam-revision', default=GIGAAM_REV)
+    parser.add_argument('--wrapper-revision', default=ONNX_ASR_REV)
     args = parser.parse_args()
-    verify(args.bundle, args.corpus)
+    verify(args.bundle, args.corpus, args.generation, args.gigaam_revision, args.wrapper_revision)

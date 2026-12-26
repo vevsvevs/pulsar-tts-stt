@@ -36,7 +36,7 @@ def program(beta=False):
 def handler_factory(backend):
     """The native adapter must implement ask(text, context) -> Reply.
 
-    It is responsible for a context-isolated dialogue and authorized MCP tools.
+    It is responsible for a context-isolated dialogue and authorized Assist tools.
     Wyoming receives only the completed result, never unvalidated tool calls.
     """
     lock = asyncio.Lock()
@@ -60,7 +60,7 @@ def handler_factory(backend):
                 if not isinstance(result, Reply) or not result.text.strip():
                     raise ValueError('Invalid native backend reply')
             except Exception as exc:
-                # Never log utterances, credentials, device names, or MCP payloads.
+                # Never log utterances, credentials, device names, or tool payloads.
                 LOG.error('Conversation backend failed: %s', type(exc).__name__)
                 await self.write_event(NotHandled(text='Локальный разговорный движок недоступен.').event())
                 return True

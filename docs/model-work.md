@@ -23,10 +23,14 @@ Workflow `GigaAM v4 export checks` формирует фиксированный
 
 ## GigaEdge TTS и LLM
 
-Официальные модели [GigaEdge-Models](https://huggingface.co/ai-sage/GigaEdge-Models) и [GigaEdge-LLM](https://huggingface.co/ai-sage/GigaEdge-LLM) предназначены для [GigaEdge SDK](https://github.com/salute-developers/giga-edge-sdk), а не для Piper. Для TTS требуется собственный VITS backend и его нормализация, два голоса voice_1/voice_2 и исходные 24 кГц. Ресемплер и FlashSR подготовлены для 22,05/24 кГц; Alisa продолжает использовать свои преобразования.
+Официальные модели [GigaEdge-Models](https://huggingface.co/ai-sage/GigaEdge-Models) и [GigaEdge-LLM](https://huggingface.co/ai-sage/GigaEdge-LLM) предназначены для [GigaEdge SDK](https://github.com/salute-developers/giga-edge-sdk), а не для Piper. Для TTS требуется собственный VITS backend и его нормализация, два голоса voice_1/voice_2 и исходные 24 кГц. Ресемплер подготовлен для 22,05/24 кГц; Alisa продолжает использовать свои преобразования.
 
 GGUF GigaEdge LLM требует официальных патчей llama.cpp (SWA, специальный токенизатор и MTP). Нельзя подменять его обычным llama.cpp или объявлять Conversation Agent без работоспособного нативного backend. Ассистент обучен на управлении умным домом, а не на общих вопросах.
 
 Home Assistant 2026.12.0 поддерживает нативный Wyoming Conversation Agent: [conversation.py](https://github.com/home-assistant/core/blob/2026.12.0/homeassistant/components/wyoming/conversation.py) отправляет `Transcript`, а ответы движка получает через `Handled`/`NotHandled`; в `Info` регистрируется `HandleProgram`. Протокольная граница и тесты с изолированным тестовым backend есть в `runtime/conversation.py`. Она не регистрируется в стартующем приложении до интеграции реального движка.
 
 Следующий этап: собрать проверенный SDK для обеих архитектур, отделить нативные VITS и LLM в собственные процессы, добавить проверенную загрузку моделей, параметры (выкл. по умолчанию, потоки, простои), предварительную загрузку LLM в начале STT, отдельно проверить распознавание и синтез без остальных движков. Интеграцию с HA проверить на тестовом доме через официальный MCP-адаптер с доступом только к явно раскрытым сущностям; секрет хранить отдельно от телеметрии и журналов (не в аргументах процессов). Не выполнять команды реального дома при CI-проверках.
+
+### Автоматическое обновление
+
+Единый workflow Candidate проверяет официальные источники, пакеты и образы обеих архитектур, экспортирует поддерживаемые новые поколения GigaAM в ONNX INT8 и тестирует модели и приложение на AMD64 и ARM64. При успешном завершении публикуются бета и черновик стабильного выпуска. Стабильный выпуск публикуется только после подтверждения владельцем.

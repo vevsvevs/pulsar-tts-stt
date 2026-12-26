@@ -38,9 +38,6 @@ MODELS.update({
     "GigaAM v4 RNN-T": "v4_rnnt",
     "GigaAM v4 E2E RNN-T": "v4_e2e_rnnt",
 })
-DEFAULT = next(iter(MODELS))
-ALIASES = {key.removeprefix("v3_"): label for label, key in MODELS.items()}
-ALIASES.update({key: label for label, key in MODELS.items()})
 V4_REVISION = "323ca6982c2238f9a7dd728e769dce09e1bcb908"
 V4_RELEASE = "models-gigaam-v4-323ca6982c22-8e6d24701852"
 V4_BASE = f"https://github.com/vevsvevs/pulsar-tts-stt/releases/download/{V4_RELEASE}/"
@@ -57,6 +54,30 @@ V4_PARTS = {
     "v4_rnnt": ("v4_rnnt_vocab.txt", "v4_rnnt_encoder", "v4_rnnt_decoder", "v4_rnnt_joint"),
     "v4_e2e_rnnt": ("v4_rnnt_e2e_vocab.txt", "v4_rnnt_encoder", "v4_rnnt_e2e_decoder", "v4_rnnt_e2e_joint"),
 }
+# Later generations and refreshed exports are data, not hardcoded branches.
+# The built-in v4 pins remain as the backwards-compatible initial bundle.
+EXPORTED = json.loads(Path(__file__).with_name("gigaam_catalog.json").read_text())["exports"]
+for generation, bundle in sorted(EXPORTED.items(), key=lambda item: int(item[0])):
+    for key, parts in bundle["parts"].items():
+        V4_PARTS[key] = tuple(parts)
+        suffix = key.split("_", 1)[1]
+        MODELS[f"GigaAM v{generation} " + {
+            "ctc": "CTC", "e2e_ctc": "E2E CTC", "rnnt": "RNN-T", "e2e_rnnt": "E2E RNN-T"
+        }[suffix]] = key
+DEFAULT = next(iter(MODELS))
+ALIASES = {key.removeprefix("v3_"): label for label, key in MODELS.items()}
+ALIASES.update({key: label for label, key in MODELS.items()})
+
+
+def bundle_spec(key):
+    generation = key.split("_", 1)[0].removeprefix("v")
+    if generation in EXPORTED:
+        spec = EXPORTED[generation]
+        return (spec["revision"], f"https://github.com/vevsvevs/pulsar-tts-stt/releases/download/{spec['release']}/",
+                spec["manifest_sha256"], spec["manifest_size"], tuple(spec["archives"][key]))
+    return V4_REVISION, V4_BASE, V4_MANIFEST, 5166, V4_ARCHIVES[key]
+
+
 CACHE = Path("/data/gigaam")
 
 
@@ -114,11 +135,12 @@ def fetch(path, digest, base=BASE, size=None):
 
 def v4_spec(folder, key):
     manifest = folder / "manifest.json"
-    if not verified(manifest, V4_MANIFEST):
+    revision, _, digest, _, _ = bundle_spec(key)
+    if not verified(manifest, digest):
         raise ValueError("STT manifest SHA-256 mismatch")
     data = json.loads(manifest.read_text())
     spec = data["models"][key]["files"]
-    if data["gigaam_revision"] != V4_REVISION or set(spec) != set(files(key)) - {"manifest.json"}:
+    if data["gigaam_revision"] != revision or set(spec) != set(files(key)) - {"manifest.json"}:
         raise ValueError("STT manifest mismatch")
     return spec
 
@@ -126,11 +148,11 @@ def v4_spec(folder, key):
 def stage_v4(incoming, key):
     # The archive and its manifest must match independently pinned digests.
     # Do not let tarfile extract links, absolute paths or unexpected entries.
-    fetch(incoming / "manifest.json", V4_MANIFEST, V4_BASE, 5166)
+    _, base, manifest_hash, manifest_size, (digest, size) = bundle_spec(key)
+    fetch(incoming / "manifest.json", manifest_hash, base, manifest_size)
     spec = v4_spec(incoming, key)
     archive = incoming / (key + ".tar.gz")
-    digest, size = V4_ARCHIVES[key]
-    fetch(archive, digest, V4_BASE, size)
+    fetch(archive, digest, base, size)
     seen = set()
     with tarfile.open(archive, "r:gz") as bundle:
         for member in bundle:

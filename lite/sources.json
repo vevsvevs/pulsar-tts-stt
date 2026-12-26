@@ -11,12 +11,16 @@
       "sha": "921e00310def000771f57b67b1d2b4d9c0250b848e60b6c25984a60b4530435b"
     }
   },
-  "flashsr": {
-    "revision": "3e19cc92e655c2e0661e6268efdade60f42fd0b8",
-    "sha": "e255c76b227f16f7f392cc43677c38bd2c5aa129f042a2ba3eb03fb29e470c7a"
-  },
   "piper": {
     "rev": "d38c23a6bfcd8f35341a01f44136883a622402bd",
     "sha": "e607ccdc4f5eff11b7c85ba45f229c6fe1d4ee53aecf66cc9c7c4ae694362261"
+  },
+  "espeak": {
+    "rev": "724808c5a83f9ef95fdd0db886ba7ba537ff224a",
+    "sha": "7d8ebd78201923a443245362a928999977d1721c3eeba596eafc6ea8db7e243c"
+  },
+  "num2words": {
+    "url": "https://files.pythonhosted.org/packages/f6/58/ad645bd38b4b648eb2fc2ba1b909398e54eb0cbb6a7dbd2b4953e38c9621/num2words-0.5.14.tar.gz",
+    "sha": "b066ec18e56b6616a3b38086b5747daafbaa8868b226a36127e0451c0cf379c6"
   }
 }

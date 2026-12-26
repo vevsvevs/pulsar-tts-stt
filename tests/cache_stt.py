@@ -58,7 +58,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert not list(root.iterdir())
 print('STT cache OK')
 
-# Exercise the exact pinned-manifest and safe archive path with miniature files.
+# Exercise the original-v4 fallback pins with miniature files, even if a newer v4 export exists.
+g.EXPORTED.pop("4", None)
 import json
 import tarfile
 

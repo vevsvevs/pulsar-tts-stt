@@ -1,41 +1,29 @@
 """Text-only GigaEdge function calling, with isolated and short-lived dialogue context."""
 
+import asyncio
+import logging
 import os
 import shutil
 import struct
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from conversation import Reply, handler_factory
 from gigaedge_native import Bridge
+from ha_assist import AssistCore, LocalAdapter
 from wyoming.server import AsyncServer
 
 BINARY = "/usr/local/bin/pulsar-gigaedge-conversation"
 CORE = Path(__file__).with_name("gigaedge_core.yaml")
+LOG = logging.getLogger(__name__)
 
-
-def settings(cfg):
-    url = cfg.get("ha_mcp_url", "http://homeassistant:8123/api/mcp/assist")
-    token = cfg.get("ha_mcp_token", "") or os.getenv("PULSAR_MCP_TOKEN", "")
-    room = cfg.get("conversation_room", "") or ""
-    if not isinstance(url, str):
-        raise ValueError("Invalid MCP URL")
-    u = urlsplit(url)
-    if (u.scheme not in ("http", "https") or not u.hostname or u.username or
-        u.password or u.fragment or any(c.isspace() for c in url)):
-        raise ValueError("Invalid MCP URL")
-    if not isinstance(token, str) or not token or len(token) > 8192 or any(c.isspace() for c in token):
-        raise ValueError("MCP token required")
-    if not isinstance(room, str) or len(room) > 128:
-        raise ValueError("Invalid room")
-    return url, token, room
 
 
 class Backend:
-    def __init__(self, path, threads, cfg):
-        self.url, self.token, self.room = settings(cfg)
+    def __init__(self, path, threads, api=None):
+        self.api = AssistCore() if api is None else api
+        self.local = None
         self.model = Path(path)
         self.threads = threads
         self.temp = None
@@ -60,9 +48,11 @@ class Backend:
         (part / "model/function_calling.gguf").symlink_to(self.model / "model/function_calling.gguf")
         env = dict(os.environ)
         env.pop("SUPERVISOR_TOKEN", None)
-        env["GIGA_EDGE_HA_TOKEN"] = self.token
-        self.bridge = Bridge(BINARY, (root, self.threads, self.url, self.room, "female"), 0x47454331, env)
+        env.pop("PULSAR_MCP_TOKEN", None)
         try:
+            self.local = LocalAdapter(self.api)
+            env["GIGA_EDGE_HA_TOKEN"] = self.local.secret
+            self.bridge = Bridge(BINARY, (root, self.threads, self.local.url, "female"), 0x47454331, env)
             await self.bridge.open()
         except BaseException:
             await self.close()
@@ -72,6 +62,9 @@ class Backend:
         if self.bridge is not None:
             await self.bridge.close()
             self.bridge = None
+        if self.local is not None:
+            self.local.close()
+            self.local = None
         if self.temp is not None:
             self.temp.cleanup()
             self.temp = None
@@ -83,12 +76,21 @@ class Backend:
         # for at most 45 seconds. Never share unspecified or interleaved sessions.
         ident = context.get("conversation_id")
         device, satellite = context.get("device_id"), context.get("satellite_id")
-        key = (ident, device, satellite) if isinstance(ident, str) and ident else None
+        room = ""
+        if device or satellite:
+            try:
+                room = await asyncio.to_thread(self.api.room, context)
+            except Exception:
+                LOG.warning("HA source area unavailable; no default room")
+        key = (ident, device, satellite, room) if isinstance(ident, str) and ident else None
         reset = key is None or self.context != key or time.monotonic() - self.last > 45
         flags = int(reset) | (2 if self.follow and not reset else 0)
         data = text.encode("utf-8")
+        local = self.local
+        local.adapter.begin(context)
         try:
-            await self.bridge.send(struct.pack("<II", len(data), flags) + data)
+            room_data = room.encode("utf-8")
+            await self.bridge.send(struct.pack("<III", len(data), flags, len(room_data)) + data + room_data)
             status = await self.bridge.read_u32(70)
             size = await self.bridge.read_u32(5)
             if status not in (0, 1, 2) or not 0 < size <= 64000:
@@ -100,10 +102,12 @@ class Backend:
             # Unknown tool outcome: never automatically replay the user's command.
             await self.close()
             raise
+        finally:
+            local.adapter.end()
 
 
-async def serve(socket, model, threads, cfg):
-    backend = Backend(model, threads, cfg)
+async def serve(socket, model, threads):
+    backend = Backend(model, threads)
     await backend.open()
     try:
         await AsyncServer.from_uri("unix://" + socket).run(handler_factory(backend))
