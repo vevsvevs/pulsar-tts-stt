@@ -158,156 +158,39 @@ def check_normalizer():
             changes.append("mitrokun " + tip[:12])
 
 
-def check_flash():
-    data = get("https://huggingface.co/api/models/YatharthS/FlashSR?blobs=true")
-    tip = data["sha"]
-    note("FlashSR", pins["flashsr"]["revision"], tip)
-    if tip == pins["flashsr"]["revision"]:
-        return
-    if data["cardData"]["license"] != "apache-2.0":
-        raise ValueError("Проверить лицензию FlashSR")
-    digest = next(
-        x["lfs"]["sha256"] for x in data["siblings"] if x["rfilename"] == "onnx/model.onnx"
-    )
-    if not re.fullmatch("[0-9a-f]{64}", digest) or not re.fullmatch("[0-9a-f]{40}", tip):
-        raise ValueError("Invalid FlashSR metadata")
-    if digest != pins["flashsr"]["sha"]:
-        pins["flashsr"] = {"revision": tip, "sha": digest}
-        changes.append("FlashSR " + tip[:12])
+# The old fixed five-package scanner has been replaced by the central inventory.
+# Source pins are changed only in a candidate checkout, never in the app.
+from update_scan import scan
 
-
-def piper_sources(version):
-    repo = "OHF-Voice/piper1-gpl"
-    rev = api(f"{repo}/commits/v{version}")["sha"]
-    if not re.fullmatch("[a-f0-9]{40}", rev):
-        raise ValueError("Invalid Piper revision")
-    source = base64.b64decode(api(repo + "/contents/CMakeLists.txt?ref=" + rev)["content"])
-    espeak = prepare.SOURCES["espeak"][0].split("/")[-1]
-    if not re.search(rb"GIT_TAG\s+" + espeak.encode() + rb"\b", source):
-        reports.append("- Изменена ревизия eSpeak NG. Требуется сверка исходников.")
-        return False
-    with urllib.request.urlopen(
-        "https://codeload.github.com/" + repo + "/tar.gz/" + rev, timeout=120
-    ) as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    pins["piper"] = {"rev": rev, "sha": digest}
-    return True
-
-
-def package(name):
-    for file in ("common.lock", "runtime-amd64.lock"):
-        lock = Path("requirements") / file
-        line = next((x for x in lock.read_text().splitlines() if x.startswith(name + "==")), None)
-        if line:
-            break
-    old = line.split()[0].split("==")[1]
-    info = get(f"https://pypi.org/pypi/{name}/json")
-    meta = info["info"]
-    new = meta["version"]
-    note(name, old, new)
-    if new == old:
-        return
-    if not re.fullmatch(r"\d+(\.\d+){1,2}", new) or tuple(map(int, new.split("."))) <= tuple(
-        map(int, old.split("."))
-    ):
-        reports.append(f"- {name} пропущен. Проверить номер выпуска.")
-        return
-    group = {
-        "piper-tts": "P",
-        "wyoming-piper": "P",
-        "wyoming": "W",
-        "silero-stress": "S",
-        "onnxruntime": "O",
-    }[name]
-    if group not in selected:
-        reports.append(f"- {name} отложен для раздельной проверки.")
-        return
-    license_name = (meta.get("license_expression") or meta.get("license") or "").strip().lower()
-    allowed = {"gpl-3.0-or-later"} if name == "piper-tts" else {"mit", "mit license"}
-    if license_name not in allowed and not (
-        name == "silero-stress"
-        and not license_name
-        and "License :: OSI Approved :: MIT License" in meta["classifiers"]
-    ):
-        reports.append(f"- {name} требует сверки лицензии.")
-        return
-
-    def compatible(filename, cpu):
-        if name == "piper-tts":
-            return bool(
-                re.search(r"-cp3(?:9|10|11|12)-abi3-manylinux.*" + cpu + r"\.whl$", filename)
-            )
-        if name == "onnxruntime":
-            return "-cp312-cp312-manylinux" in filename and filename.endswith(cpu + ".whl")
-        return filename.endswith("-py3-none-any.whl")
-
-    targets = [(lock, "x86_64")]
-    if lock.name == "runtime-amd64.lock":
-        targets.append((lock.with_name("runtime-arm64.lock"), "aarch64"))
-    edits = {}
-    for path, cpu in targets:
-        wheels = [x for x in info["urls"] if not x["yanked"] and compatible(x["filename"], cpu)]
-        if len(wheels) != 1:
-            reports.append(f"- {name} требует выбора совместимого wheel ({cpu}).")
-            return
-        digest = wheels[0]["digests"]["sha256"]
-        if not re.fullmatch("[a-f0-9]{64}", digest):
-            raise ValueError("Invalid package digest")
-        content = path.read_text()
-        (current,) = (x for x in content.splitlines() if x.startswith(f"{name}=={old} "))
-        edits[path] = content.replace(current, f"{name}=={new} --hash=sha256:{digest}")
-    if name == "piper-tts" and not piper_sources(new):
-        return
-    for path, content in edits.items():
-        path.write_text(content)
-    changes.append(name + " " + new)
-    groups.add(group)
-    notice = Path("THIRD_PARTY_NOTICES")
-    title = {
-        "wyoming-piper": "Wyoming Piper",
-        "wyoming": "Wyoming",
-        "piper-tts": "Piper TTS",
-        "silero-stress": "Silero Stress",
-    }.get(name)
-    if title:
-        text = notice.read_text().replace(f"{title} {old}", f"{title} {new}")
-        if name == "piper-tts":
-            text = re.sub(
-                r"piper1-gpl/tree/[a-f0-9]{40}", "piper1-gpl/tree/" + pins["piper"]["rev"], text
-            )
-        notice.write_text(text)
-
-
-# P = Piper + Wyoming Piper (coupled by pip), W = protocol, S = stress,
-# O = runtime, D = voice, normalization and audio models.
-plans = os.getenv("RETRY_PLANS", "").split(",") if os.getenv("RETRY_PLANS") else []
-if len(plans) > 10 or any(not re.fullmatch("[DPWSO]{1,4}", item) for item in plans):
-    raise ValueError("Unknown group")
-selected = plans.pop(0) if plans else "DPWSO"
-groups = set()
-if selected != "DPWSO":
-    reports.append(f"- Повторная сборка группы {selected}. См. предыдущую попытку в Actions.")
-for task in [
-    check_voice,
-    check_normalizer,
-    check_flash,
-    "silero-stress",
-    "piper-tts",
-    "onnxruntime",
-    "wyoming",
-    "wyoming-piper",
-]:
-    try:
-        if isinstance(task, str):
-            package(task)
-        elif "D" in selected:
-            n = len(changes)
+generations = []
+scope = os.getenv("UPDATE_SCOPE", "all")
+if os.getenv("SCAN_UPSTREAM", "true") == "true":
+    for task in (check_voice, check_normalizer) if scope in ("all","voice") else ():
+        try:
             task()
-            if len(changes) > n:
-                groups.add("D")
-    except Exception as exc:  # noqa: BLE001 - record failure and check remaining sources
-        errors.append(str(task if isinstance(task, str) else task.__name__))
+        except Exception as exc:
+            errors.append(task.__name__)
+            print(type(exc).__name__, exc)
+    try:
+        generations = scan(pins, reports, changes, scope)
+    except Exception as exc:
+        errors.append("dependency registry")
         print(type(exc).__name__, exc)
+else:
+    reports.append("- Базовый кандидат: исходные закреплённые версии; тестируется новая система обновлений.")
+# Native inventory from both CPU runners. A change invalidates apt layers,
+# even if the Python base image or model pins are unchanged.
+inventory = Path("inventory")
+apt_path = Path("lite/debian-packages.json")
+if inventory.exists() and scope in ("all","base"):
+    new = {arch: json.loads((inventory / arch / "packages.json").read_text())
+           for arch in ("amd64", "arm64")}
+    previous = json.loads(apt_path.read_text()) if apt_path.exists() else {}
+    if previous != new:
+        apt_path.write_text(json.dumps(new, sort_keys=True, indent=2)+"\n")
+        changes.append("Системные пакеты Debian")
+    reports.append("- Debian: проверены кандидаты apt на AMD64 и ARM64")
+Path("export-plan.json").write_text(json.dumps(generations)+"\n")
 
 cfg = Path("pulsar/config.yaml")
 pending = Path("pulsar/next.md")
@@ -322,9 +205,17 @@ if changes or os.getenv("FORCE_PATCH") == "true":
     description = ", ".join(changes) or "Изменения приложения"
     version = re.search(r'^version: "([0-9.]+)"', cfg.read_text(), re.MULTILINE)[1]
     nums = version.split(".")
-    new = ".".join(nums[:2] + [str(1 + int(nums[2] if len(nums) > 2 else 0))])
+    new = os.getenv("TARGET_VERSION") or ".".join(nums[:2] + [str(1 + int(nums[2] if len(nums) > 2 else 0))])
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",new):
+        raise ValueError("Invalid target version")
     cfg.write_text(cfg.read_text().replace(f'version: "{version}"', f'version: "{new}"'))
-    log.write_text(f"## {new}\n\n{description}\n\n" + log.read_text())
+    body=log.read_text()
+    if new == version and body.startswith(f"## {new}\n"):
+        if changes:
+            body=body.replace(f"## {new}\n",f"## {new}\n\n- {description}\n",1)
+    else:
+        body=f"## {new}\n\n{description}\n\n"+body
+    log.write_text(body)
     reports.append(
         f"- Подготовлен кандидат {new}. Перед выпуском проверьте журнал тестов, изменения и уведомления о лицензиях."
     )
@@ -342,8 +233,5 @@ with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         "changed=" + str(bool(changes) or os.getenv("FORCE_PATCH") == "true").lower(),
         file=out,
     )
-    if selected == "DPWSO" and len(groups) > 1:
-        ordered = "".join(group for group in "PSOWD" if group in groups)
-        plans = list(dict.fromkeys([ordered.replace(g, "") for g in ordered] + list(ordered)))
-    print("plans=" + ",".join(plans), file=out)
+    print("export=" + json.dumps(generations,separators=(",",":")), file=out)
     print("errors=" + str(bool(errors)).lower(), file=out)
