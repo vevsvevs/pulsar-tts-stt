@@ -1,0 +1,213 @@
+"""One independently unloadable local model process; no public listening port."""
+
+import asyncio
+import contextlib
+import os
+import signal
+import sys
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+
+class Worker:
+    # Let short bursts reuse buffers; reclaim freed heap pages only in a
+    # quiet interval, independently of the model's unload setting.
+    TRIM_DELAY = 5
+    TRIM_INTERVAL = 30
+
+    def __init__(self, name, label, directory, idle, args=(), startup_timeout=180, socket_id=None, supervisor_token=None):
+        self.name = name
+        self.label = label
+        self.socket = Path(directory) / ((socket_id or name) + '.sock')
+        self.idle = idle
+        self.args = tuple(args)
+        self.startup_timeout = startup_timeout
+        self.supervisor_token = supervisor_token
+        self.process = None
+        self.lock = asyncio.Lock()
+        self.active = 0
+        self.timer = None
+        self.trim_timer = None
+        self.last_trim = None
+        self.deadline = None
+        self.started = None
+        self.last_load = None
+        self.requests = 0
+        self.failures = 0
+        self.ready = False
+        self.closing = False
+        self.stopping = False
+
+    @property
+    def pid(self):
+        proc = self.process
+        return proc.pid if proc is not None and proc.returncode is None else None
+
+    def _cancel_timer(self):
+        if self.timer is not None:
+            self.timer.cancel()
+        self.timer = self.deadline = None
+        if self.trim_timer is not None:
+            self.trim_timer.cancel()
+            self.trim_timer = None
+
+    def _schedule(self):
+        self._cancel_timer()
+        if self.closing or self.stopping or self.active or not self.pid:
+            return
+        loop = asyncio.get_running_loop()
+        if self.idle:
+            self.deadline = loop.time() + self.idle
+            self.timer = loop.call_later(self.idle, self._expired)
+        # Measured heap retention is in Alisa and GigaAM, not in the native
+        # GigaEdge bridges. Leave native workers' request loops untouched.
+        if self.ready and (self.name == 'stt' or
+                           (self.name == 'tts' and self.args[:1] != ('GigaEdge',))):
+            delay = self.TRIM_DELAY
+            if self.last_trim is not None:
+                delay = max(delay, self.TRIM_INTERVAL - (loop.time() - self.last_trim))
+            if not self.idle or delay < self.idle:
+                self.trim_timer = loop.call_later(delay, self._trim_if_idle, self.process)
+
+    def _trim_if_idle(self, process):
+        self.trim_timer = None
+        if (self.active or not self.ready or self.stopping or self.closing or
+                self.process is not process or not self.pid):
+            return
+        with contextlib.suppress(ProcessLookupError):
+            process.send_signal(signal.SIGUSR1)
+            self.last_trim = asyncio.get_running_loop().time()
+
+    def _expired(self):
+        self.timer = self.deadline = None
+        asyncio.create_task(self._unload_if_idle())
+
+    async def _unload_if_idle(self):
+        async with self.lock:
+            if not self.active and self.timer is None:
+                await self._stop()
+
+    async def _stop(self):
+        self._cancel_timer()
+        self.last_trim = None
+        self.ready = False
+        proc = self.process
+        self.stopping = True
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 4)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
+            print(self.name, '· модель выгружена из памяти', flush=True)
+        self.process = None
+        self.stopping = False
+        self.socket.unlink(missing_ok=True)
+        self.started = None
+
+    async def _connect(self):
+        if self.closing:
+            raise RuntimeError('Worker is shutting down')
+        if not self.pid:
+            await self._stop()
+            env = dict(os.environ)
+            env.pop('SUPERVISOR_TOKEN', None)
+            if self.name == 'conversation' and self.supervisor_token:
+                env['SUPERVISOR_TOKEN'] = self.supervisor_token
+            self.started = time.monotonic()
+            self.process = await asyncio.create_subprocess_exec(
+                sys.executable, '-m', 'component_worker', self.name, str(self.socket),
+                *self.args, env=env,
+            )
+        deadline = time.monotonic() + self.startup_timeout
+        while time.monotonic() < deadline:
+            if not self.pid:
+                raise RuntimeError(f'{self.name}: worker exited ({self.process.returncode})')
+            try:
+                reader, writer = await asyncio.open_unix_connection(self.socket)
+            except (FileNotFoundError, ConnectionRefusedError):
+                await asyncio.sleep(.05)
+                continue
+            if not self.ready:
+                self.last_load = time.monotonic() - self.started
+                self.ready = True
+            return reader, writer
+        await self._stop()
+        raise TimeoutError(f'{self.name}: worker startup timeout')
+
+    @asynccontextmanager
+    async def connection(self):
+        writer = None
+        async with self.lock:
+            self._cancel_timer()
+            self.active += 1
+            self.requests += 1
+            try:
+                reader, writer = await self._connect()
+            except BaseException:
+                self.active -= 1
+                self.failures += 1
+                self._schedule()
+                raise
+        try:
+            yield reader, writer
+        except Exception:
+            self.failures += 1
+            raise
+        finally:
+            if writer:
+                writer.close()
+                with contextlib.suppress(OSError):
+                    await writer.wait_closed()
+            async with self.lock:
+                self.active -= 1
+                self._schedule()
+
+    async def preload(self):
+        # Warm on STT's first event, without counting a conversation request.
+        # The same lock prevents duplicate native processes.
+        async with self.lock:
+            self._cancel_timer()
+            try:
+                reader, writer = await self._connect()
+                writer.close()
+                with contextlib.suppress(OSError):
+                    await writer.wait_closed()
+            except (OSError, RuntimeError, TimeoutError):
+                self.failures += 1
+            finally:
+                self._schedule()
+
+    async def unload(self):
+        """Unload a reusable worker without forgetting counters or its socket."""
+        async with self.lock:
+            if self.active:
+                raise RuntimeError('Cannot unload an active model')
+            self._cancel_timer()
+            await self._stop()
+
+    async def close(self):
+        self.closing = True
+        self._cancel_timer()
+        async with self.lock:
+            await self._stop()
+
+    def status(self):
+        pid = self.pid
+        if not pid:
+            state = 'unloaded' if not self.active else 'loading'
+        elif self.stopping:
+            state = 'unloading'
+        elif not self.ready:
+            state = 'loading'
+        else:
+            state = 'active' if self.active else 'idle'
+        return dict(name=self.name, label=self.label, state=state, pid=pid,
+                    active=self.active, requests=self.requests, failures=self.failures,
+                    idle_seconds=self.idle,
+                    unload_in=max(0, round(self.deadline - time.monotonic())) if self.deadline else None,
+                    startup_seconds=round(self.last_load, 2) if self.last_load is not None else None)
