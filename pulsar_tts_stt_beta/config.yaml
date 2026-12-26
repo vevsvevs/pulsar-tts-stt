@@ -1,7 +1,7 @@
 name: Pulsar TTS/STT Beta
 slug: pulsar_tts_stt_beta
 description: Локальный синтез и распознавание русской речи с экономным расходом памяти в рамках используемых моделей.
-version: "1.1.0-rc.6"
+version: "1.1.0-rc.7"
 url: https://github.com/vevsvevs/pulsar-tts-stt
 arch: [amd64, aarch64]
 startup: application
