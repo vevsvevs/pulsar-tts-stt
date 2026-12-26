@@ -1,0 +1,53 @@
+{
+  "sdk": {
+    "repository": "salute-developers/giga-edge-sdk",
+    "revision": "2b6ffad3c4f07be7a1447f267c1e12009698c6eb"
+  },
+  "gigaam": {
+    "repository": "salute-developers/GigaAM",
+    "revision": "323ca6982c2238f9a7dd728e769dce09e1bcb908",
+    "wrapper_repository": "istupakov/onnx-asr",
+    "wrapper_revision": "6febc4401ccc0a3adeb22b022b75e0d509a1f3f2",
+    "generations": [
+      4
+    ]
+  },
+  "gigaam_v3": {
+    "repository": "istupakov/gigaam-v3-onnx"
+  },
+  "gigaedge": [
+    {
+      "repository": "ai-sage/GigaEdge-Models",
+      "prefixes": [
+        "tts/",
+        "core/"
+      ]
+    },
+    {
+      "repository": "ai-sage/GigaEdge-LLM",
+      "prefixes": [
+        "function_calling/"
+      ]
+    }
+  ],
+  "python_base": {
+    "tag": "mirror.gcr.io/library/python:3.12-slim-bookworm",
+    "digest": "sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2"
+  },
+  "native_cmake": "4.5.1",
+  "export_packages": {
+    "onnx": "1.24.0",
+    "onnxruntime": "1.32.0",
+    "onnxscript": "0.7.2",
+    "numpy": "2.5.5",
+    "hydra-core": "1.3.8",
+    "omegaconf": "2.4.0",
+    "sentencepiece": "0.2.3",
+    "soundfile": "0.14.0",
+    "tqdm": "4.70.2",
+    "onnx-asr": "0.13.0",
+    "wyoming": "1.12.0",
+    "torch": "2.16.0+cpu",
+    "torchaudio": "2.11.1+cpu"
+  }
+}
