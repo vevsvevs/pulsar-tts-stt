@@ -1,0 +1,34 @@
+name: Inspect pinned linguistic resources
+on:
+  push:
+    branches: [experiments/frontend-contract-inspection]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: |
+          grep '^silero-stress==' requirements/common.lock > /tmp/stress.lock
+          python -m pip download --only-binary=:all: --no-deps --require-hashes -r /tmp/stress.lock -d /tmp/stress
+          curl --fail --location --silent --show-error https://codeload.github.com/mitrokun/espeak-ng-data/tar.gz/397534d7f35c9abd83c850ccaabe1850e5d29ac -o /tmp/fork.tgz
+          echo '9c290dd694583b5a156140b9513063894f6608274a25f8074f0c3e8b8036bfea  /tmp/fork.tgz' | sha256sum -c
+          python - <<'PY'
+          import io,zipfile,tarfile,pathlib
+          wheel=next(pathlib.Path('/tmp/stress').glob('*.whl'))
+          with zipfile.ZipFile(wheel) as w:
+              with zipfile.ZipFile(io.BytesIO(w.read('silero_stress/data/accentor.pt'))) as z:
+                  for name in z.namelist():
+                      if name.endswith(('/models/model.py','/models/accentor.py','/models/homosolver.py')):
+                          print('SOURCE',name,flush=True)
+                          print(z.read(name).decode(),flush=True)
+          with tarfile.open('/tmp/fork.tgz','r:gz') as t:
+              for m in t:
+                  if m.name.endswith(tuple('/wyoming_piper_accent/2.0+/'+n for n in ('english_normalizer.py','russian_normalizer.py','homographs.py','vse_yoficator.py'))):
+                      print('SOURCE',m.name,flush=True)
+                      print(t.extractfile(m).read().decode(),flush=True)
+          PY
