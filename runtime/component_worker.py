@@ -36,7 +36,16 @@ async def stt(socket, argv):
 
     label, folder, count = argv
     cfg = load()
-    engine = Engine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []))
+    from model_ready import mark_model_ready
+
+    class MeasuredEngine(Engine):
+        def load(self):
+            first = self.model is None
+            super().load()
+            if first and self.model is not None:
+                mark_model_ready(socket)
+
+    engine = MeasuredEngine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []))
 
     class Base(AsyncEventHandler):
         async def handle_event(self, event):

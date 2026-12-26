@@ -8,6 +8,7 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from model_ready import ready_path
 
 
 class Worker:
@@ -34,6 +35,7 @@ class Worker:
         self.deadline = None
         self.started = None
         self.last_load = None
+        self.model_measured = False
         self.requests = 0
         self.failures = 0
         self.ready = False
@@ -89,7 +91,24 @@ class Worker:
             if not self.active and self.timer is None:
                 await self._stop()
 
+    @property
+    def lazy_model(self):
+        return self.name == "stt" or (self.name == "tts" and self.args[:1] != ("GigaEdge",))
+
+    def _capture_model_ready(self):
+        if not self.lazy_model or self.model_measured or not self.started or not self.process:
+            return
+        try:
+            pid, ready = ready_path(self.socket).read_text(encoding="ascii").split()
+            ready = float(ready)
+            if int(pid) == self.process.pid and self.started <= ready <= time.monotonic():
+                self.last_load = ready - self.started
+                self.model_measured = True
+        except (OSError, ValueError):
+            pass
+
     async def _stop(self):
+        self._capture_model_ready()
         self._cancel_timer()
         self.last_trim = None
         self.ready = False
@@ -108,6 +127,8 @@ class Worker:
         self.process = None
         self.stopping = False
         self.socket.unlink(missing_ok=True)
+        ready_path(self.socket).unlink(missing_ok=True)
+        self.model_measured = False
         self.started = None
 
     async def _connect(self):
@@ -137,8 +158,11 @@ class Worker:
                 await asyncio.sleep(.05)
                 continue
             if not self.ready:
-                self.last_load = time.monotonic() - self.started
+                if not self.lazy_model:
+                    self.last_load = time.monotonic() - self.started
+                    self.model_measured = True
                 self.ready = True
+            self._capture_model_ready()
             return reader, writer
         await self._stop()
         raise TimeoutError(f'{self.name}: worker startup timeout')
@@ -186,6 +210,7 @@ class Worker:
             await self._stop()
 
     def status(self):
+        self._capture_model_ready()
         pid = self.pid
         if not pid:
             state = 'unloaded' if not self.active else 'loading'

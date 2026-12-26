@@ -17,6 +17,7 @@
 #include <signal.h>
 #include <vector>
 #include "speech_dynamics.h"
+#include "text_frontend.h"
 
 namespace {
 constexpr uint32_t kMaxTextBytes = 64000;
@@ -68,6 +69,34 @@ YAML::Node Params(const std::filesystem::path& root,int threads) {
   throw std::runtime_error("VITS node missing");
 }
 }
+// Standalone experiment entry point. Identical SDK rules/dictionaries and
+// stress sessions, without loading even one acoustic ONNX model.
+int RunTextFrontend(const std::filesystem::path& directory) {
+  auto root = std::filesystem::canonical(directory);
+  auto params = giga_edge::ParseConfig<giga_edge::VitsTtsInterpreterParams>(Params(root, 1));
+  auto reader = giga_edge::CreateDataReader(root.string());
+  pulsar::TextFrontend frontend(params, reader);
+  Finish(0x47465431u); // "GFT1" readiness
+  uint32_t size = 0;
+  while (ReadU32(size)) {
+    if (!size || size > kMaxTextBytes) throw std::runtime_error("invalid text input");
+    std::string input(size, '\0');
+    if (fread(input.data(), 1, size, stdin) != size) throw std::runtime_error("truncated text");
+    try {
+      auto output = frontend.Normalize(input);
+      if (output.size() > 262144) throw std::runtime_error("oversized normalized text");
+      WriteU32(static_cast<uint32_t>(output.size()));
+      if (!output.empty() && fwrite(output.data(), 1, output.size(), protocol) != output.size())
+        throw std::runtime_error("output closed");
+      if (fflush(protocol)) throw std::runtime_error("output closed");
+    } catch (const std::exception&) {
+      Finish(kError);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 int main(int argc,char** argv) {
   auto parent=getppid();
   if(parent==1||prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent) return 1;
@@ -75,6 +104,7 @@ int main(int argc,char** argv) {
   int fd=dup(STDOUT_FILENO); if(fd<0) return 1;
   protocol=fdopen(fd,"wb"); if(!protocol || dup2(STDERR_FILENO,STDOUT_FILENO)<0) return 1;
   try {
+    if(argc==3 && std::string(argv[1])=="--frontend") return RunTextFrontend(argv[2]);
     if(argc!=3) throw std::runtime_error("usage: bridge model-directory threads");
     int threads=std::stoi(argv[2]); if(threads<1 || threads>16) throw std::runtime_error("invalid thread count");
     auto root=std::filesystem::canonical(argv[1]);

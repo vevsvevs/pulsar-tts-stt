@@ -79,12 +79,24 @@ def download(url, path, metadata):
             part.unlink(missing_ok=True)
 
 
-def prepare(kind, root=CACHE, lock=LOCK):
+def prepare(kind, root=CACHE, lock=LOCK, *, text_only=False):
     repo, rev, files = spec(kind, lock)
+    if text_only:
+        if kind != "tts":
+            raise ValueError("Text frontend belongs to TTS")
+        files = {name: meta for name, meta in files.items()
+                 if name.startswith(("model/text/", "model/licenses/"))
+                 or name in ("model/config.yaml", "model/NOTICE", "meta.json")}
+        if not files or "model/config.yaml" not in files:
+            raise ValueError("Missing GigaEdge text files")
     if root.is_symlink():
         raise ValueError("Invalid GigaEdge cache root")
     root.mkdir(parents=True, exist_ok=True)
-    folder = root / kind
+    # If GigaEdge is already installed, use its language files rather than
+    # downloading or copying them. Verify the pinned subset, not acoustic weights.
+    if text_only and check(root / kind, files):
+        return root / kind
+    folder = root / ("tts-frontend" if text_only else kind)
     if check(folder, files):
         return folder
     with tempfile.TemporaryDirectory(prefix="." + kind + "-", dir=root) as work:
