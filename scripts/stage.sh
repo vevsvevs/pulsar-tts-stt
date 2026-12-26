@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+mkdir -p release
 cmp tested/amd64/stress.txt tested/arm64/stress.txt
 cmp tested/amd64/changes.md tested/arm64/changes.md
 cp tested/amd64/changes.md release/
@@ -31,7 +32,7 @@ for arch in amd64 arm64; do
   docker image rm "$src"
   sed "s/^| /| $arch · /" "tested/$arch/memory.md" >> release/memory.md
 done
-zip -j release/Audio.zip tested/amd64/audio/{lite,resample48,hybrid}-0.wav
+zip -j release/Audio.zip tested/amd64/audio/{lite,resample48}-0.wav
 docker buildx imagetools create -t "$IMAGE:rc-$REV" "${refs[@]}"
 docker logout ghcr.io
 digest=$(docker buildx imagetools inspect "$IMAGE:rc-$REV" | awk '/^Digest:/ {print $2}')
@@ -45,11 +46,11 @@ cat >>notes <<EOF
 
 ### Проверки
 
-Проверены Pulsar STT (четыре модели GigaAM v3 INT8), переключение кэша и выгрузка по таймеру. Показатели ниже относятся к синтезу с выключенным STT.
+Проверены Pulsar STT (все модели GigaAM INT8 из каталога), переключение кэша и выгрузка по таймеру. Проверены оба голоса GigaEdge в обоих режимах, переключение Alisa ↔ GigaEdge с сохранением обоих процессов и переиспользование общего движка двух дикторов, отдельный Conversation Agent и операции штатного Assist API на изолированном тестовом виртуальном доме, автономный запуск с кэшем. Проверены независимое выключение движков, мониторинг и выгрузка TTS после простоя. Показатели ниже относятся к синтезу с выключенным STT.
 
-Пройдены нативные сборки AMD64 и ARM64, сравнение Silero Stress с ONNX, три режима звука, загрузка с пустым хранилищем и запуск без сети. [Журнал и сравнение версий](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+Пройдены нативные сборки AMD64 и ARM64, сравнение Silero Stress с ONNX, два режима звука, загрузка с пустым хранилищем и запуск без сети. [Журнал и сравнение версий](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
 
-RSS процесса на разных серверах GitHub Actions, МиБ
+Суммарный RSS процессов приложения на разных серверах GitHub Actions, МиБ (общие страницы могут учитываться несколько раз)
 
 | Режим | При старте | После синтеза |
 | --- | ---: | ---: |
@@ -57,11 +58,15 @@ EOF
 cat release/memory.md >> notes
 cat >> notes <<EOF
 
-В Audio.zip одна фраза в трёх вариантах. Файл lite — исходное звучание, resample48 — пересчёт до 48 000 Гц, hybrid — гибридный режим FlashSR.
+В Audio.zip одна фраза в двух вариантах. Файл lite — исходное звучание, resample48 — пересчёт до 48 000 Гц.
 
 [Изменения исходников](https://github.com/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$REV)
 EOF
 bash scripts/beta.sh
+if [[ ${BETA_ONLY:-false} == true ]]; then
+  echo "Подтверждена публикация только беты; стабильный выпуск и его черновик не изменены." >> "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
 api="repos/$GITHUB_REPOSITORY"
 test "$(gh api "$api/commits/main" --jq .sha)" = "$GITHUB_SHA"
 if [[ -n ${DRAFT_ID:-} ]]; then
