@@ -143,7 +143,6 @@ jobs:
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.commit.outputs.version }}
-      export: ${{ steps.scan.outputs.export }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -178,7 +177,6 @@ jobs:
           name: review
           path: |
             report.md
-            export-plan.json
           if-no-files-found: ignore
       - if: steps.scan.outputs.errors == 'true'
         run: exit 1
@@ -190,98 +188,9 @@ jobs:
           TARGET_VERSION: ${{ needs.select.outputs.version }}
           PREVIOUS_VERSION: ${{ needs.select.outputs.stable }}
         run: bash scripts/prepare.sh
-  export:
-    needs: [select, plan]
-    if: needs.plan.outputs.sha != '' && needs.plan.outputs.export != '[]'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    env:
-      EXPORT_PLAN: ${{ needs.plan.outputs.export }}
-      PREVIOUS: ${{ needs.select.outputs.previous }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-          persist-credentials: false
-      - run: bash scripts/export-gigaam.sh
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: checked-gigaam
-          path: exported/
-          retention-days: 7
-          if-no-files-found: error
-          compression-level: 1
-  verify-exports:
-    needs: [plan, export]
-    if: needs.export.result == 'success'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
-      ARCH: ${{ matrix.arch }}
-      EXPORT_PLAN: ${{ needs.plan.outputs.export }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-          persist-credentials: false
-      - run: |
-          gh run download "$GITHUB_RUN_ID" -n checked-gigaam -D exported
-          bash scripts/verify-exports.sh
-  finalize:
-    needs: [select, plan, export, verify-exports]
-    if: always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.sha != '' && (needs.plan.outputs.export == '[]' || (needs.export.result == 'success' && needs.verify-exports.result == 'success'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
-      packages: write
-      actions: read
-    outputs:
-      sha: ${{ steps.final.outputs.sha }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6
-        if: needs.plan.outputs.export != '[]'
-        with:
-          version: 1.3.0
-      - id: final
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE: ${{ needs.select.outputs.base }}
-          PLAN_SHA: ${{ needs.plan.outputs.sha }}
-          EXPORT_PLAN: ${{ needs.plan.outputs.export }}
-        run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$BASE"
-          if [[ "$EXPORT_PLAN" != '[]' ]]; then
-            gh run download "$GITHUB_RUN_ID" -n checked-gigaam -D exported
-            echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-            python3 tools/catalog_exports.py --plan "$EXPORT_PLAN"
-            oras logout ghcr.io
-            PYTHONPATH=runtime python3 tests/check_model_package.py
-            git add runtime/gigaam_catalog.json pulsar/config.yaml THIRD_PARTY_NOTICES
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit --amend --no-edit
-            gh auth setup-git
-            git push origin "HEAD:refs/heads/candidates/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-final"
-          fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   test:
-    needs: [select, finalize]
-    if: always() && !cancelled() && needs.select.result == 'success' && needs.finalize.result == 'success' && needs.finalize.outputs.sha != ''
+    needs: [select, plan]
+    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.sha != ''
     strategy:
       fail-fast: false
       matrix:
@@ -304,7 +213,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-          ref: ${{ needs.finalize.outputs.sha }}
+          ref: ${{ needs.plan.outputs.sha }}
       - name: Fetch and verify inputs
         run: |
           version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
@@ -319,6 +228,8 @@ jobs:
           PYTHONPATH=runtime python3 tests/test_monitor_http.py
           python3 tests/test_runtime_logs.py
           node tests/test_web_ui.js
+          PYTHONPATH=runtime python3 tests/test_experiment_frontend.py
+          PYTHONPATH=tools python3 tests/test_gigaam_quality.py
           PYTHONPATH=tools:lite:runtime python3 -m unittest discover -s tests -p test_updates.py
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
@@ -354,8 +265,17 @@ jobs:
           path: build/gigaedge/
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - id: layers
+        name: Select unchanged model layers from the pinned beta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MODEL_IMAGE=$(gh api "repos/$GITHUB_REPOSITORY/contents/beta.json?ref=beta" --jq .content | base64 -d | jq -er .image)
+          echo "MODEL_IMAGE=$MODEL_IMAGE" >> "$GITHUB_ENV"
+          export MODEL_IMAGE
+          bash scripts/model-layers.sh
       - id: tested-image
-        name: Build and verify FP32 export
+        name: Build application with pinned voice and stress layers
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: .
@@ -365,13 +285,21 @@ jobs:
           provenance: false
           tags: ${{ env.IMAGE }}:${{ env.VERSION }}
           build-args: |
+            ${{ steps.layers.outputs.args }}
             HASS_ARCH=${{ matrix.hass }}
             VERSION=${{ env.VERSION }}
-            REVISION=${{ needs.finalize.outputs.sha }}
+            REVISION=${{ needs.plan.outputs.sha }}
             PYTHON_BASE=${{ steps.pins.outputs.base }}
             APT_FINGERPRINT=${{ steps.pins.outputs.apt }}
           cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
           cache-to: type=gha,scope=pulsar-${{ matrix.arch }},mode=max,ignore-error=true
+      - name: Verify unchanged model layers and cold offline voices
+        env:
+          BASE_IMAGE: ${{ steps.pins.outputs.base }}
+        run: |
+          docker pull "$BASE_IMAGE"
+          python3 scripts/check-model-layers.py "$MODEL_IMAGE" "$IMAGE:$VERSION" "$BASE_IMAGE"
+          bash scripts/boot.sh "$IMAGE:$VERSION" beta
       - name: Check single-model cache offline
         run: PYTHONPATH=runtime python3 tests/cache_stt.py
       - id: offline-tts
@@ -415,8 +343,8 @@ jobs:
           compression-level: 1
           if-no-files-found: error
   stage:
-    needs: [select, plan, finalize, test]
-    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && needs.finalize.result == 'success' && needs.test.result == 'success'
+    needs: [select, plan, test]
+    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && needs.test.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -427,12 +355,12 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ needs.finalize.outputs.sha }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - name: Publish tested beta in Home Assistant
         env:
           GH_TOKEN: ${{ github.token }}
-          REV: ${{ needs.finalize.outputs.sha }}
+          REV: ${{ needs.plan.outputs.sha }}
           BASE: ${{ needs.select.outputs.base }}
           PLAN_SHA: ${{ needs.plan.outputs.sha }}
           EXPECTED_BETA: ${{ needs.select.outputs.beta }}
@@ -452,7 +380,7 @@ jobs:
           bash scripts/stage.sh
           bash scripts/cleanup-candidates.sh || echo "::warning::Проверьте временные ветки сборки."
   result:
-    needs: [select, plan, finalize, test, stage]
+    needs: [select, plan, test, stage]
     if: always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.sha != ''
     runs-on: ubuntu-24.04
     env:
@@ -461,7 +389,7 @@ jobs:
       - name: Require actual publication for a prepared candidate
         run: test "$PUBLISH_RESULT" = success
   recover:
-    needs: [select, inventory, plan, export, verify-exports, finalize, test, stage, result]
+    needs: [select, inventory, plan, test, stage, result]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
@@ -517,7 +445,8 @@ jobs:
           PYTHONPATH=runtime python3 tests/test_monitor_http.py
           python3 tests/test_runtime_logs.py
           node tests/test_web_ui.js
-          PYTHONPATH=tools python3 tests/test_gigaam_export.py
+          PYTHONPATH=runtime python3 tests/test_experiment_frontend.py
+          PYTHONPATH=tools python3 tests/test_gigaam_quality.py
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
       - id: pins

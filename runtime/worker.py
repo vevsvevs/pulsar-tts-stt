@@ -11,6 +11,15 @@ from pathlib import Path
 from model_ready import ready_path
 
 
+class ClientDisconnected(EOFError):
+    """The public Wyoming peer left. The model lease still needs cleanup."""
+
+
+class StartupReported(RuntimeError):
+    """A child already emitted a safe diagnostic before exiting."""
+    exit_code = 78
+
+
 class Worker:
     # Let short bursts reuse buffers; reclaim freed heap pages only in a
     # quiet interval, independently of the model's unload setting.
@@ -163,6 +172,10 @@ class Worker:
         deadline = time.monotonic() + self.startup_timeout
         while time.monotonic() < deadline:
             if not self.pid:
+                reports_startup = self.name == 'conversation' or (
+                    self.name == 'tts' and self.args[:1] == ('GigaEdge',))
+                if reports_startup and self.process.returncode == StartupReported.exit_code:
+                    raise StartupReported()
                 raise RuntimeError(f'{self.name}: worker exited ({self.process.returncode})')
             try:
                 reader, writer = await asyncio.open_unix_connection(self.socket)
@@ -198,6 +211,8 @@ class Worker:
                 raise
         try:
             yield reader, writer
+        except ClientDisconnected:
+            raise
         except Exception:
             self.failures += 1
             raise

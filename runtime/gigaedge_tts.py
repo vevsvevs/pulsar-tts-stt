@@ -4,9 +4,11 @@ import asyncio
 import logging
 import re
 import struct
+import time
 
 from gigaedge_native import Bridge
 from gigaedge_models import VOICES
+from worker import StartupReported
 from wyoming.audio import AudioStart, AudioChunk, AudioStop
 from wyoming.error import Error
 from wyoming.server import AsyncEventHandler, AsyncServer
@@ -16,12 +18,60 @@ LOG = logging.getLogger("pulsar.gigaedge.tts")
 MAX_TEXT = 64000
 
 
+# Reserved status words of native/gigaedge/tts.cpp, never valid PCM sizes.
+NATIVE_ERRORS = {
+    0xffff0001: "CONFIG", 0xffff0002: "VOICE", 0xffff0003: "MODEL",
+    0xffff0004: "SYMBOLS", 0xffff0005: "START", 0xffff0006: "INFERENCE",
+    0xffff0007: "PCM", 0xffff0008: "STEP_LIMIT", 0xffff0009: "MEMORY",
+    0xffff000a: "RESET", 0xffffffff: "NATIVE",
+}
+
+
+class SynthesisFailure(RuntimeError):
+    """Only constructed with internal, fixed codes. No SDK or user strings."""
+
+
+SAFE_CODES = frozenset(NATIVE_ERRORS.values()) | {
+    "HANDSHAKE", "WORD_LIMIT", "INVALID_SIZE", "DURATION_LIMIT", "NO_AUDIO"
+}
+
+
+def classify(exc):
+    if isinstance(exc, SynthesisFailure) and exc.args and exc.args[0] in SAFE_CODES:
+        return exc.args[0]
+    if isinstance(exc, TimeoutError):
+        return "TIMEOUT"
+    if isinstance(exc, asyncio.IncompleteReadError):
+        return "TRUNCATED"
+    if isinstance(exc, MemoryError):
+        return "MEMORY"
+    if isinstance(exc, FileNotFoundError):
+        return "MISSING_FILE"
+    if isinstance(exc, OSError):
+        return "IO"
+    return "FAILED"
+
+
+def check_status(value):
+    if value in NATIVE_ERRORS:
+        raise SynthesisFailure(NATIVE_ERRORS[value])
+
+
+class SpeechBridge(Bridge):
+    async def handshake(self):
+        value = await self.read_u32(180)
+        check_status(value)
+        if value != self.expected_ready:
+            raise SynthesisFailure("HANDSHAKE")
+
+
 class Engine:
     def __init__(self, model, threads, label, prepared=False):
         self.voice, self.speaker = VOICES[label]
         self.prepared = prepared
+        self.threads = int(threads)
         args = ("--acoustic", model, threads) if prepared else (model, threads)
-        self.bridge = Bridge("/usr/local/bin/pulsar-gigaedge-tts", args, 24000)
+        self.bridge = SpeechBridge("/usr/local/bin/pulsar-gigaedge-tts", args, 24000)
 
     async def speak(self, data, send, speaker=None):
         await send(AudioStart(rate=24000, width=2, channels=1).event())
@@ -34,40 +84,61 @@ class Engine:
         if not data.strip():
             return
         async with self.bridge.lock:
+            stage, total, begin = "open", 0, time.monotonic()
             try:
                 await self.bridge.open()
-                total = 0
+                stage = "segment"
                 utterances = [data]
                 if self.prepared:
                     from experiment_frontend import sdk_spelling
-                    # Bound positions for the Giga acoustic model; do not
-                    # split inside a word or run linguistic inference again.
+                    # Split on sentence boundaries before encoding, without
+                    # replaying the complete fallback text in streaming mode.
                     utterances = []
                     for sentence in re.split(r"(?<=[.!?…])\s+", sdk_spelling(data.decode('utf-8'))):
+                        # A streamed punctuation-only sentence (e.g. an ellipsis)
+                        # has no VITS words. Let the following sentence continue.
+                        if not any(char.isalnum() for char in sentence):
+                            continue
                         part = ""
                         for word in sentence.split():
                             if len(part) + len(word) + 1 > 260 and part:
-                                utterances.append(part.encode()); part = ""
+                                utterances.append(part.encode())
+                                part = ""
                             if len(word) > 260:
-                                raise ValueError("Prepared word too long")
+                                raise SynthesisFailure("WORD_LIMIT")
                             part = (part + " " + word).strip()
-                        if part: utterances.append(part.encode())
+                        if part:
+                            utterances.append(part.encode())
+                if not utterances:
+                    return
                 async with asyncio.timeout(240):
                     for utterance in utterances:
+                        stage = "send"
                         await self.bridge.send(struct.pack("<II", len(utterance), self.speaker if speaker is None else speaker) + utterance)
-                        while n := await self.bridge.read_u32():
+                        while True:
+                            stage = "header"
+                            n = await self.bridge.read_u32()
+                            check_status(n)
+                            if not n:
+                                break
                             if n > 480000 or n % 2:
-                                raise RuntimeError("Native synthesis failed")
-                            total += n
-                            if total > 24000 * 2 * 600:
-                                raise RuntimeError("Native synthesis limit")
+                                raise SynthesisFailure("INVALID_SIZE")
+                            if total + n > 24000 * 2 * 600:
+                                raise SynthesisFailure("DURATION_LIMIT")
+                            stage = "payload"
                             pcm = await self.bridge.read_exact(n)
+                            stage = "output"
                             await send(AudioChunk(rate=24000, width=2, channels=1, audio=pcm).event())
-                if not total and data.strip():
-                    raise RuntimeError("No audio returned")
-            except BaseException:
+                            total += n
+                if not total:
+                    raise SynthesisFailure("NO_AUDIO")
+            except BaseException as exc:
                 await self.bridge.close()
-                raise
+                if not isinstance(exc, Exception) or (stage == "output" and isinstance(exc, ConnectionError)):
+                    raise
+                LOG.error("GigaEdge TTS · этап=%s · код=%s · потоков=%d · выдано=%d мс · время=%.2f с",
+                          stage, classify(exc), self.threads, total // 48, time.monotonic() - begin)
+                raise SynthesisFailure("REPORTED") from None
 
 
 def handler_factory(engine):
@@ -141,17 +212,25 @@ def handler_factory(engine):
                     await self.write_event(SynthesizeStopped().event())
                     return True
                 return await self.fail("unexpected_event")
+            except ConnectionError:
+                # The gateway went away. A retry could duplicate a partial response.
+                return False
             except ValueError:
                 return await self.fail("unsupported_voice_or_format")
             except Exception as exc:
-                LOG.error("GigaEdge TTS failed: %s", type(exc).__name__)
+                if not isinstance(exc, SynthesisFailure):
+                    LOG.error("GigaEdge TTS · этап=wyoming · код=%s", classify(exc))
                 return await self.fail("tts_failed")
     return Handler
 
 
 async def serve(socket, model, threads, label, prepared=False):
     engine = Engine(model, threads, label, prepared=prepared)
-    await engine.bridge.open()
+    try:
+        await engine.bridge.open()
+    except Exception as exc:
+        LOG.error("GigaEdge TTS · этап=open · код=%s · потоков=%d", classify(exc), engine.threads)
+        raise SystemExit(StartupReported.exit_code) from None
     try:
         await AsyncServer.from_uri("unix://" + socket).run(handler_factory(engine))
     finally:

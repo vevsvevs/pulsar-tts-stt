@@ -56,5 +56,34 @@ async def check_24k(client, events, profile):
         from resampler import convert
         assert y == b''.join(convert(source, 24000))
 
+        # Wyoming boundaries are unrelated to the filter window. Even at
+        # full scale (where peak limiting applies), packetization is inaudible.
+        rng = np.random.default_rng(413)
+        for amp in (6000, 32767):
+            source = rng.integers(-amp, amp+1, 23719, dtype=np.int16).tobytes()
+            expected = b"".join(convert(source, 24000))
+            events.clear()
+            await AsyncEventHandler.write_event(client, AudioStart(24000, 2, 1).event())
+            i = 0
+            for n in (1, 55, 56, 103, 1632, 2400, 2401, 4096, 7577, len(source)//2):
+                block = source[i:i+2*n]
+                await AsyncEventHandler.write_event(client, AudioChunk(24000, 2, 1, block).event())
+                i += len(block)
+                if i == len(source):
+                    break
+            assert len(events) > 1, 'No PCM before the end of the stream'
+            await AsyncEventHandler.write_event(client, AudioStop().event())
+            assert events[-1].type == 'audio-stop'
+            assert b''.join(e.payload for e in events[1:-1]) == expected
+        # A failed utterance must not leak its tail into the next request.
+        from wyoming.error import Error
+        events.clear()
+        for msg in (AudioStart(24000, 2, 1), AudioChunk(24000, 2, 1, b'xx'*80),
+                    Error(code='tts_failed', text='tts_failed'), AudioStart(24000, 2, 1),
+                    AudioChunk(24000, 2, 1, bytes(300)), AudioStop()):
+            await AsyncEventHandler.write_event(client, msg.event())
+        assert [e.type for e in events] == ['audio-start','error','audio-start','audio-chunk','audio-stop']
+        assert events[-2].payload == bytes(600)
+
 
 asyncio.run(check())

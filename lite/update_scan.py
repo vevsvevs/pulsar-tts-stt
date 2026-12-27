@@ -149,6 +149,18 @@ def lock_pins():
     return result
 
 
+def dependency_range(package,version,dependency,cache):
+    info = pypi(package,cache)["info"]
+    if info["version"] != version:
+        info = get(f"https://pypi.org/pypi/{package}/{version}/json")["info"]
+    constraints = []
+    for line in info.get("requires_dist") or ():
+        req = Requirement(line)
+        if req.name.lower() == dependency and (not req.marker or req.marker.evaluate({"python_version":PYTHON})):
+            constraints.append(str(req.specifier))
+    return SpecifierSet(",".join(constraints))
+
+
 def update_locks(pins, registry, reports, changes, cache):
     locked=lock_pins()
     for name, entries in locked.items():
@@ -182,8 +194,6 @@ def update_locks(pins, registry, reports, changes, cache):
                 raise ValueError(f"Pin changed concurrently: {name}")
             path.write_text(content.replace(line,new,1))
         changes.append(f"{name} {ver}")
-        if name in registry["export_packages"] and any(p != LOCKS[-1] for p,_,_ in entries):
-            registry["export_packages"][name] = ver
         if name == "cmake":
             registry["native_cmake"] = ver
         notice = Path("THIRD_PARTY_NOTICES")
@@ -230,32 +240,8 @@ def cpu_wheels(package):
     return versions
 
 
-def audio_requirement(wheel):
-    """Read the selected CPU wheel metadata without importing or installing it."""
-    from email.parser import BytesParser
-    from io import BytesIO
-    from zipfile import ZipFile
-    url, digest = wheel
-    with urllib.request.urlopen(url,timeout=60) as response:
-        raw = response.read(64 * 1024**2)
-    if hashlib.sha256(raw).hexdigest() != digest:
-        raise ValueError("Invalid torchaudio wheel digest")
-    with ZipFile(BytesIO(raw)) as archive:
-        name, = (n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
-        info = BytesParser().parsebytes(archive.read(name))
-    reqs = [Requirement(r) for r in info.get_all("Requires-Dist", [])]
-    specs = [str(r.specifier) for r in reqs if r.name == "torch" and
-             (not r.marker or r.marker.evaluate({"python_version":PYTHON}))]
-    if not specs:
-        raise ValueError("Missing torchaudio dependency on torch")
-    return SpecifierSet(",".join(specs))
-
-
 def update_torch(registry, reports, changes):
-    # Silero converts on both architectures. GigaAM exports on AMD64 and
-    # verifies the resulting INT8 files on both targets.
     torch = cpu_wheels("torch")
-    audio = cpu_wheels("torchaudio")
     old = Version(registry["silero_torch"])
     candidate = max((v for v,files in torch.items() if set(files)==set(CPUS)), default=old)
     reports.append(f"- Silero Torch CPU {old} → {candidate}")
@@ -269,22 +255,6 @@ def update_torch(registry, reports, changes):
             if n!=1:
                 raise ValueError("Missing torch CPU pin")
             path.write_text(body)
-    exp = registry["export_packages"]
-    for av in sorted(audio,reverse=True):
-        if av < Version(exp["torchaudio"]) or "x86_64" not in audio[av]:
-            continue
-        spec = audio_requirement(audio[av]["x86_64"])
-        tv = max((v for v in torch if "x86_64" in torch[v] and v in spec
-                  and v >= Version(exp["torch"])), default=None)
-        if tv is None:
-            continue
-        reports.append(f"- GigaAM Torchaudio {av} требует torch{spec}, выбрано {tv}")
-        for name,version in (("torch",tv),("torchaudio",av)):
-            if str(version) != exp[name]:
-                exp[name] = str(version)
-                changes.append(f"{name} CPU {version}")
-        return
-    raise ValueError("No compatible GigaAM export wheels")
 
 
 def hub_info(repo):
@@ -374,76 +344,48 @@ def update_hub(registry,reports,changes,edge=True,asr=True):
         changes.append(f"GigaAM v3 {tip[:12]}")
 
 
-def model_generations(source):
-    tree=ast.parse(source)
-    model_names=set()
-    for node in ast.walk(tree):
-        if isinstance(node,ast.Constant) and isinstance(node.value,str):
-            if re.fullmatch(r"v[0-9]+_(?:ctc|rnnt)",node.value):
-                model_names.add(node.value)
-    return sorted({int(m.split("_")[0][1:]) for m in model_names
-                   if m.endswith("_ctc") and m.replace("_ctc","_rnnt") in model_names and 4<=int(m.split("_")[0][1:])<=99})
+    update_gigaam(reports, changes)
 
 
-def dependency_range(package,version,dependency,cache):
-    info = pypi(package,cache)["info"]
-    if info["version"] != version:
-        info = get(f"https://pypi.org/pypi/{package}/{version}/json")["info"]
-    constraints = []
-    for line in info.get("requires_dist") or ():
-        req = Requirement(line)
-        if req.name.lower() == dependency and (not req.marker or req.marker.evaluate({"python_version":PYTHON})):
-            constraints.append(str(req.specifier))
-    return SpecifierSet(",".join(constraints))
-
-
-def update_sdk_and_export(registry,reports,changes,cache,edge=True,asr=True):
-    import base64
-    if edge:
-        sdk=registry["sdk"]; tip=revision(sdk["repository"])
-        reports.append(f"- GigaEdge SDK: {sdk['revision']} → {tip}")
-        if tip!=sdk["revision"]:
-            old=sdk["revision"];sdk["revision"]=tip
-            notice=Path("THIRD_PARTY_NOTICES")
-            notice.write_text(notice.read_text().replace(old,tip))
-            changes.append("GigaEdge SDK "+tip[:12])
-    if not asr:
-        return []
-    # Export tools are build-only. Their compatibility is verified by export/regression CI.
-    exp=registry["export_packages"]
-    for name,old in sorted(exp.items(), key=lambda item: item[0]=="omegaconf"):
-        if name in {"torch","torchaudio"} or any(p != LOCKS[-1] for p,_,_ in lock_pins().get(name,())):
+def update_gigaam(reports, changes, path=Path("runtime/gigaam_catalog.json")):
+    from gigaam_quality import variants
+    catalog = json.loads(path.read_text())
+    models = catalog["models"]
+    names = get("https://huggingface.co/api/models?author=istupakov&search=gigaam-v&limit=100")
+    available = {m[1] for row in names if (m := re.fullmatch(
+        r"istupakov/gigaam-v([1-9][0-9]?)-onnx", row["id"])) and int(m[1]) >= 4}
+    for generation in sorted(set(models) | available, key=int):
+        repo = f"istupakov/gigaam-v{generation}-onnx"
+        current = models.get(generation, {})
+        tip, files = hub_info(repo)
+        old = current.get("revision")
+        reports.append(f"- {repo} {old or 'новая модель'} → {tip}")
+        if tip == old:
             continue
-        info=pypi(name,cache)
-        versions=version_candidates(info,old,cpus=("x86_64",))
-        if name=="omegaconf":
-            spec=dependency_range("hydra-core",exp["hydra-core"],name,cache)
-            candidate=next((v for v in versions if v[0] in spec),None)
-            chosen=candidate[0] if candidate else old
-            if chosen not in spec:
-                raise ValueError("Incompatible hydra-core and omegaconf")
-            reports.append(f"- hydra-core {exp['hydra-core']} требует omegaconf{spec}, выбрано {chosen}")
-        else:
-            candidate=next(versions,None)
-        reports.append(f"- Export {name}: {old} → {info['info']['version']}")
-        if candidate:
-            exp[name]=candidate[0]
-            changes.append(f"export {name} {candidate[0]}")
-    g=registry["gigaam"]; tip=revision(g["repository"]); wrapper=revision(g["wrapper_repository"])
-    new=base64.b64decode(api(g["repository"]+"/contents/gigaam/__init__.py?ref="+tip)["content"]).decode()
-    generations=model_generations(new)
-    reports.append(f"- GigaAM source {g['revision']} → {tip}; поколения {generations}; onnx-asr source {g['wrapper_revision']} → {wrapper}")
-    # Re-export whenever official source/wrapper changes or the export stack changes.
-    old_gens=set(g["generations"])
-    if not old_gens.issubset(generations):
-        raise ValueError("GigaAM upstream stopped advertising an existing generation")
-    model_changed=tip!=g["revision"] or wrapper!=g["wrapper_revision"] or set(generations)!=old_gens
-    export_changed=any(c.startswith(("export ","onnx-asr ","onnxruntime ","numpy ","torch CPU ","torchaudio CPU ")) for c in changes)
-    if model_changed or export_changed:
-        g.update(revision=tip,wrapper_revision=wrapper,generations=generations)
-        changes.append("GigaAM export "+", ".join("v"+str(v) for v in generations))
-        return generations
-    return []
+        parts = {k: [vocab, *graphs] for k, (_, vocab, graphs) in variants(int(generation)).items()}
+        required = {"LICENSE.txt", "config.json"}
+        for vocab, *graphs in parts.values():
+            required.add(vocab)
+            required.update(g + ".int8.onnx" for g in graphs)
+        if not required <= files.keys():
+            if current:
+                raise ValueError(f"{repo} missing {sorted(required - files.keys())}")
+            reports.append(f"- {repo} пропущен до появления полного набора INT8")
+            continue
+        pins = {n: hub_file(repo, tip, n, files[n]) for n in sorted(required)}
+        models[generation] = dict(repository=repo, revision=tip, parts=parts, files=pins)
+        changes.append(f"GigaAM v{generation} INT8 {tip[:12]}")
+    path.write_text(json.dumps(catalog, indent=2) + "\n")
+
+
+def update_sdk(registry,reports,changes):
+    sdk=registry["sdk"]; tip=revision(sdk["repository"])
+    reports.append(f"- GigaEdge SDK: {sdk['revision']} → {tip}")
+    if tip!=sdk["revision"]:
+        old=sdk["revision"];sdk["revision"]=tip
+        notice=Path("THIRD_PARTY_NOTICES")
+        notice.write_text(notice.read_text().replace(old,tip))
+        changes.append("GigaEdge SDK "+tip[:12])
 
 
 def update_base(registry,reports,changes):
@@ -497,11 +439,10 @@ def scan(pins,reports,changes,scope="all"):
         security_report(registry,reports)
     if scope in ("all","edge","asr"):
         update_hub(registry,reports,changes,edge=scope in ("all","edge"),asr=scope in ("all","asr"))
-    coupled=scope=="python" and any(c.startswith(("onnx-asr ","onnxruntime ","numpy ","torch CPU ","torchaudio CPU ")) for c in changes)
-    generations=update_sdk_and_export(registry,reports,changes,cache,
-          edge=scope in ("all","edge"),asr=scope in ("all","asr") or coupled)
+    if scope in ("all","edge"):
+        update_sdk(registry,reports,changes)
     if scope in ("all","base"):
         update_base(registry,reports,changes)
     REGISTRY.write_text(json.dumps(registry,indent=2)+"\n")
-    return generations
+    return []  # Empty export plan for the previous main workflow during promotion.
 

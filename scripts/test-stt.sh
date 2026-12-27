@@ -8,6 +8,7 @@ mkdir "$state/config"
 echo '[{"heard":"дома","replace_with":"низкий приоритет"},{"heard":"закрой двери","replace_with":"ДвериФайл"}]' > "$state/config/stt-replacements.json"
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_recognition.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_gateway.py
+docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_disconnect.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_voice_routing.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_worker.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_conversation.py
@@ -46,6 +47,8 @@ else: raise TimeoutError()'
   after=$(rss)
   echo "STT $label · RSS $before -> $after MiB"
   if [[ $channel == beta ]]; then
+    docker run --init --rm --network none -v "$state:/data:ro" -v "$PWD/tests:/tests:ro" \
+      -e "CHECK_MODEL=$label" --entrypoint python "$image" /tests/stt_disconnect_native.py
     docker exec "$cid" python /tests/smoke.py --timeout 60
     echo "RSS TTS + STT $(rss) MiB"
     for _ in {1..70}; do

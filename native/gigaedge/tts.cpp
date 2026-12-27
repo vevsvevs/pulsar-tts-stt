@@ -2,7 +2,10 @@
 // This process does not load the assistant, LLM, Piper, Silero Stress or ASR.
 #include "giga_edge/modules/tts/interpreter/backends/vits/interpreter.h"
 #include "giga_edge/modules/tts/interpreter/backends/vits/acoustic/voice_config.h"
+#include "giga_edge/modules/model/backends/onnxruntime/onnx_environment.h"
 #include <yaml-cpp/yaml.h>
+#include <map>
+#include <memory>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -10,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
@@ -23,6 +27,15 @@
 namespace {
 constexpr uint32_t kMaxTextBytes = 64000;
 constexpr uint32_t kError = 0xffffffffu;
+// Reserved words outside the valid PCM byte range. These also make
+// startup failures distinguishable without forwarding private SDK stderr.
+// Keep in sync with runtime/gigaedge_tts.py. The text protocol is separate.
+enum TtsFailure : uint32_t {
+  kConfig = 0xffff0001u, kVoice = 0xffff0002u, kModel = 0xffff0003u,
+  kSymbols = 0xffff0004u, kStart = 0xffff0005u, kInference = 0xffff0006u,
+  kPcm = 0xffff0007u, kStepLimit = 0xffff0008u, kMemory = 0xffff0009u,
+  kReset = 0xffff000au,
+};
 FILE* protocol = nullptr;
 void WriteU32(uint32_t value) {
   unsigned char buffer[4];
@@ -109,6 +122,7 @@ int main(int argc,char** argv) {
   // SDK diagnostics must never corrupt the binary stream or expose user text.
   int fd=dup(STDOUT_FILENO); if(fd<0) return 1;
   protocol=fdopen(fd,"wb"); if(!protocol || dup2(STDERR_FILENO,STDOUT_FILENO)<0) return 1;
+  uint32_t startup = 0;
   try {
     auto thread_count=[](const char* value) {
       size_t used=0; int threads=std::stoi(value,&used);
@@ -125,42 +139,70 @@ int main(int argc,char** argv) {
     }
     const bool acoustic_only=argc==4 && std::string(argv[1])=="--acoustic";
     if(argc!=3 && !acoustic_only) throw std::runtime_error("usage: bridge model-directory threads");
+    startup=kConfig;
     int threads=std::stoi(argv[acoustic_only?3:2]); if(threads<1 || threads>16) throw std::runtime_error("invalid thread count");
     auto root=std::filesystem::canonical(argv[acoustic_only?2:1]);
     auto params=giga_edge::ParseConfig<giga_edge::VitsTtsInterpreterParams>(Params(root,threads));
     auto reader=giga_edge::CreateDataReader(root.string());
+    startup=kVoice;
     const auto config=giga_edge::vits::ReadVoiceConfig(reader,params.acoustic.models_path+"/voice.json");
     if(config.sample_rate!=24000 || !params.voices.count("voice_1") || !params.voices.count("voice_2")) throw std::runtime_error("unexpected voice package");
+    startup=kModel;
     giga_edge::VitsTtsInterpreter tts;
+    // The VITS submodels run sequentially. Give them one intra-op pool for
+    // this worker instead of a separate set of runnable threads per session.
+    std::map<std::string, giga_edge::EnvironmentPtr> pools;
     std::unique_ptr<giga_edge::vits::AcousticModel> acoustic;
-    if(acoustic_only) acoustic=std::make_unique<giga_edge::vits::AcousticModel>(params.acoustic,reader,nullptr);
-    else if(!tts.Initialize(params,reader,nullptr) || !tts.IsReady()) throw std::runtime_error("VITS load failed");
+    if(acoustic_only) {
+      params.acoustic.onnx_environment="pulsar_vits";
+      pools.emplace(params.acoustic.onnx_environment,
+                    std::make_shared<giga_edge::OnnxEnvironment>(giga_edge::OnnxEnvironmentParams{threads,1}));
+      acoustic=std::make_unique<giga_edge::vits::AcousticModel>(params.acoustic,reader,&pools);
+    } else if(!tts.Initialize(params,reader,nullptr) || !tts.IsReady()) throw std::runtime_error("VITS load failed");
+    startup=0;
     Finish(static_cast<uint32_t>(config.sample_rate));
     uint32_t size=0, voice=0;
     while(ReadU32(size)) {
       if(size>kMaxTextBytes || !ReadU32(voice) || voice<1 || voice>2) throw std::runtime_error("invalid request");
       std::string text(size,'\0'); if(fread(text.data(),1,size,stdin)!=size) throw std::runtime_error("truncated text");
+      TtsFailure stage=kSymbols;
       try {
         pulsar::SpeechDynamics dynamics(voice);
         if(acoustic_only) {
           const auto prepared=pulsar::Prepared(text, config.alphabet);
-          if(!prepared.words.empty()) {
-            acoustic->Start(prepared,params.voices.at(voice==1?"voice_1":"voice_2"));
-            for(unsigned n=0;!acoustic->Finished();++n) {
-              if(n>200000) throw std::runtime_error("too many acoustic steps");
-              Audio(acoustic->NextChunk(), dynamics);
-            }
-          }
-          acoustic->Reset(); Finish(0); continue;
+          if(prepared.words.empty()) { Finish(0); continue; }
+          stage=kStart;
+          acoustic->Start(prepared,params.voices.at(voice==1?"voice_1":"voice_2"));
+        } else {
+          stage=kStart;
+          if(!tts.SetVoice(voice==1?"voice_1":"voice_2") || !tts.StartSynthesis(text))
+            throw std::runtime_error("VITS start failed");
         }
-        if(!tts.SetVoice(voice==1?"voice_1":"voice_2") || !tts.StartSynthesis(text)) throw std::runtime_error("VITS start failed");
-        for(unsigned n=0;!tts.IsFinished();++n) {
-          if(n>200000) throw std::runtime_error("too many synthesis steps");
-          Audio(tts.GetAudioChunk(), dynamics);
+        stage=kInference;
+        for(unsigned n=0;!(acoustic ? acoustic->Finished() : tts.IsFinished());++n) {
+          if(n>200000) { Finish(kStepLimit); return 1; }
+          const auto chunk=acoustic ? acoustic->NextChunk() : tts.GetAudioChunk();
+          stage=kPcm;
+          Audio(chunk,dynamics);
+          stage=kInference;
         }
-        tts.StopSynthesis(); Finish(0);
-      } catch(const std::exception&) { if(acoustic) acoustic->Reset(); else tts.StopSynthesis(); Finish(kError); }
+        stage=kReset;
+        if(acoustic) acoustic->Reset(); else tts.StopSynthesis();
+        Finish(0);
+      } catch(const std::bad_alloc&) {
+        Finish(kMemory);
+        return 1;
+      } catch(const std::exception&) {
+        // Treat the channel as consumed on failure. Never replay a partial utterance.
+        Finish(stage);
+        return 1;
+      }
     }
     return 0;
-  } catch(const std::exception&) { std::cerr<<"Pulsar GigaEdge VITS bridge failed\n"; return 1; }
+  } catch(const std::bad_alloc&) {
+    if(startup) Finish(kMemory);
+  } catch(const std::exception&) {
+    if(startup) Finish(startup);
+  }
+  return 1;
 }

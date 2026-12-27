@@ -1,29 +1,8 @@
 {
-  "exports": {
+  "models": {
     "4": {
-      "revision": "323ca6982c2238f9a7dd728e769dce09e1bcb908",
-      "wrapper_revision": "6febc4401ccc0a3adeb22b022b75e0d509a1f3f2",
-      "release": "models-gigaam-v4-323ca6982c22-507e4d89c69d",
-      "manifest_sha256": "507e4d89c69d0d7be43d5b2a91486223a6d8746ffd53a5ef06c061811c6af8ed",
-      "manifest_size": 5185,
-      "archives": {
-        "v4_ctc": [
-          "93eb3653d9cf146824366cec33ac13b1a5c28d1ab7f4f03128454ce0ec3390f4",
-          159798708
-        ],
-        "v4_e2e_ctc": [
-          "350771e7bfecf21b8f9106ad47d3297b252468bf4ed2ac6fd7b3cbff86ec666c",
-          159799171
-        ],
-        "v4_rnnt": [
-          "a905ef4072b9d77efccd6e368413495d6301dda20235ea430b8dd34bd00e19cd",
-          163689240
-        ],
-        "v4_e2e_rnnt": [
-          "e9a7715dc9d2b90375d3a7168d667c4cd70ee4b095887491e68549940b5b6717",
-          163666610
-        ]
-      },
+      "repository": "istupakov/gigaam-v4-onnx",
+      "revision": "8dc5855a691fb7f77081a46bf74c33980647c137",
       "parts": {
         "v4_ctc": [
           "v4_ctc_vocab.txt",
@@ -45,6 +24,56 @@
           "v4_rnnt_e2e_decoder",
           "v4_rnnt_e2e_joint"
         ]
+      },
+      "files": {
+        "LICENSE.txt": {
+          "size": 1061,
+          "sha256": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925"
+        },
+        "config.json": {
+          "size": 259,
+          "sha256": "90a6eaf3b2c8de5b64cd42cebd7b7816a0cec6d75cc175b6647b84b1a0649b7d"
+        },
+        "v4_ctc.int8.onnx": {
+          "size": 250327515,
+          "sha256": "5e186aac1fdd2e3a0e6e94a7f80d3ba827b1c28f3a4a68d7aad96f0cf6a1fef9"
+        },
+        "v4_ctc_e2e_vocab.txt": {
+          "size": 843,
+          "sha256": "c6a37fab667d53c37e66835c90083808daa116c3993c5e93ce518b5a3896de6e"
+        },
+        "v4_ctc_vocab.txt": {
+          "size": 333,
+          "sha256": "97cb664d8616a79bd32cec70a928613eda6792cf135f212c81cfc954ea32d1c1"
+        },
+        "v4_rnnt_decoder.int8.onnx": {
+          "size": 2156695,
+          "sha256": "2c841480f79447e91442455a0e8f67b7b141942af6f94f89d5301a2ea2e82174"
+        },
+        "v4_rnnt_e2e_decoder.int8.onnx": {
+          "size": 2156695,
+          "sha256": "8a2c5bda3f593e74edca88a63fc1fc29925a78f37ca31ec4a1183ba6449d6612"
+        },
+        "v4_rnnt_e2e_joint.int8.onnx": {
+          "size": 704031,
+          "sha256": "b8a9206d22d64530a1ec8171f5a346da40da12f7af5d3a02d49c6fd0e4b19d03"
+        },
+        "v4_rnnt_e2e_vocab.txt": {
+          "size": 9982,
+          "sha256": "4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923"
+        },
+        "v4_rnnt_encoder.int8.onnx": {
+          "size": 249687548,
+          "sha256": "2709bd3955d33d3f966e2ede092f957bf629010f48fbc120e3773343d8c7f922"
+        },
+        "v4_rnnt_joint.int8.onnx": {
+          "size": 703987,
+          "sha256": "ee7fc8695ac57519b5b3d591feaadcf946700a3d9a16016fbec64f7187cde8e7"
+        },
+        "v4_rnnt_vocab.txt": {
+          "size": 10789,
+          "sha256": "531ead751cc5929eb9dc5876de762c6a428139218ccd13f6eb8e2cc5be362a5e"
+        }
       }
     }
   }
