@@ -145,13 +145,14 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unavailable_partial_then_download_failure(self):
         def probe(url, size):
-            if 'github.com' in url or 'istupakov' in url:
+            if url.startswith(model_store.registry.PREFIX) or 'istupakov' in url:
                 raise OSError()
             return size
         with patch.object(model_store, 'probe', side_effect=probe), patch.object(model_store.ru, 'prepare', side_effect=OSError()) as download:
             result = await self.submit({'settings': dict(stt=True, stt_model='GigaAM v4 CTC',
                                                         frontend_accent='ruaccent', threads=3)})
             self.assertEqual(result['state'], 'review', result)
+            self.assertEqual(result['warnings'][0]['source'], 'GitHub Packages')
             self.assertEqual(result['restored']['stt'], False)
             self.assertEqual(result['restored']['stt_model'], settings.DEFAULTS['stt_model'])
             self.assertEqual([x['name'] for x in result['downloads']], ['RUAccent Small'])

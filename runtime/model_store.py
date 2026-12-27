@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import frontend_contract as frontend
+import registry
 import gigaam
 import gigaedge_models as edge
 import ruaccent_models as ru
@@ -17,7 +18,7 @@ from settings import SettingsError
 
 DATA = Path('/data')
 HF = 'Hugging Face'
-GITHUB = 'GitHub'
+GITHUB = 'GitHub Packages'
 # Only active inside a confirmed installation. No URLs come from the client.
 transfer = contextvars.ContextVar('transfer', default=None)
 
@@ -66,9 +67,9 @@ def groups(cfg):
             raise ValueError('Invalid cache')
         if not gigaam.valid(folder, key):
             if key in gigaam.V4_PARTS:
-                _, base, _, size, (_, archive) = gigaam.bundle_spec(key)
-                urls = {base + 'manifest.json': size, base + key + '.tar.gz': archive}
-                source, extra = GITHUB, 2 * archive
+                urls = {registry.blob_url(digest): size
+                        for _, digest, size, local in gigaam.resources(gigaam.CACHE, key) if not local}
+                source, extra = GITHUB, 0
             else:
                 urls = {gigaam.BASE + n: 0 for n in gigaam.files(key)
                         if not gigaam.verified(folder / n, gigaam.HASHES[n])}
@@ -95,7 +96,8 @@ def groups(cfg):
 def probe(url, expected):
     # Test the actual file, including its redirected download host. Never read a full model.
     request = urllib.request.Request(url, headers={'Range': 'bytes=0-0', 'Accept-Encoding': 'identity'})
-    with urllib.request.urlopen(request, timeout=7) as reply:
+    with (registry.open_blob(url, timeout=10, probe=True) if url.startswith(registry.PREFIX)
+          else urllib.request.urlopen(request, timeout=7)) as reply:
         if not reply.url.startswith('https://') or reply.status not in (200, 206) or not reply.read(1):
             raise OSError('File unavailable')
         if reply.headers.get_content_type() == 'text/html':

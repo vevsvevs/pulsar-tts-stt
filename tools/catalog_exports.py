@@ -1,89 +1,81 @@
-"""Publish only bundles that passed both native verification jobs.
-
-Model releases are immutable prereleases, not HA app updates. The app
-candidate references their exact archive and manifest digests.
-"""
+"""Publish verified GigaAM files as content-addressed OCI layers."""
 import argparse
-import hashlib
 import json
-import os
-import re
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
 
 from gigaam_export import variants, hash_file
 
-def command(*args, **kw):
-    return subprocess.check_output(args, **kw)
+PACKAGE = "vevsvevs/pulsar-tts-stt-models"
+
 
 def publish(generation, exported, registry, catalog):
-    source=exported/f"v{generation}"
-    manifest=source/"manifest.json"
-    data=json.loads(manifest.read_text())
-    rev=registry["gigaam"]["revision"]
-    wrapper=registry["gigaam"]["wrapper_revision"]
-    if data["gigaam_revision"]!=rev or data["onnx_asr_revision"]!=wrapper or data["generation"]!=generation:
-        raise ValueError("wrong export identity")
-    selected=variants(generation)
-    if set(data["models"])!=set(selected):
-        raise ValueError("incomplete export")
-    digest=hash_file(manifest)
-    tag=f"models-gigaam-v{generation}-{rev[:12]}-{digest[:12]}"
-    repo=os.environ["GITHUB_REPOSITORY"]
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp=Path(tmp);work=tmp/"release";work.mkdir()
-        shutil.copyfile(manifest,work/"manifest.json")
-        shutil.copyfile(exported/"export-packages.txt",work/"export-packages.txt")
-        bundle={}
-        for key in selected:
-            path=work/(key+".tar.gz")
-            # GNU tar + gzip -n, matching previous immutability convention.
-            with path.open("wb") as out:
-                tar=subprocess.Popen(["tar","--sort=name","--mtime=@0","--owner=0","--group=0","--numeric-owner","-C",str(source),"-cf","-",key],stdout=subprocess.PIPE)
-                try:
-                    subprocess.run(["gzip","-n"],stdin=tar.stdout,stdout=out,check=True)
-                finally:
-                    tar.stdout.close()
-                if tar.wait()!=0:
-                    raise RuntimeError("tar failed")
-            bundle[key]=[hash_file(path),path.stat().st_size]
-        (work/"SHA256SUMS").write_text("".join(f"{hash_file(f)}  {f.name}\n" for f in sorted(work.iterdir())))
-        files=[str(f) for f in work.iterdir()]
-        exists=subprocess.run(["gh","release","view",tag,"--repo",repo],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
-        if not exists:
-            subprocess.run(["gh","release","create",tag,"--repo",repo,"--target",os.environ["PLAN_SHA"],"--prerelease","--latest=false","--title",f"GigaAM v{generation} INT8 · {digest[:12]}","--notes",f"Verified original checkpoints and INT8 inference on AMD64 and ARM64. Run {os.environ['GITHUB_RUN_ID']}. Model assets only; not an app release.",*files],check=True)
-        else:
-            verify=tmp/"existing";verify.mkdir()
-            subprocess.run(["gh","release","download",tag,"--repo",repo,"-D",str(verify)],check=True)
-            for path in work.iterdir():
-                if hash_file(path)!=hash_file(verify/path.name):
-                    raise ValueError("Immutable release assets changed")
-        catalog["exports"][str(generation)]={"revision":rev,"wrapper_revision":wrapper,"release":tag,"manifest_sha256":digest,"manifest_size":manifest.stat().st_size,"archives":bundle,
-                                               "parts":{key:[vocab,*parts] for key,(_,vocab,parts) in selected.items()}}
-    return tag
+    source = exported / f"v{generation}"
+    manifest = source / "manifest.json"
+    data = json.loads(manifest.read_text())
+    rev = registry["gigaam"]["revision"]
+    wrapper = registry["gigaam"]["wrapper_revision"]
+    if (data["gigaam_revision"], data["onnx_asr_revision"], data["generation"]) != (rev, wrapper, generation):
+        raise ValueError("Wrong export identity")
+    selected = variants(generation)
+    if set(data["models"]) != set(selected):
+        raise ValueError("Incomplete export")
+    digest = hash_file(manifest)
+    tag = f"gigaam-v{generation}-{digest}"
+    ref = f"ghcr.io/{PACKAGE}:{tag}"
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        shutil.copyfile(manifest, work / "manifest.json")
+        shutil.copyfile(exported / "export-packages.txt", work / "export-packages.txt")
+        for key, (_, vocab, parts) in selected.items():
+            files = data["models"][key]["files"]
+            if set(files) != {"LICENSE.txt", "config.json", vocab, *(p+".int8.onnx" for p in parts)}:
+                raise ValueError("Unexpected export file list")
+            for name, info in files.items():
+                path = source / key / name
+                if path.is_symlink() or path.stat().st_size != info["size"] or hash_file(path) != info["sha256"]:
+                    raise ValueError("Model verification failed: " + name)
+                target = work / info["sha256"]
+                if not target.exists():
+                    shutil.copyfile(path, target)
+        layers = {p.name: ("sha256:" + hash_file(p), p.stat().st_size) for p in work.iterdir()}
+        subprocess.run(["oras", "push", "--artifact-type", "application/vnd.pulsar.gigaam.v1",
+                        "--annotation", "org.opencontainers.image.source=https://github.com/vevsvevs/pulsar-tts-stt",
+                        "--annotation", "org.opencontainers.image.created=1970-01-01T00:00:00Z",
+                        ref, *sorted(layers)], cwd=work, check=True)
+        remote = json.loads(subprocess.check_output(["oras", "manifest", "fetch", ref]))
+        if {d["annotations"]["org.opencontainers.image.title"]: (d["digest"], d["size"])
+                for d in remote["layers"]} != layers:
+            raise ValueError("GHCR layer mismatch")
+    catalog["exports"][str(generation)] = {
+        "revision": rev, "wrapper_revision": wrapper, "package": PACKAGE,
+        "manifest_sha256": digest, "manifest_size": manifest.stat().st_size,
+        "files": {key: model["files"] for key, model in data["models"].items()},
+        "parts": {key: [vocab, *parts] for key, (_, vocab, parts) in selected.items()}}
+    return ref
+
 
 def main():
-    parser=argparse.ArgumentParser()
-    parser.add_argument("--exported",type=Path,default=Path("exported"))
-    parser.add_argument("--plan",required=True)
-    args=parser.parse_args()
-    plan=json.loads(args.plan)
-    registry=json.loads(Path("lite/update_sources.json").read_text())
-    path=Path("runtime/gigaam_catalog.json");catalog=json.loads(path.read_text())
-    notice=Path("THIRD_PARTY_NOTICES")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exported", type=Path, default=Path("exported"))
+    parser.add_argument("--plan", required=True)
+    args = parser.parse_args()
+    plan = json.loads(args.plan)
+    registry = json.loads(Path("lite/update_sources.json").read_text())
+    path = Path("runtime/gigaam_catalog.json")
+    catalog = json.loads(path.read_text())
     for generation in plan:
-        tag=publish(generation,args.exported,registry,catalog)
-        entry=f"\nGigaAM v{generation} INT8: official GigaAM / onnx-asr source pins and licenses in verified model release {tag}.\n"
-        if entry not in notice.read_text():
-            notice.write_text(notice.read_text()+entry)
-    path.write_text(json.dumps(catalog,indent=2)+"\n")
-    sys.path.insert(0,str(Path("runtime").resolve()))
+        print(publish(generation, args.exported, registry, catalog))
+    path.write_text(json.dumps(catalog, indent=2) + "\n")
+    sys.path.insert(0, str(Path("runtime").resolve()))
     import settings
     for generation in plan:
         if sum(s.startswith(f"GigaAM v{generation} ") for s in settings.STT_MODELS) != len(variants(generation)):
             raise ValueError(f"Incomplete settings choices for GigaAM v{generation}")
-if __name__=="__main__":
+
+
+if __name__ == "__main__":
     main()
