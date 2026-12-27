@@ -1,6 +1,7 @@
 """Verified optional GigaEdge resources; no remote code or unpinned revisions."""
 
 import hashlib
+from functools import lru_cache
 import fcntl
 import json
 import shutil
@@ -12,6 +13,7 @@ from urllib.parse import quote
 
 LOCK = Path(__file__).with_name("gigaedge_models.json")
 CACHE = Path("/data/gigaedge")
+BUNDLED = Path("/opt/gigaedge/tts")
 REPOS = {"tts": "ai-sage/GigaEdge-Models", "function_calling": "ai-sage/GigaEdge-LLM"}
 VOICES = {"Alisa": ("ru_RU-alisa-medium", None),
           "GigaEdge · женский": ("ru_RU-gigaedge-female", 1),
@@ -54,7 +56,9 @@ def check(folder, files):
     return True
 
 
-def download(url, path, metadata):
+def download(url, path, metadata, *, progress=None):
+    if progress is None:
+        from model_store import progress
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(path.suffix + ".part")
     for attempt in range(3):
@@ -62,7 +66,6 @@ def download(url, path, metadata):
             with urllib.request.urlopen(url, timeout=60) as response, part.open("wb") as f:
                 if not response.url.startswith("https://"):
                     raise ValueError("HTTPS required")
-                from model_store import progress
                 progress(url, 0)
                 remaining = metadata["size"]
                 while chunk := response.read(1024 * 1024):
@@ -84,23 +87,42 @@ def download(url, path, metadata):
 
 
 def prepare(kind, root=CACHE, lock=LOCK, *, text_only=False, text_stages=None, acoustic_only=False):
+    if acoustic_only:
+        if kind != "tts" or text_only:
+            raise ValueError("Invalid voice selection")
+        return BUNDLED
     if root.is_symlink(): raise ValueError("Invalid GigaEdge cache root")
     root.mkdir(parents=True,exist_ok=True)
     with (root/("."+kind+".lock")).open("w") as guard:
         fcntl.flock(guard,fcntl.LOCK_EX)
-        return _prepare(kind,root,lock,text_only=text_only,text_stages=text_stages,acoustic_only=acoustic_only)
+        folder = _prepare(kind, root, lock, text_only=kind == "tts" or text_only, text_stages=text_stages)
+        if kind == "tts":
+            return _view(folder.resolve(), BUNDLED)[1]
+        return folder
+
+
+@lru_cache(maxsize=4)
+def _view(folder, voice):
+    """Native SDK expects one model root. Keep all links out of persistent storage."""
+    work = tempfile.TemporaryDirectory(prefix="pulsar-tts-")
+    view = Path(work.name) / "tts"
+    (view / "model").mkdir(parents=True)
+    for path in (voice / "model").iterdir():
+        if path.name != "text":
+            (view / "model" / path.name).symlink_to(path)
+    (view / "model/text").symlink_to(folder / "model/text")
+    (view / "meta.json").symlink_to(voice / "meta.json")
+    return work, view
 
 
 def resources(kind, lock=LOCK, *, text_only=False, text_stages=None, acoustic_only=False):
     repo, rev, files=spec(kind,lock)
     if text_only or acoustic_only:
         if kind!="tts": raise ValueError("Only TTS can be partitioned")
-        common=lambda name:name.startswith("model/licenses/") or name in ("model/config.yaml","model/NOTICE","meta.json")
         if text_only:
             from frontend_contract import GIGA_FILES
             selected=set().union(*(GIGA_FILES[c] for c in text_stages)) if text_stages is not None else None
-            files={name:meta for name,meta in files.items() if common(name) or
-                (name.startswith("model/text/") and (selected is None or name.rsplit("/",1)[1] in selected))}
+            files={name:meta for name,meta in files.items() if (name.startswith("model/text/") and (selected is None or name.rsplit("/",1)[1] in selected))}
         else:
             files={name:meta for name,meta in files.items() if not name.startswith("model/text/")}
     return repo, rev, files

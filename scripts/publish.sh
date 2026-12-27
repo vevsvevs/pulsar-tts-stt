@@ -46,10 +46,10 @@ test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.imag
 test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$ref")" = "$version"
 # Test public model availability using only the verified image, without credentials.
 docker run --rm --entrypoint python "$ref" -c '
-import gigaam as g, model_store, registry
+import gigaam as g, model_store
 for key in g.V4_PARTS:
-    for _, digest, size, _ in g.resources(g.CACHE, key):
-        assert model_store.probe(registry.blob_url(digest), size) == size'
+    for name, _, size, _ in g.resources(g.CACHE, key):
+        assert model_store.probe(g.model_base(key) + name, size) == size'
 tag="refs/tags/v$version"
 gh auth setup-git
 existing=$(git ls-remote --refs origin "$tag" | cut -f1)

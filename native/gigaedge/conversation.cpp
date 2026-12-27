@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -43,6 +44,12 @@ bool ReadU32(uint32_t& value) {
   return true;
 }
 void Finish() { if(fflush(protocol)) throw std::runtime_error("protocol closed"); }
+// Only fixed four-byte milestones are allowed on the private startup channel.
+// Flush before each operation so even a fatal signal leaves the last stage.
+void Phase(const char (&tag)[5]) {
+  if(fwrite(tag,1,4,protocol)!=4) throw std::runtime_error("protocol closed");
+  Finish();
+}
 std::string Trim(std::string text) {
   auto first=text.find_first_not_of(" \t\r\n"); if(first==std::string::npos) return {};
   return text.substr(first,text.find_last_not_of(" \t\r\n")-first+1);
@@ -94,18 +101,22 @@ int Run(const std::filesystem::path& model, int threads, const std::string& url,
         const std::string& gender) {
   const char* token=std::getenv("GIGA_EDGE_HA_TOKEN");
   if(!token || !*token) throw std::runtime_error("MCP token missing");
+  Phase("CONF");
   Configure(model, threads);
+  Phase("LAYO");
   EnsureNodesRegistered();
   const auto layout=ReadModelLayout(model);
   std::mutex mutex;
   std::optional<AssistantResult> completed;
   bool armed=false;
+  Phase("LOAD");
   RuntimeManager manager(layout.core,layout.parts,{},{});
   if(!manager.InitialUpdateState().inactive_versions.empty()) throw std::runtime_error("graph failed");
   auto runtime=manager.Model();
   std::unordered_set<std::string> fed={"text","follow_up","cancel","dialogue_reset","speech_synthesized","gender","pronoun","speaker_room"};
   const auto& names=runtime->InputNames();
   if(std::unordered_set<std::string>(names.begin(),names.end())!=fed) throw std::runtime_error("unexpected input graph");
+  Phase("LINK");
   auto transport=web_transport_curl::CreateCurlWebTransport(url);
   if(!transport) throw std::runtime_error("curl transport missing");
   mcp_http::HttpConnectionOptions options;
@@ -114,12 +125,14 @@ int Run(const std::filesystem::path& model, int threads, const std::string& url,
   if(!house) throw std::runtime_error("MCP transport missing");
   auto capability=mcp::CreateMcpCapability(manager);
   manager.RegisterCapability<mcp::IMCPCapability>(capability);
+  Phase("MCPI");
   capability->OnConnectionAdded("ha",house);
   const auto deadline=std::chrono::steady_clock::now()+15s;
   while(capability->GetServerIds().empty()) {
-    if(std::chrono::steady_clock::now()>deadline) throw std::runtime_error("MCP connection failed");
+    if(std::chrono::steady_clock::now()>deadline) return 73;  // MCP registration timed out
     std::this_thread::sleep_for(20ms);
   }
+  Phase("WARM");
   runtime->Subscribe<AssistantResult>({},"assistant_result",[&](const AssistantResult& result,const std::any&) {
     if(!result.is_final || result.request_id.empty() || result.finish_reason==StreamFinishReason::CANCELLED ||
        (result.status==AssistantStatus::OK && !result.tool_calls.empty())) return;
@@ -193,6 +206,11 @@ int Run(const std::filesystem::path& model, int threads, const std::string& url,
 } // namespace
 
 int main(int argc,char** argv) {
+#if defined(__x86_64__)
+  // Same baseline as portable_cpu.py. Report unsupported virtual CPUs before
+  // loading any model or connecting to the local Assist adapter.
+  if(!__builtin_cpu_supports("sse4.2") || !__builtin_cpu_supports("popcnt")) return 72;
+#endif
   auto parent=getppid();
   if(parent==1||prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent) return 1;
   int fd=dup(STDOUT_FILENO);
@@ -203,6 +221,8 @@ int main(int argc,char** argv) {
     int threads=std::stoi(argv[2]);
     if(threads<1 || threads>16) throw std::runtime_error("invalid thread count");
     return Run(argv[1],threads,argv[3],argv[4]);
+  } catch(const std::bad_alloc&) {
+    return 71;  // Failed allocation, distinct from a signal or a cgroup OOM kill.
   } catch(const std::exception&) {
     std::cerr<<"Pulsar GigaEdge conversation bridge failed\n";
     return 1;

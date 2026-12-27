@@ -49,6 +49,28 @@ HA_URL_ENV = 'PULSAR_HA_URL'
 HA_TOKEN_ENV = 'PULSAR_HA_TOKEN'
 
 
+class CatalogError(ValueError):
+    """Retain only a local error category. The HA reply can contain private data."""
+    def __init__(self, code, operation="websocket"):
+        super().__init__(code)
+        self.code = code
+        self.operation = operation
+
+
+def catalog_error(exc, operation):
+    if isinstance(exc, CatalogError):
+        return exc
+    if isinstance(exc, TimeoutError) or type(exc).__name__ == 'WebSocketTimeoutException':
+        code = 'HA_TIMEOUT'
+    elif getattr(exc, 'status_code', None) in (401, 403):
+        code = 'HA_AUTH' if exc.status_code == 401 else 'HA_DENIED'
+    elif isinstance(exc, (ConnectionError, OSError)) or operation == 'websocket':
+        code = 'HA_CONNECT'
+    else:
+        code = 'HA_REPLY'
+    return CatalogError(code, operation)
+
+
 class ConnectionNotConfigured(ValueError):
     pass
 
@@ -205,26 +227,43 @@ class AssistCore:
             scheme = 'wss' if self.origin.scheme == 'https' else 'ws'
             address, host = scheme + '://' + self.origin.netloc + '/api/websocket', self.origin.hostname
         # Reject redirects; do not transmit the access token to another host.
-        ws = websocket.create_connection(address, timeout=5, suppress_origin=True,
-                                         http_no_proxy=[host], redirect_limit=0)
+        try:
+            ws = websocket.create_connection(address, timeout=5, suppress_origin=True,
+                                             http_no_proxy=[host], redirect_limit=0)
+        except Exception as exc:
+            raise catalog_error(exc, 'websocket') from None
         try:
             def recv():
                 value = json.loads(ws.recv())
                 if not isinstance(value, dict):
-                    raise ValueError('Invalid HA message')
+                    raise CatalogError('HA_REPLY')
                 return value
 
             if recv().get('type') != 'auth_required':
-                raise ValueError('Unexpected HA authentication challenge')
+                raise CatalogError('HA_REPLY')
             ws.send(json.dumps({'type': 'auth', 'access_token': self.token}))
-            if recv().get('type') != 'auth_ok':
-                raise ValueError('HA authentication failed')
+            auth = recv().get('type')
+            if auth != 'auth_ok':
+                raise CatalogError('HA_AUTH' if auth == 'auth_invalid' else 'HA_REPLY')
 
             def get(number, command):
-                ws.send(json.dumps({'id': number, 'type': command}))
-                result = recv()
-                if result.get('id') != number or result.get('type') != 'result' or result.get('success') is not True:
-                    raise ValueError('HA catalog request failed')
+                try:
+                    ws.send(json.dumps({'id': number, 'type': command}))
+                    result = recv()
+                except Exception as exc:
+                    raise catalog_error(exc, command) from None
+                if result.get('id') != number or result.get('type') != 'result':
+                    raise CatalogError('HA_REPLY', command)
+                if result.get('success') is not True:
+                    error = result.get('error')
+                    code = error.get('code') if isinstance(error, dict) else None
+                    if code in ('unauthorized', 'forbidden', 'not_allowed'):
+                        raise CatalogError('HA_DENIED', command)
+                    if code == 'unknown_command':
+                        raise CatalogError('HA_UNSUPPORTED', command)
+                    raise CatalogError('HA_REQUEST', command)
+                if 'result' not in result:
+                    raise CatalogError('HA_REPLY', command)
                 return result['result']
 
             yield get
@@ -232,13 +271,21 @@ class AssistCore:
             ws.close(timeout=0)
 
     def snapshot(self):
-        with self._connection() as get:
-            exposure = get(1, 'homeassistant/expose_entity/list')['exposed_entities']
-            entities = get(2, 'config/entity_registry/list')
-            devices = get(3, 'config/device_registry/list')
-            areas = get(4, 'config/area_registry/list')
-            states = get(5, 'get_states')
-            return catalog(exposure, entities, devices, areas, states)
+        operation = 'websocket'
+        try:
+            with self._connection() as get:
+                operation = 'homeassistant/expose_entity/list'
+                exposure = get(1, operation)['exposed_entities']
+                entities = get(2, 'config/entity_registry/list')
+                devices = get(3, 'config/device_registry/list')
+                areas = get(4, 'config/area_registry/list')
+                states = get(5, 'get_states')
+                operation = 'catalog'
+                return catalog(exposure, entities, devices, areas, states)
+        except CatalogError:
+            raise
+        except Exception as exc:
+            raise catalog_error(exc, operation) from None
 
     def room(self, context):
         with self._connection() as get:
@@ -498,6 +545,7 @@ class LocalAdapter:
     """Loopback only, ephemeral port and per-worker random token; never ingress."""
     def __init__(self, api):
         self.adapter = Adapter(api)
+        self.catalog_failure = None
         self.secret = secrets.token_urlsafe(32)
         owner = self
 
@@ -536,7 +584,11 @@ class LocalAdapter:
                     try:
                         result = owner.adapter.dispatch(message.get('method'), message.get('params') or {})
                         response = {'jsonrpc': '2.0', 'id': ident, 'result': result}
-                    except Exception:
+                    except Exception as exc:
+                        if message.get('method') in ('tools/list', 'resources/read'):
+                            # Never retain the exception object, its traceback or the request.
+                            safe = catalog_error(exc, 'catalog')
+                            owner.catalog_failure = (safe.code, safe.operation)
                         response = {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32000, 'message': 'Assist unavailable'}}
                     self.respond(200, response)
                 except (ValueError, TypeError, OSError):

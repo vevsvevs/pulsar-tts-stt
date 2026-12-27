@@ -38,15 +38,22 @@ fi
 # Native bridges intentionally reject parent PID 1 (orphan protection).
 # Docker init ensures the directly invoked Python test has a normal PID,
 # just like the independently spawned model workers in the real application.
+docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_agent_startup.py
 docker run --rm --network none -v "$PWD/tests:/tests:ro" --entrypoint python "$image" /tests/test_voice_routing.py
 docker run --rm --network none -v "$PWD/tests:/tests:ro" --entrypoint python "$image" /tests/test_memory.py
 docker run --rm --network none -v "$PWD/tests:/tests:ro" --entrypoint python "$image" /tests/test_ha_assist.py
 docker run --init --rm --network none -v "$PWD/tests:/tests:ro" --entrypoint python "$image" /tests/test_gateway.py StandaloneBoundary
 echo 'GigaEdge: direct native inference and virtual-house Assist'
 docker run --init --rm --memory=3g -v "$state:/data" -v "$PWD/tests:/tests:ro" -v "$fixture:/fixture:ro" --entrypoint python "$image" /tests/test_gigaedge.py
+# Startup failures use the same verified weights, with no route to a live HA.
+docker run --init --rm --network none --add-host supervisor:127.0.0.1 --memory=2g \
+  -v "$state:/data:ro" -v "$PWD/tests:/tests:ro" --entrypoint python "$image" /tests/agent_startup_native.py
+if [[ $(uname -m) == x86_64 && "${GITHUB_ACTIONS:-}" == true ]]; then
+  bash scripts/test-agent-cpu.sh "$image" "$state" "$fixture"
+fi
 # Both voices and all output modes. Shared text sources must work offline.
 mkdir -p "$state/assets-v1/sources"
-cp assets/sources/mitrokun.tar.gz "$state/assets-v1/sources/"
+cp build/sources/mitrokun.tar.gz "$state/assets-v1/sources/"
 for mode in native resample48; do
   for gender in female male; do
     echo "GigaEdge: offline Wyoming $gender / $mode"

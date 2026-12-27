@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 
 from conversation import Reply, handler_factory
-from gigaedge_native import Bridge
+from agent_startup import AgentBridge, Startup
+from worker import StartupReported
 from ha_assist import AssistCore, LocalAdapter
 from wyoming.server import AsyncServer
 
@@ -19,10 +20,9 @@ CORE = Path(__file__).with_name("gigaedge_core.yaml")
 LOG = logging.getLogger(__name__)
 
 
-
 class Backend:
     def __init__(self, path, threads, api=None):
-        self.api = AssistCore() if api is None else api
+        self.api = api
         self.local = None
         self.model = Path(path)
         self.threads = threads
@@ -36,6 +36,21 @@ class Backend:
         if self.bridge is not None and self.bridge.process is not None and self.bridge.process.returncode is None:
             return
         await self.close()
+        startup = Startup()
+        try:
+            if self.api is None:
+                self.api = AssistCore()
+            await self._start(startup)
+        except Exception as exc:
+            LOG.error("%s", startup.report(exc, self.bridge, self.local))
+            await self.close()
+            raise StartupReported() from None
+        except BaseException:
+            await self.close()
+            raise
+
+    async def _start(self, startup):
+        startup.phase = "подготовка файлов модели"
         self.temp = tempfile.TemporaryDirectory(prefix="pulsar-conversation-")
         root = Path(self.temp.name)
         (root / "meta.json").write_text('{"core":"core","parts":{"function_calling":"function_calling"}}')
@@ -51,14 +66,11 @@ class Backend:
         env.pop("PULSAR_MCP_TOKEN", None)
         env.pop("PULSAR_HA_URL", None)
         env.pop("PULSAR_HA_TOKEN", None)
-        try:
-            self.local = LocalAdapter(self.api)
-            env["GIGA_EDGE_HA_TOKEN"] = self.local.secret
-            self.bridge = Bridge(BINARY, (root, self.threads, self.local.url, "female"), 0x47454331, env)
-            await self.bridge.open()
-        except BaseException:
-            await self.close()
-            raise
+        startup.phase = "запуск локального адаптера Assist"
+        self.local = LocalAdapter(self.api)
+        env["GIGA_EDGE_HA_TOKEN"] = self.local.secret
+        self.bridge = AgentBridge(BINARY, (root, self.threads, self.local.url, "female"), 0x47454331, env)
+        await self.bridge.open()
 
     async def close(self):
         if self.bridge is not None:

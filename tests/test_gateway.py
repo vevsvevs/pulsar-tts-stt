@@ -14,7 +14,7 @@ from wyoming.info import Info
 from gateway import Gateway, VoiceRouter, FrontendWorker, information
 from conversation import program
 from monitor import serve as monitor_serve
-from worker import Worker
+from worker import StartupReported, Worker
 
 # An actual child process with the same private socket protocol. The real engines
 # are exercised separately in the Docker smoke tests on both architectures.
@@ -95,6 +95,19 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def receive(self):
         return await asyncio.wait_for(async_read_event(self.reader), 5)
+
+    async def test_startup_error_is_private_and_not_logged_twice(self):
+        agent = Worker('conversation', 'Agent', self.tmp.name, 0)
+        agent._connect = AsyncMock(side_effect=StartupReported('private-test-marker'))
+        self.gateway.workers['conversation'] = agent
+        with self.assertNoLogs('pulsar.gateway', 'ERROR'):
+            await self.send('transcript')
+            response = await self.receive()
+        self.assertEqual(response.type, 'error')
+        self.assertEqual(response.data['code'], 'conversation_failed')
+        self.assertNotIn('private-test-marker', str(response.data))
+        self.assertEqual(agent.failures, 1)
+        self.assertEqual(agent._connect.await_count, 1)
 
     async def test_live_swap_waits_for_stream_and_preserves_connection(self):
         await self.send('synthesize-start')

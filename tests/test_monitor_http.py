@@ -145,13 +145,15 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unavailable_partial_then_download_failure(self):
         def probe(url, size):
-            if 'github.com' in url or 'istupakov' in url:
+            if 'istupakov' in url:
                 raise OSError()
             return size
         with patch.object(model_store, 'probe', side_effect=probe), patch.object(model_store.ru, 'prepare', side_effect=OSError()) as download:
             result = await self.submit({'settings': dict(stt=True, stt_model='GigaAM v4 CTC',
                                                         frontend_accent='ruaccent', threads=3)})
             self.assertEqual(result['state'], 'review', result)
+            self.assertNotIn('source', result['warnings'][0])
+            self.assertEqual(set(result['downloads'][0]), {'name', 'size'})
             self.assertEqual(result['restored']['stt'], False)
             self.assertEqual(result['restored']['stt_model'], settings.DEFAULTS['stt_model'])
             self.assertEqual([x['name'] for x in result['downloads']], ['RUAccent Small'])
@@ -160,6 +162,7 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.config.exists())
             result = await self.submit({'confirm':result['id']})
             self.assertTrue(result['warnings'][0]['interrupted'])
+            self.assertNotIn('source', result['warnings'][0])
             self.assertEqual(result['restored'], dict(frontend_accent='silero'))
             self.assertEqual(result['downloads'], [])
             self.assertFalse(self.config.exists())
@@ -176,8 +179,7 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
                           frontend_accent='gigaedge', frontend_foreign='gigaedge')
             result = await self.submit({'settings':change})
             self.assertEqual(result['state'], 'review')
-            files = {**model_store.edge.resources('tts', acoustic_only=True)[2],
-                     **model_store.edge.resources('tts', text_only=True, text_stages='nfs')[2]}
+            files = model_store.edge.resources('tts', text_only=True, text_stages='nfs')[2]
             self.assertEqual(sum(r['size'] for r in result['downloads']), sum(v['size'] for v in files.values()))
             self.assertFalse(self.config.exists())
             with patch.object(model_store.edge, 'prepare') as download:
@@ -185,6 +187,12 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(download.called)
             header, _ = await self.request('/api/settings','POST',headers=self.credentials(),body={'confirm':result['id']})
             self.assertIn(b'400 Bad Request', header)
+
+    async def test_all_voices_are_local(self):
+        with patch.object(model_store, 'probe') as probe:
+            for voice in (*settings.VOICES[1:], settings.VOICES[0]):
+                self.assertEqual((await self.submit({'settings': dict(tts_model=voice)}))['state'], 'done')
+            probe.assert_not_called()
 
     async def test_disk_shortage_does_not_change_config(self):
         with patch.object(model_store, 'probe', side_effect=lambda url, size: size), patch('shutil.disk_usage') as usage:

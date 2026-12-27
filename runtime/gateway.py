@@ -10,7 +10,7 @@ from wyoming.event import Event
 from wyoming.event import async_read_event, async_write_event
 from wyoming.info import Attribution, Info, TtsProgram, TtsVoice
 
-from worker import Worker
+from worker import StartupReported, Worker
 from gigaedge_models import VOICES
 
 LOG = logging.getLogger('pulsar.gateway')
@@ -339,7 +339,8 @@ class Gateway:
                     except EOFError:
                         return
                     except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
-                        LOG.error('%s worker: %s', name, type(exc).__name__)
+                        if not isinstance(exc, StartupReported):
+                            LOG.error('%s worker: %s', name, type(exc).__name__)
                         await async_write_event(error(name + '_failed'), writer)
                         return
         except (ConnectionError, asyncio.IncompleteReadError, ValueError):
