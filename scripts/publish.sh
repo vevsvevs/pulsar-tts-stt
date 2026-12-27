@@ -54,6 +54,10 @@ tag="refs/tags/v$version"
 gh auth setup-git
 existing=$(git ls-remote --refs origin "$tag" | cut -f1)
 [[ -z $existing || $existing == "$rev" ]]
+# Check workflow availability before assigning the stable image tag.
+# On an idempotent retry main itself already contains those files.
+pin=$(workflow_ref "$current" "$rev")
+check_workflow_ref "$pin" "$rev"
 test "$(gh api "$api/commits/main" --jq .sha)" = "$current"
 echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 if ! docker buildx imagetools inspect "$image:$version" > "$tmp/stable" 2>"$tmp/error"; then
@@ -65,8 +69,10 @@ fi
 docker logout ghcr.io
 test "$(docker buildx imagetools inspect "$image:$version" | awk '/^Digest:/ {print $2}')" = "$expected"
 # Both refs advance together. Never force a branch or replace an existing tag.
+check_workflow_ref "$pin" "$rev"
 git push --atomic origin "$rev:refs/heads/main" "$rev:$tag"
 test "$(gh api "$api/commits/main" --jq .sha)" = "$rev"
 test "$(gh api "$api/commits/v$version" --jq .sha)" = "$rev"
 gh api "$api/contents/$config?ref=main" --jq .content | base64 -d | cmp "$tmp/config" -
+retire_workflow_refs "$base" || echo "::warning::Релиз опубликован. Проверьте временные ветки candidates/publish-*."
 echo "Pulsar $version доступен в основном канале Home Assistant. Проверена бета $beta, $ref" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Called after both architectures have passed the candidate checks.
 set -euo pipefail
+source scripts/release-state.sh
 api="repos/$GITHUB_REPOSITORY"
 test "$(gh api "$api/commits/main" --jq .sha)" = "$BASE"
 test "$(gh api "$api/commits/$REV" --jq '.parents[].sha')" = "$BASE"
@@ -47,6 +48,7 @@ PY3
   git -C channel update-ref refs/heads/beta "$next"
 fi
 [[ $beta == "$VERSION"-rc.* && $beta =~ ^[0-9.]+-rc\.[0-9]+$ ]]
+pin_workflows "$BASE" "$REV"
 ref=$(cat image.txt)
 echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 if ! docker manifest inspect "$IMAGE:$beta" >/dev/null 2>&1; then

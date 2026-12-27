@@ -31,3 +31,60 @@ for change in '.conclusion="failure"' '.head_sha="another"' '.run_attempt=2' '.i
   if verify_run selected bad; then exit 1; fi
 done
 echo 'Exact beta and successful build checks OK'
+
+# Real local refs, including a depth-one checkout like the stage job.
+git init -q --bare -b main "$tmp/remote.git"
+git remote add origin "file://$tmp/remote.git"
+git switch -q main
+mkdir -p .github/workflows
+echo original > .github/workflows/updates.yml
+git add .github
+git commit -qm workflows
+base=$(git rev-parse HEAD)
+git push -q origin main
+git switch -qc ordinary
+git commit -qm app --allow-empty
+pin_workflows "$base" "$(git rev-parse HEAD)"
+test -z "$(git ls-remote --heads origin 'refs/heads/candidates/*')"
+git switch -qc candidate main
+echo changed > .github/workflows/updates.yml
+git commit -qam 'update workflow'
+rev=$(git rev-parse HEAD)
+git push -q origin candidate
+ref="refs/heads/candidates/publish-$rev"
+test "$(workflow_ref "$base" "$rev")" = "$ref"
+test -z "$(workflow_ref "$rev" "$rev")"
+if check_workflow_ref "$ref" "$rev" 2>/dev/null; then exit 1; fi
+git clone -q --depth=1 --branch candidate "file://$tmp/remote.git" shallow
+(
+  cd shallow
+  if git cat-file -e "$base^{commit}" 2>/dev/null; then exit 1; fi
+  pin_workflows "$base" "$rev"
+  pin_workflows "$base" "$rev"
+)
+git push -q origin :refs/heads/candidate
+check_workflow_ref "$ref" "$rev"
+newer=$(git commit-tree "$(git write-tree)" -p "$base" -m 'newer candidate')
+pin_workflows "$base" "$newer"
+git switch -q beta
+for sha in "$rev" "$newer"; do
+  next=$(git commit-tree "$(git write-tree)" -p HEAD -p "$sha" -m "Pulsar TTS/STT Beta $sha")
+  git update-ref refs/heads/beta "$next"
+done
+git update-ref refs/remotes/origin/beta HEAD
+# A moved ref must neither be overwritten on retry nor removed on success.
+moved=$(git commit-tree "$(git write-tree)" -p "$rev" -m 'unrelated work')
+git push -q origin "$moved:$ref"
+if pin_workflows "$base" "$rev" 2>/dev/null; then exit 1; fi
+retire_workflow_refs "$base"
+check_workflow_ref "$ref" "$moved"
+test -z "$(git ls-remote --heads origin "refs/heads/candidates/publish-$newer")"
+git push -q origin ":$ref"
+pin_workflows "$base" "$rev"
+git --git-dir="$tmp/remote.git" update-ref refs/pull/42/head "$rev"
+retire_workflow_refs "$base"
+check_workflow_ref "$ref" "$rev"
+git --git-dir="$tmp/remote.git" update-ref -d refs/pull/42/head
+retire_workflow_refs "$base"
+test -z "$(git ls-remote --heads origin 'refs/heads/candidates/*')"
+echo 'Workflow branch retention, retries and guarded cleanup OK'

@@ -27,3 +27,61 @@ verify_run() {
     (.id|tostring)==$m[0].run and (.run_attempt|tostring)==$m[0].attempt
   ' "$2" >/dev/null
 }
+
+# The catalog's second parent keeps the commit reachable, but GitHub also
+# requires changed workflow files to be present on a branch at Publish time.
+# Only pin verified commits that differ from their base under workflows/.
+workflow_ref() {
+  local base=$1 rev=$2 before after
+  [[ $base =~ ^[0-9a-f]{40}$ && $rev =~ ^[0-9a-f]{40}$ ]] || return 1
+  before=$(git ls-tree "$base" -- .github/workflows) || return 1
+  after=$(git ls-tree "$rev" -- .github/workflows) || return 1
+  if [[ "$before" != "$after" ]]; then
+    printf 'refs/heads/candidates/publish-%s\n' "$rev"
+  fi
+}
+
+check_workflow_ref() {
+  local ref=$1 rev=$2 actual
+  [[ -n "$ref" ]] || return 0
+  actual=$(git ls-remote --heads origin "$ref" | cut -f1) || return 1
+  if [[ "$actual" != "$rev" ]]; then
+    echo "::error::Отсутствует или изменена ветка $ref для проверенной ревизии $rev. Публикация остановлена." >&2
+    return 1
+  fi
+}
+
+pin_workflows() {
+  local base=$1 rev=$2 ref actual
+  # Stage runs in a shallow checkout of the tested revision.
+  if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    git fetch -q --no-tags --depth=1 origin "$base" || return 1
+  fi
+  ref=$(workflow_ref "$base" "$rev") || return 1
+  [[ -n "$ref" ]] || return 0
+  actual=$(git ls-remote --heads origin "$ref" | cut -f1) || return 1
+  if [[ -z "$actual" ]]; then
+    # Empty expected value means create only. Never move an existing branch.
+    git push --force-with-lease="$ref:" origin "$rev:$ref" || return 1
+  fi
+  check_workflow_ref "$ref" "$rev"
+}
+
+# After promotion, all other betas with this base are obsolete too.
+# Limit removal to cataloged commits, exact ref names and unchanged tips.
+retire_workflow_refs() {
+  local base=$1 refs parents pulls sha ref
+  refs=$(git ls-remote --heads origin 'refs/heads/candidates/publish-*') || return 1
+  [[ -n "$refs" ]] || return 0
+  pulls=$(git ls-remote origin 'refs/pull/*/head' | cut -f1) || return 1
+  parents=$(git log --first-parent --format='%P' --grep='^Pulsar TTS/STT Beta ' refs/remotes/origin/beta |
+    awk 'NF >= 2 {print $2}') || return 1
+  while read -r sha ref; do
+    [[ "$ref" == "refs/heads/candidates/publish-$sha" ]] || continue
+    grep -Fxq "$sha" <<< "$parents" || continue
+    if grep -Fxq "$sha" <<< "$pulls"; then continue; fi
+    [[ $(git show -s --format=%P "$sha") == "$base" ]] || continue
+    [[ $(workflow_ref "$base" "$sha") == "$ref" ]] || continue
+    git push --force-with-lease="$ref:$sha" origin ":$ref" || return 1
+  done <<< "$refs"
+}
