@@ -87,7 +87,7 @@ Pulsar TTS/STT — дополнительные компоненты распо�
   https://github.com/salute-developers/GigaAM/tree/323ca6982c2238f9a7dd728e769dce09e1bcb908
   INT8 ONNX производится из исходных весов в tools/gigaam_export.py и
   проверяется в tools/verify_gigaam_export.py. Лицензия и manifest.json
-  поставляются с каждым комплектом, SHA-256 закреплены в runtime/gigaam.py.
+  поставляются через ghcr.io/vevsvevs/pulsar-tts-stt-models. Состав и SHA-256 закреплены в runtime/gigaam_catalog.json.
 * GigaEdge SDK, Copyright (c) 2026 Giga, MIT.
   https://github.com/salute-developers/giga-edge-sdk/tree/2b6ffad3c4f07be7a1447f267c1e12009698c6eb
   Включены отдельные собственные мосты VITS и function_calling. Рецепт
@@ -99,5 +99,3 @@ Pulsar TTS/STT — дополнительные компоненты распо�
   Веса не встроены в образ. При первом выборе загружаются соответствующие
   файлы выбранной части, включая NOTICE и лицензии словарей TTS.
   Фиксация ревизий и SHA-256: runtime/gigaedge_models.json.
-
-GigaAM v4 INT8: official GigaAM / onnx-asr source pins and licenses in verified model release models-gigaam-v4-323ca6982c22-507e4d89c69d.
