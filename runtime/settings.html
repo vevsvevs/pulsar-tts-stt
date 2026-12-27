@@ -27,22 +27,22 @@ dialog::backdrop{background:#07141cb3}dialog p{white-space:pre-line;overflow-wra
 <form id="form" hidden>
 <section class="card"><div class="heading"><h2>Синтез речи</h2><input type="checkbox" name="tts" aria-label="Включить синтез речи"></div>
 <div class="row"><label for="tts_model"><strong>Голос по умолчанию</strong><span class="muted">Если Wyoming явно не запросил голос.</span></label><select name="tts_model" id="tts_model"></select></div>
-<div class="row"><label for="threads"><strong>Потоки CPU</strong></label><input name="threads" id="threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="threads"><strong>Потоки CPU</strong></label><select name="threads" id="threads" required></select></div>
 <div class="row"><label for="tts_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="tts_idle" id="tts_idle" type="number" min="0" max="1440" required></div>
 <div class="row"><label for="mode"><strong>Частота звука</strong></label><select name="mode" id="mode"></select></div></section>
 <section class="card"><h2>Общий текстовый конвейер</h2><p class="muted">Единый конвейер подготовки текста для всех голосовых моделей.</p>
-<div class="row"><label for="frontend_threads"><strong>Потоки CPU</strong></label><input name="frontend_threads" id="frontend_threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="frontend_threads"><strong>Потоки CPU</strong></label><select name="frontend_threads" id="frontend_threads" required></select></div>
 <div class="row"><label for="frontend_unload_with_tts"><strong>Выгружать вместе с голосовыми моделями</strong><span class="muted">После выгрузки последней голосовой модели. При выключенной настройке конвейер всегда готов к работе.</span></label><input name="frontend_unload_with_tts" id="frontend_unload_with_tts" type="checkbox" checked></div>
 <div class="row"><label for="frontend_normalizer"><strong>Нормализация</strong><span class="muted">Числа, даты, единицы, сокращения и морфологические правила.</span></label><select name="frontend_normalizer" id="frontend_normalizer"><option value="pulsar">Mitrokun · RussianNormalizer</option><option value="gigaedge">GigaEdge · TextNormalizer</option></select></div>
 <div class="row"><label for="frontend_foreign"><strong>Иностранные слова</strong><span class="muted">Чтение латиницы вне встроенных сокращений и единиц.</span></label><select name="frontend_foreign" id="frontend_foreign"><option value="pulsar">EnglishNormalizer</option><option value="gigaedge">GigaEdge · EnglishReader</option></select></div>
 <div class="row"><label for="frontend_accent"><strong>Ударения и буква ё</strong><span class="muted">Одна модель выбирает произношение по контексту, восстанавливает ё и расставляет ударения. При первом выборе RUAccent Small потребуется загрузить около 149 МБ.</span></label><select name="frontend_accent" id="frontend_accent"><option value="silero">Silero Stress</option><option value="gigaedge">GigaEdge</option><option value="ruaccent">RUAccent Small</option></select></div></section>
 <section class="card"><div class="heading"><h2>Распознавание речи</h2><input type="checkbox" name="stt" aria-label="Включить распознавание речи"></div>
 <div class="row"><label for="stt_model"><strong>Модель GigaAM</strong></label><select name="stt_model" id="stt_model"></select></div>
-<div class="row"><label for="stt_threads"><strong>Потоки CPU</strong></label><input name="stt_threads" id="stt_threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="stt_threads"><strong>Потоки CPU</strong></label><select name="stt_threads" id="stt_threads" required></select></div>
 <div class="row"><label for="stt_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="stt_idle" id="stt_idle" type="number" min="0" max="1440" required></div>
 <h3 style="margin-top:16px">Замены в распознанном тексте</h3><div id="rows"></div><button id="addRow" type="button">Добавить замену</button></section>
 <section class="card"><div class="heading"><h2>Разговорный агент</h2><input type="checkbox" name="conversation" aria-label="Включить разговорный агент"></div>
-<div class="row"><label for="conversation_threads"><strong>Потоки CPU</strong></label><input name="conversation_threads" id="conversation_threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="conversation_threads"><strong>Потоки CPU</strong></label><select name="conversation_threads" id="conversation_threads" required></select></div>
 <div class="row"><label for="conversation_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="conversation_idle" id="conversation_idle" type="number" min="0" max="1440" required></div>
 <h3 style="margin-top:16px;margin-bottom:0">Подключение к Home Assistant</h3><p class="muted" id="haHint"></p>
 <div class="row"><label for="ha_url"><strong>Адрес Home Assistant</strong></label><input name="ha_url" id="ha_url" type="url" placeholder="http://homeassistant.local:8123"></div>
@@ -68,7 +68,12 @@ function message(s,bad=false){byId('saveStatus').textContent=s;byId('saveStatus'
 function headers(extra={}){return {...extra,...(admin?{Authorization:'Bearer '+admin}:{})}}
 function options(id,values){const e=byId(id);e.replaceChildren(...values.map(v=>{const x=document.createElement('option');x.value=v;x.textContent=v;return x}))}
 function row(item={heard:'',replace_with:''}){const div=document.createElement('div');div.className='pair';const a=document.createElement('input'),b=document.createElement('input'),remove=document.createElement('button');a.placeholder='Распознано';b.placeholder='Заменить на';a.setAttribute('aria-label','Распознанная фраза');b.setAttribute('aria-label','Замена');a.value=item.heard;b.value=item.replace_with;a.required=b.required=true;a.maxLength=b.maxLength=1024;remove.type='button';remove.textContent='Удалить';remove.onclick=()=>div.remove();div.append(a,b,remove);rows.append(div)}
+const threadFields=new Set(['threads','frontend_threads','stt_threads','conversation_threads']);
 function show(data){original=data;
+for(const name of threadFields){
+  options(name,data.choices.threads);
+  byId(name).disabled=data.choices.threads.length===1;
+}
 byId('cacheSize').textContent=data.cache_size==null?'':'Кэш моделей на диске · '+mb(data.cache_size);csrf=data.csrf;options('tts_model',data.choices.voices);options('stt_model',data.choices.stt_models);options('mode',data.choices.modes);
 for(const [k,v] of Object.entries(data.settings)){const el=form.elements.namedItem(k);if(!el)continue;if(el.type==='checkbox')el.checked=v;else el.value=v;}
 rows.replaceChildren();data.settings.stt_replacements.forEach(row);tokenField.value=data.settings.ha_token_set?tokenMask:'';
@@ -85,14 +90,14 @@ function notice(result){
     const input=form.elements.namedItem(item.field);
     const previous=input?.type==='checkbox'?'служба остаётся выключенной':
       'восстановлен вариант «'+(input?.selectedOptions?.[0]?.textContent||input?.value||'')+'»';
-    const reason=item.interrupted?'загрузка с '+item.source+' не завершена':'файлы на '+item.source+' недоступны';
+    const reason=item.interrupted?'загрузка не завершена':'файлы модели недоступны';
     blocks.push(item.name+' — '+reason+', '+previous+'.');
   }
   const rows=result.downloads||[];
   if(rows.length){
     const total=rows.reduce((n,r)=>n+r.size,0);
     blocks.push('Для применения настроек потребуется загрузить '+(total<500000?'':'около ')+mb(total)+'.');
-    blocks.push(rows.map(r=>'• '+r.name+' — '+mb(r.size)+' с '+r.source).join('\n'));
+    blocks.push(rows.map(r=>'• '+r.name+' — '+mb(r.size)).join('\n'));
   }
 
   return blocks.join('\n\n');
@@ -161,7 +166,7 @@ form.onsubmit=async e=>{
   for(const el of form.elements){
     if(!el.name)continue;
     if(el.name==='ha_token'&&el.value===tokenMask)continue;
-    value[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;
+    value[el.name]=el.type==='checkbox'?el.checked:(el.type==='number'||threadFields.has(el.name))?Number(el.value):el.value;
   }
   value.stt_replacements=[...rows.children].map(d=>({heard:d.children[0].value,replace_with:d.children[1].value}));
   waiting=true;

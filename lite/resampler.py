@@ -20,8 +20,50 @@ def kernels(rate=22050):
     return (k / k.sum(axis=1, keepdims=True)).astype(np.float32)
 
 
+class Stream24:
+    """One continuous 24 kHz utterance, split into 100 ms output blocks.
+
+    A symmetric FIR needs samples on both sides. Retain the left wing
+    and delay the right wing by 56 input samples (2.33 ms). Only the
+    two actual ends of the utterance have zero padding.
+    """
+    def __init__(self):
+        self.tail = bytes(2 * RADIUS)
+        self.bank = kernels(24000)
+
+    def push(self, pcm=b"", *, final=False):
+        if len(pcm) % 2:
+            raise ValueError("Partial PCM16 sample")
+        data = self.tail + pcm
+        source = np.frombuffer(data, dtype="<i2")
+        block = OUT // 2
+        pos = 0
+        while True:
+            left = len(source) - pos - RADIUS
+            if left <= 0 or (not final and left < block + RADIUS):
+                break
+            count = min(left, block)
+            section = source[pos:pos + count + 2 * RADIUS]
+            pos += count
+            if not np.any(section):
+                yield bytes(4 * count)
+                continue
+            x = np.zeros(count + 2 * RADIUS, dtype=np.float32)
+            x[:len(section)] = section
+            frames = np.lib.stride_tricks.sliding_window_view(x, 2 * RADIUS + 1)
+            y = np.einsum("ij,kj->ik", frames, self.bank).ravel()
+            peak = float(np.max(np.abs(y)))
+            if peak > 32700:
+                y *= 32700 / peak
+            yield np.clip(np.rint(y), -32768, 32767).astype("<i2").tobytes()
+        self.tail = bytes(2 * RADIUS) if final else data[2 * pos:]
+
+
 def convert(pcm, rate=22050):
-    if rate not in (22050, 24000):
+    if rate == 24000:
+        yield from Stream24().push(pcm, final=True)
+        return
+    if rate != 22050:
         raise ValueError(f"Unsupported TTS sample rate {rate}")
     divisor = gcd(rate, 48000)
     up, down = 48000 // divisor, rate // divisor
@@ -46,10 +88,4 @@ def convert(pcm, rate=22050):
         rows = (count + up - 1) // up
         windows = frames[index[: rows * up]].reshape(rows, up, -1)
         y = np.einsum("ijk,jk->ij", windows, bank).ravel()[:count]
-        # Only GigaEdge uses 24 kHz. Preserve the waveform if a rare
-        # interpolation overshoot would exceed PCM16; leave Alisa unchanged.
-        if rate == 24000:
-            peak = float(np.max(np.abs(y)))
-            if peak > 32700:
-                y *= 32700 / peak
         yield np.clip(np.rint(y), -32768, 32767).astype("<i2").tobytes()

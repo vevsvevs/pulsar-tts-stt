@@ -48,10 +48,12 @@ class SettingsControl:
             size = model_store.cache_size()
         except OSError:
             size = None
-        return dict(settings=settings.public(self.value), csrf=self.csrf, cache_size=size,
+        limit = settings.thread_limit()
+        return dict(settings=settings.public(settings.effective(self.value, limit)), csrf=self.csrf, cache_size=size,
                     operation=self.result,
                     supervised=self.supervised, error=self.error,
-                    choices=dict(voices=settings.VOICES, stt_models=settings.STT_MODELS, modes=settings.MODES))
+                    choices=dict(voices=settings.VOICES, stt_models=settings.STT_MODELS, modes=settings.MODES,
+                                 threads=list(range(1, limit + 1))))
 
     def submit(self, body, headers):
         if self.task and not self.task.done():
@@ -82,7 +84,10 @@ class SettingsControl:
             patch = dict(patch, ha_token=self.value.get('ha_token', ''))
         if body.get('clear_token'):
             patch['ha_token'] = ''
-        return settings.validate({**self.value, **patch})
+        limit = settings.thread_limit()
+        value = settings.validate({**settings.effective(self.value, limit), **patch})
+        settings.check_threads(value, limit)
+        return value
 
     def clear_review(self):
         if self.expiry:
@@ -121,6 +126,8 @@ class SettingsControl:
         return await self.commit(value, pending)
 
     async def commit(self, value, pending):
+        # The limit may have changed while waiting for confirmation.
+        settings.check_threads(value)
         credentials = await asyncio.to_thread(self.runtime.access, value)
         loop = asyncio.get_running_loop()
         identity = self.result['id']
@@ -134,8 +141,9 @@ class SettingsControl:
                                              lambda *args: loop.call_soon_threadsafe(progress, *args))
             if failed:
                 field, restored = model_store.revert(value, self.value, failed)
-                warning = dict(field=field, name=failed.label, source=failed.source, interrupted=True)
+                warning = dict(field=field, name=failed.label, interrupted=True)
                 return await self.check(value, [warning], restored)
+        settings.check_threads(value)
         self.result = dict(id=identity, state='switching')
         warning = await self.runtime.switch(value, credentials)
         self.value = value

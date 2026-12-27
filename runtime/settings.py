@@ -11,14 +11,16 @@ LEGACY = Path('/data/options.json')
 CONFIG = Path('/data/pulsar-settings.json')
 LEGACY_REPLACEMENTS = Path('/config/stt-replacements.json')
 VOICES = ('Alisa', 'GigaEdge · женский', 'GigaEdge · мужской')
-from gigaam import MODELS, ALIASES as STT_ALIASES
+from cpu_limits import MAX_THREADS, thread_limit
+from gigaam import MODELS, ALIASES as STT_ALIASES, DEFAULT as STT_DEFAULT
 STT_MODELS = tuple(MODELS)
+THREAD_FIELDS = ('threads', 'frontend_threads', 'stt_threads', 'conversation_threads')
 MODES = ('Оригинал', 'Пересчёт · 48 000 Гц')
 from frontend_contract import DEFAULTS as FRONTEND_DEFAULTS, PROVIDERS
 DEFAULTS = dict(keep_models=True, tts=True, threads=1, tts_idle=0, tts_model='Alisa', mode=MODES[0],
                 **FRONTEND_DEFAULTS, frontend_threads=1, frontend_unload_with_tts=True,
                 stt=False, stt_threads=2, stt_idle=0,
-                stt_model=STT_MODELS[0], stt_replacements=[], conversation=False,
+                stt_model=STT_DEFAULT, stt_replacements=[], conversation=False,
                 conversation_threads=2, conversation_idle=1, ha_url='', ha_token='',
                 ha_allowed_ip='')
 
@@ -77,8 +79,8 @@ def validate(value, *, legacy=False):
             if out[k] is None: out[k] = ''
     for k in ('tts', 'stt', 'conversation', 'frontend_unload_with_tts', 'keep_models'):
         boolean(out, k, DEFAULTS[k])
-    for k in ('threads', 'stt_threads', 'conversation_threads', 'frontend_threads'):
-        integer(out, k, DEFAULTS[k], 1, 16)
+    for k in THREAD_FIELDS:
+        integer(out, k, DEFAULTS[k], 1, MAX_THREADS)
     for k in ('tts_idle', 'stt_idle', 'conversation_idle'):
         integer(out, k, DEFAULTS[k], 0, 1440)
     for k, options in (('mode', MODES), ('tts_model', VOICES), ('stt_model', STT_MODELS),
@@ -148,6 +150,18 @@ def supervisor_legacy_options(token):
         conn.close()
 
 
+def effective(value, limit=None):
+    """Limit runtime settings without rewriting a saved profile on startup."""
+    limit = thread_limit() if limit is None else limit
+    return {**value, **{key: min(value[key], limit) for key in THREAD_FIELDS}}
+
+
+def check_threads(value, limit=None):
+    limit = thread_limit() if limit is None else limit
+    if any(value[key] > limit for key in THREAD_FIELDS):
+        raise SettingsError(f'Превышено доступное число потоков CPU ({limit}). Обновите страницу и повторите выбор.')
+
+
 def load(path=None, *, supervisor_token=None):
     if path is not None:
         return read(Path(path))
@@ -158,7 +172,7 @@ def load(path=None, *, supervisor_token=None):
             for field in ('frontend_yo', 'frontend_homographs', 'frontend_dictionary', 'frontend_stress',
                           'frontend_homograph_rules', 'frontend_homograph_model', 'frontend_pulsar_rules'):
                 saved.pop(field, None)
-        return validate(saved)
+        return effective(validate(saved))
     value = read(LEGACY)
     if not value and supervisor_token:
         value = supervisor_legacy_options(supervisor_token)
@@ -171,7 +185,7 @@ def load(path=None, *, supervisor_token=None):
             value['stt_replacements'] = [{'heard': k, 'replace_with': v} for k, v in table.items()]
         except (ValueError, OSError):
             print('Pulsar STT · не удалось импортировать старые замены')
-    return validate(value, legacy=True)
+    return effective(validate(value, legacy=True))
 
 
 def save(value, path=None):

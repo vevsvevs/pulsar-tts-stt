@@ -8,6 +8,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
+from worker import StartupReported
 from wyoming.asr import Transcript
 from wyoming.error import Error
 from wyoming.handle import Handled, NotHandled
@@ -61,7 +62,8 @@ def handler_factory(backend):
                     raise ValueError('Invalid native backend reply')
             except Exception as exc:
                 # Never log utterances, credentials, device names, or tool payloads.
-                LOG.error('Conversation backend failed: %s', type(exc).__name__)
+                if not isinstance(exc, StartupReported):
+                    LOG.error('Conversation backend failed: %s', type(exc).__name__)
                 await self.write_event(NotHandled(text='Локальный разговорный движок недоступен.').event())
                 return True
             response = (Handled(text=result.text, continue_conversation=result.continue_conversation)

@@ -19,7 +19,7 @@ def weights_bytes(worker, row):
     name = row['name']
     if name == 'tts':
         if row.get('model_family') == 'GigaEdge':
-            root = Path('/data/gigaedge/tts/model')
+            root = Path('/opt/gigaedge/tts/model')
         else:
             root = Path('/voice')
     elif name == 'stt' and len(getattr(worker, 'args', ())) >= 2:

@@ -23,13 +23,13 @@ def resolve_mode(mode):
 
 
 def activate(mode, threads=1):
-    from wyoming.audio import AudioChunk, AudioStart
+    from wyoming.audio import AudioChunk, AudioStart, AudioStop
     from wyoming.info import Info
     from wyoming.server import AsyncEventHandler
 
     mode = resolve_mode(mode)
     if mode == RESAMPLE:
-        from resampler import convert
+        from resampler import Stream24, convert
     elif mode == ORIGINAL:
         convert = None
     else:
@@ -54,15 +54,23 @@ def activate(mode, threads=1):
                 raise ValueError("Expected TTS PCM16 mono at 22050 or 24000 Hz")
             self._pulsar_source_rate = fmt.rate
             if convert:
+                self._pulsar_stream24 = Stream24() if fmt.rate == 24000 else None
                 fmt.rate = 48000
                 event = fmt.event()
         elif convert and AudioChunk.is_type(event.type):
             chunk = AudioChunk.from_event(event)
             if chunk.rate != getattr(self, "_pulsar_source_rate", chunk.rate) or (chunk.width, chunk.channels) != (2, 1):
                 raise ValueError("Inconsistent TTS audio format")
-            for data in convert(chunk.audio, chunk.rate):
+            stream = getattr(self, "_pulsar_stream24", None)
+            for data in (stream.push(chunk.audio) if stream else convert(chunk.audio, chunk.rate)):
                 await emit(data)
             return
+        elif convert and (AudioStop.is_type(event.type) or event.type == "error"):
+            stream = getattr(self, "_pulsar_stream24", None)
+            self._pulsar_stream24 = None
+            if stream and AudioStop.is_type(event.type):
+                for data in stream.push(final=True):
+                    await emit(data)
         await send(self, event)
 
     AsyncEventHandler.write_event = write_event

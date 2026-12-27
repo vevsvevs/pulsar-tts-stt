@@ -1,8 +1,8 @@
-"""Local, pinned GigaAM v3/v4 INT8 model. No model hub or remote Python code."""
+"""Local, pinned GigaAM v3/v4 INT8 model. Verified weights, no remote Python code."""
 
 import hashlib
 import json
-import tarfile
+import os
 import shutil
 import tempfile
 import time
@@ -32,50 +32,28 @@ MODELS = {
     "GigaAM v3 RNN-T": "v3_rnnt",
     "GigaAM v3 E2E RNN-T": "v3_e2e_rnnt",
 }
-MODELS.update({
-    "GigaAM v4 CTC": "v4_ctc",
-    "GigaAM v4 E2E CTC": "v4_e2e_ctc",
-    "GigaAM v4 RNN-T": "v4_rnnt",
-    "GigaAM v4 E2E RNN-T": "v4_e2e_rnnt",
-})
-V4_REVISION = "323ca6982c2238f9a7dd728e769dce09e1bcb908"
-V4_RELEASE = "models-gigaam-v4-323ca6982c22-8e6d24701852"
-V4_BASE = f"https://github.com/vevsvevs/pulsar-tts-stt/releases/download/{V4_RELEASE}/"
-V4_MANIFEST = "8e6d24701852f6ab6dc721bd998e65abfc1a2b025eb8b2fecc57a175cc8dfe69"
-V4_ARCHIVES = {
-    "v4_ctc": ("95d34b83302a8496160561e9f4c729f461ef3e884c59d1d620b5f150621f1a90", 159802492),
-    "v4_e2e_ctc": ("a6302578138b7b9d5a521aedea2261cb97096f3fde324a77f3ec6e568f9c9aca", 159802939),
-    "v4_rnnt": ("662e3f0aad761943fb54b8eb8fb8e39f2e399be2aa3b5552d24e0174436f3e22", 163692140),
-    "v4_e2e_rnnt": ("58b4340eb6cdbd6f9a398bdc2a31a6422a05ce893fb0ed3dbb12543c7b3d3012", 163669859),
-}
-V4_PARTS = {
-    "v4_ctc": ("v4_ctc_vocab.txt", "v4_ctc"),
-    "v4_e2e_ctc": ("v4_ctc_e2e_vocab.txt", "v4_ctc"),
-    "v4_rnnt": ("v4_rnnt_vocab.txt", "v4_rnnt_encoder", "v4_rnnt_decoder", "v4_rnnt_joint"),
-    "v4_e2e_rnnt": ("v4_rnnt_e2e_vocab.txt", "v4_rnnt_encoder", "v4_rnnt_e2e_decoder", "v4_rnnt_e2e_joint"),
-}
-# Later generations and refreshed exports are data, not hardcoded branches.
-# The built-in v4 pins remain as the backwards-compatible initial bundle.
-EXPORTED = json.loads(Path(__file__).with_name("gigaam_catalog.json").read_text())["exports"]
-for generation, bundle in sorted(EXPORTED.items(), key=lambda item: int(item[0])):
+V4_PARTS = {}
+CATALOG = json.loads(Path(__file__).with_name("gigaam_catalog.json").read_text())["models"]
+for generation, bundle in sorted(CATALOG.items(), key=lambda item: int(item[0])):
     for key, parts in bundle["parts"].items():
         V4_PARTS[key] = tuple(parts)
         suffix = key.split("_", 1)[1]
         MODELS[f"GigaAM v{generation} " + {
             "ctc": "CTC", "e2e_ctc": "E2E CTC", "rnnt": "RNN-T", "e2e_rnnt": "E2E RNN-T"
         }[suffix]] = key
-DEFAULT = next(iter(MODELS))
 ALIASES = {key.removeprefix("v3_"): label for label, key in MODELS.items()}
 ALIASES.update({key: label for label, key in MODELS.items()})
+DEFAULT = ALIASES["v4_rnnt"]
 
 
 def bundle_spec(key):
-    generation = key.split("_", 1)[0].removeprefix("v")
-    if generation in EXPORTED:
-        spec = EXPORTED[generation]
-        return (spec["revision"], f"https://github.com/vevsvevs/pulsar-tts-stt/releases/download/{spec['release']}/",
-                spec["manifest_sha256"], spec["manifest_size"], tuple(spec["archives"][key]))
-    return V4_REVISION, V4_BASE, V4_MANIFEST, 5166, V4_ARCHIVES[key]
+    spec = CATALOG[key.split("_", 1)[0].removeprefix("v")]
+    return spec
+
+
+def model_base(key):
+    spec = bundle_spec(key)
+    return f"https://huggingface.co/{spec['repository']}/resolve/{spec['revision']}/"
 
 
 CACHE = Path("/data/gigaam")
@@ -84,7 +62,7 @@ CACHE = Path("/data/gigaam")
 def files(key):
     if key in V4_PARTS:
         vocab, *parts = V4_PARTS[key]
-        return ["LICENSE.txt", "config.json", vocab, *(p + ".int8.onnx" for p in parts), "manifest.json"]
+        return ["LICENSE.txt", "config.json", vocab, *(p + ".int8.onnx" for p in parts)]
     vocab = key if "e2e" in key else "v3"
     parts = ("_encoder", "_decoder", "_joint") if key.endswith("rnnt") else ("",)
     return [
@@ -103,17 +81,18 @@ def verified(path, digest):
 
 
 def fetch(path, digest, base=BASE, size=None):
+    url = base + path.name
     tmp = path.with_suffix(".part")
     for attempt in range(3):
         try:
             with (
-                urllib.request.urlopen(base + path.name, timeout=40) as response,
+                urllib.request.urlopen(url, timeout=40) as response,
                 tmp.open("wb") as stream,
             ):
                 if not response.url.startswith("https://"):
                     raise ValueError("STT requires HTTPS")
                 from model_store import progress
-                progress(base + path.name, 0)
+                progress(url, 0)
                 remaining = size
                 while chunk := response.read(1024 * 1024):
                     if remaining is not None:
@@ -121,7 +100,7 @@ def fetch(path, digest, base=BASE, size=None):
                         if remaining < 0:
                             raise ValueError("STT archive size mismatch")
                     stream.write(chunk)
-                    progress(base + path.name, stream.tell())
+                    progress(url, stream.tell())
                 if remaining not in (None, 0):
                     raise ValueError("STT archive size mismatch")
             if not verified(tmp, digest):
@@ -136,43 +115,35 @@ def fetch(path, digest, base=BASE, size=None):
             tmp.unlink(missing_ok=True)
 
 
-def v4_spec(folder, key):
-    manifest = folder / "manifest.json"
-    revision, _, digest, _, _ = bundle_spec(key)
-    if not verified(manifest, digest):
-        raise ValueError("STT manifest SHA-256 mismatch")
-    data = json.loads(manifest.read_text())
-    spec = data["models"][key]["files"]
-    if data["gigaam_revision"] != revision or set(spec) != set(files(key)) - {"manifest.json"}:
-        raise ValueError("STT manifest mismatch")
-    return spec
+def resources(root, key):
+    """Match the download plan and the installer, including shared encoders."""
+    specs = bundle_spec(key)["files"]
+    for name in files(key):
+        info = specs[name]
+        digest, size = info["sha256"], info["size"]
+        cached_file = None
+        for variant in dict.fromkeys([key, *V4_PARTS]):
+            path = root / variant / name
+            if (not path.parent.is_symlink() and verified(path, digest)
+                    and path.stat().st_size == size):
+                cached_file = path
+                break
+        yield name, digest, size, cached_file
 
 
-def stage_v4(incoming, key):
-    # The archive and its manifest must match independently pinned digests.
-    # Do not let tarfile extract links, absolute paths or unexpected entries.
-    _, base, manifest_hash, manifest_size, (digest, size) = bundle_spec(key)
-    fetch(incoming / "manifest.json", manifest_hash, base, manifest_size)
-    spec = v4_spec(incoming, key)
-    archive = incoming / (key + ".tar.gz")
-    fetch(archive, digest, base, size)
-    seen = set()
-    with tarfile.open(archive, "r:gz") as bundle:
-        for member in bundle:
-            if member.isdir() and member.name.rstrip("/") == key:
-                continue
-            prefix = key + "/"
-            if not member.isfile() or not member.name.startswith(prefix):
-                raise ValueError("Unexpected STT archive entry")
-            name = member.name[len(prefix):]
-            if name not in spec or name in seen or member.size != spec[name]["size"]:
-                raise ValueError("Unexpected STT model file")
-            with bundle.extractfile(member) as src, (incoming / name).open("xb") as dst:
-                shutil.copyfileobj(src, dst, 1024 * 1024)
-            seen.add(name)
-    archive.unlink()
-    if seen != set(spec):
-        raise ValueError("Incomplete STT archive")
+def stage_v4(incoming, key, root):
+    installed = {}
+    for name, digest, size, cached_file in resources(root, key):
+        dst = incoming / name
+        source = installed.get(digest) or cached_file
+        if source:
+            try:
+                os.link(source, dst, follow_symlinks=False)
+            except OSError:
+                shutil.copyfile(source, dst)
+        else:
+            fetch(dst, digest, model_base(key), size)
+        installed[digest] = dst
 
 
 def valid(folder, key):
@@ -180,10 +151,10 @@ def valid(folder, key):
         return False
     if key in V4_PARTS:
         try:
-            spec = v4_spec(folder, key)
-            return all(verified(folder / name, meta["sha256"]) and
-                       (folder / name).stat().st_size == meta["size"]
-                       for name, meta in spec.items())
+            spec = bundle_spec(key)["files"]
+            return all(verified(folder / name, spec[name]["sha256"]) and
+                       (folder / name).stat().st_size == spec[name]["size"]
+                       for name in files(key))
         except (OSError, ValueError, KeyError, TypeError):
             return False
     return all(verified(folder / name, HASHES[name]) for name in files(key))
@@ -234,8 +205,8 @@ def prepare(key, enabled, root=CACHE, *, retain=False):
             incoming = Path(work) / key
             incoming.mkdir()
             if key in V4_PARTS:
-                print("Pulsar STT · загрузка проверенного INT8-архива", key, flush=True)
-                stage_v4(incoming, key)
+                print("Pulsar STT · загрузка файлов INT8 из Hugging Face", key, flush=True)
+                stage_v4(incoming, key, root)
             else:
                 for name in names:
                     current = folder / name

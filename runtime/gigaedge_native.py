@@ -30,11 +30,14 @@ class Bridge:
             env=self.env,
         )
         try:
-            if await self.read_u32(180) != self.expected_ready:
-                raise RuntimeError("Bad native bridge handshake")
+            await self.handshake()
         except BaseException:
             await self.close()
             raise
+
+    async def handshake(self):
+        if await self.read_u32(180) != self.expected_ready:
+            raise RuntimeError("Bad native bridge handshake")
 
     async def read_exact(self, n, timeout=90):
         return await asyncio.wait_for(self.process.stdout.readexactly(n), timeout)

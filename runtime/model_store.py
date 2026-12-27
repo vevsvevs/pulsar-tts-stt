@@ -4,6 +4,7 @@ import contextvars
 import json
 import re
 import shutil
+import stat
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,7 +18,6 @@ from settings import SettingsError
 
 DATA = Path('/data')
 HF = 'Hugging Face'
-GITHUB = 'GitHub'
 # Only active inside a confirmed installation. No URLs come from the client.
 transfer = contextvars.ContextVar('transfer', default=None)
 
@@ -48,8 +48,6 @@ def hf_files(folder, base, files):
 
 def edge_options(cfg):
     if cfg['tts']:
-        if cfg['tts_model'] != 'Alisa':
-            yield 'tts_model', cfg['tts_model'], 'tts', dict(acoustic_only=True)
         for (field, code), title in zip(frontend.STAGES, ('нормализация', 'иностранные слова', 'ударения')):
             if cfg[field] == 'gigaedge':
                 yield field, 'GigaEdge · ' + title, 'tts', dict(text_only=True, text_stages=code)
@@ -66,9 +64,9 @@ def groups(cfg):
             raise ValueError('Invalid cache')
         if not gigaam.valid(folder, key):
             if key in gigaam.V4_PARTS:
-                _, base, _, size, (_, archive) = gigaam.bundle_spec(key)
-                urls = {base + 'manifest.json': size, base + key + '.tar.gz': archive}
-                source, extra = GITHUB, 2 * archive
+                urls = {gigaam.model_base(key) + name: size
+                        for name, _, size, local in gigaam.resources(gigaam.CACHE, key) if not local}
+                source, extra = HF, 0
             else:
                 urls = {gigaam.BASE + n: 0 for n in gigaam.files(key)
                         if not gigaam.verified(folder / n, gigaam.HASHES[n])}
@@ -115,7 +113,7 @@ def revert(cfg, old, group):
     if cfg[group.field] == old[group.field]:
         fields = [group.service]
     if all(cfg[k] == old[k] for k in fields):
-        raise SettingsError(f'{group.label} · не удалось восстановить файлы модели. Проверьте подключение к {group.source}.')
+        raise SettingsError(f'{group.label} · не удалось восстановить файлы модели. Проверьте подключение к интернету.')
     restored = {k: old[k] for k in fields}
     cfg.update(restored)
     return fields[-1], restored
@@ -128,7 +126,7 @@ def describe(groups):
         size = sum(n for url, n in group.urls.items() if url not in seen)
         seen.update(group.urls)
         if size:
-            rows.append(dict(name=group.label, source=group.source, size=size))
+            rows.append(dict(name=group.label, size=size))
     return rows
 
 
@@ -158,7 +156,7 @@ def plan(cfg, old):
             return pending, warnings, restored
         field, reset = revert(cfg, old, failed)
         restored.update(reset)
-        warnings.append(dict(name=failed.label, source=failed.source, field=field))
+        warnings.append(dict(name=failed.label, field=field))
 
 
 def install(pending, notify):
@@ -186,9 +184,28 @@ def install(pending, notify):
 
 
 def cache_size():
-    return sum(p.stat().st_size for root in (gigaam.CACHE, edge.CACHE, ru.CACHE)
-               if not root.is_symlink() for p in root.rglob('*') if not p.is_symlink() and p.is_file()
-               and not p.name.startswith('.'))
+    # GigaAM variants can share hard links. Count real copies separately,
+    # even when their names, sizes or contents happen to be identical.
+    seen = set()
+    total = 0
+    for root in (gigaam.CACHE, edge.CACHE, ru.CACHE):
+        if root.is_symlink():
+            continue
+        for path in root.rglob('*'):
+            if path.name.startswith('.'):
+                continue
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue  # The installer may have renamed or pruned the file.
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            key = (info.st_dev, info.st_ino)
+            if info.st_ino and key in seen:
+                continue
+            seen.add(key)
+            total += info.st_size
+    return total
 
 
 def prune(root, keep):
@@ -222,7 +239,7 @@ def cleanup(cfg, *, startup=False):
         allowed = {'tts': set(), 'function_calling': set()}
         if keep:
             for kind in allowed:
-                _, _, files = edge.spec(kind)
+                _, _, files = edge.resources(kind, text_only=kind == "tts")
                 allowed[kind].update(files)
         else:
             for _, _, kind, opts in edge_options(cfg):
@@ -249,14 +266,41 @@ def cleanup(cfg, *, startup=False):
             if startup:
                 for p in ru.CACHE.glob('tmp*'):
                     gigaam.remove(p)
-    if startup:
-        # Legacy archive duplicates the baked voice. Never touch arbitrary /data files.
-        legacy = DATA / 'assets-v1'
-        if legacy.is_dir() and not legacy.is_symlink():
-            for p in legacy.glob('pulsar-alisa-*.tar.gz'):
-                p.unlink(missing_ok=True)
-            objects = legacy / 'objects'
-            if objects.is_dir() and not objects.is_symlink():
-                for p in objects.iterdir():
-                    if re.fullmatch('[a-f0-9]{64}', p.name) and p.is_file():
-                        p.unlink(missing_ok=True)
+
+
+def migrate_bundled():
+    """Remove obsolete app-owned downloads even if an optional service is offline."""
+    if not edge.CACHE.is_symlink():
+        old = edge.CACHE / 'tts-frontend'
+        target = edge.CACHE / 'tts'
+        if old.is_dir() and not old.is_symlink() and not target.is_symlink():
+            for name, info in edge.resources('tts', text_only=True)[2].items():
+                if edge.check(old, {name: info}) and not edge.check(target, {name: info}):
+                    dest = target / name
+                    if any(d.is_symlink() for d in dest.parents if d.is_relative_to(target)):
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    (old / name).replace(dest)
+        for folder in (old, target):
+            if folder.is_symlink():
+                continue
+            for name in edge.resources('tts', acoustic_only=True)[2]:
+                path = folder / name
+                if any(d.is_symlink() for d in path.parents if d.is_relative_to(folder)):
+                    continue
+                for item in (path, path.with_suffix(path.suffix + '.part')):
+                    if item.is_file() and not item.is_symlink():
+                        item.unlink()
+    legacy = DATA / 'assets-v1'
+    if legacy.is_dir() and not legacy.is_symlink():
+        for p in legacy.glob('pulsar-alisa-*.tar.gz'):
+            if p.is_file() and not p.is_symlink():
+                p.unlink()
+        source = legacy / 'sources' / 'mitrokun.tar.gz'
+        if not source.parent.is_symlink() and not source.is_symlink() and source.is_file():
+            source.unlink()
+        objects = legacy / 'objects'
+        if objects.is_dir() and not objects.is_symlink():
+            for p in objects.iterdir():
+                if re.fullmatch('[a-f0-9]{64}', p.name) and not p.is_symlink() and p.is_file():
+                    p.unlink()

@@ -7,7 +7,7 @@ const source = name => fs.readFileSync(path.join(__dirname, '..', 'runtime', nam
 const script = html => html.match(/<script>([\s\S]*)<\/script>/)[1];
 const settings = source('settings.html');
 const expected = ['frontend_normalizer','frontend_foreign','frontend_accent'];
-const selectors = [...settings.matchAll(/<select name="(frontend_[^"]+)"[^>]*>(.*?)<\/select>/g)];
+const selectors = [...settings.matchAll(/<select name="(frontend_[^"]+)"[^>]*>(.*?)<\/select>/g)].filter(m=>m[1]!=='frontend_threads');
 assert.deepEqual(selectors.map(m=>m[1]), expected);
 for (const [,name,html] of selectors) {
   assert.deepEqual([...html.matchAll(/<option value="([^"]+)"/g)].map(m=>m[1]), name === 'frontend_accent' ? ['silero','gigaedge','ruaccent'] : ['pulsar','gigaedge'], name);
@@ -74,8 +74,15 @@ async function checkToken() {
   const token=ids.get('ha_token'), url=ids.get('ha_url'), form=ids.get('form');
   token.name='ha_token'; token.type='password'; token.select=()=>{};
   url.name='ha_url';url.type='url';
-  form.elements=[token,url];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
-  const responses=[],view={csrf:'test',choices:{voices:[],stt_models:[],modes:[]},settings:{ha_token_set:true,ha_url:'https://ha.example',stt_replacements:[]},supervised:true};
+  const keys=['threads','frontend_threads','stt_threads','conversation_threads'];
+  const controls=keys.map(name=>{
+    assert(settings.includes('<select name="'+name+'" id="'+name+'" required></select>'));
+    const field=Object.assign(new Element('select'),{name,type:'select-one'});
+    ids.set(name,field);
+    return field;
+  });
+  form.elements=[token,url,...controls];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
+  const responses=[],view={csrf:'test',choices:{voices:[],stt_models:[],modes:[],threads:[1,2]},settings:{...Object.fromEntries(keys.map(name=>[name,2])),ha_token_set:true,ha_url:'https://ha.example',stt_replacements:[]},supervised:true};
   const context={
     document:{createElement:tag=>new Element(tag),getElementById:id=>ids.get(id)},
     fetch:async(path,init)=>init.method==='POST'?(responses.push(JSON.parse(init.body)),{ok:true,json:async()=>({state:'unchanged'})}):{ok:true,json:async()=>view},
@@ -83,21 +90,45 @@ async function checkToken() {
   };
   vm.runInNewContext(script(settings),context);
   const review={state:'review',downloads:[
-    {name:'GigaAM v4 CTC',source:'GitHub',size:159798708},
-    {name:'RUAccent Small',source:'Hugging Face',size:148864339}
+    {name:'GigaAM v4 RNN-T',size:254248532},
+    {name:'RUAccent Small',size:148864339},
+    {name:'GigaEdge · иностранные слова',size:5449397},
+    {name:'GigaEdge Conversation',size:90581851}
   ]};
   const normal=context.notice(review);
   const partial=context.notice({...review,warnings:[{name:'GigaEdge',field:'tts_model',source:'Hugging Face'}]});
   assert(partial.endsWith(normal));
-  assert(normal.includes('около 309 МБ.'));
-  assert(normal.includes('• GigaAM v4 CTC — 160 МБ с GitHub'));
-  assert(normal.includes('• RUAccent Small — 149 МБ с Hugging Face'));
+  assert.equal(normal, [
+    'Для применения настроек потребуется загрузить около 499 МБ.', '',
+    '• GigaAM v4 RNN-T — 254 МБ', '• RUAccent Small — 149 МБ',
+    '• GigaEdge · иностранные слова — 5 МБ', '• GigaEdge Conversation — 91 МБ'
+  ].join('\n'));
+  assert(partial.includes('файлы модели недоступны'));
+  const interrupted=context.notice({warnings:[{name:'GigaAM',interrupted:true,source:'GitHub Packages'}]});
+  assert(interrupted.includes('загрузка не завершена'));
+  assert(!/GitHub|Hugging Face|undefined/.test(partial+interrupted));
+  assert(context.notice({downloads:[{name:'Словарь',size:843}]}).endsWith('• Словарь — менее 1 МБ'));
   assert(settings.includes('name="keep_models" type="checkbox" checked'));
   assert(!settings.includes('перезапуст'));
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(token.value,'••••••••');
   async function submit(){await form.onsubmit({preventDefault(){}});return responses.at(-1).settings}
+  for(const field of controls){
+    assert.deepEqual(field.children.map(o=>o.value),[1,2]);
+    assert.equal(field.disabled,false);
+    field.value='2';
+  }
   let payload=await submit();assert(!('ha_token' in payload));
+  for(const field of controls)assert.equal(payload[field.name],2);
+  view.choices.threads=[1];
+  for(const key of keys)view.settings[key]=1;
+  context.show(view);
+  payload=await submit();
+  for(const field of controls){
+    assert.deepEqual(field.children.map(o=>o.value),[1]);
+    assert.equal(field.disabled,true);
+    assert.equal(payload[field.name],1);
+  }
   token.value='';token.oninput();payload=await submit();assert.equal(payload.ha_token,'');
   ids.get('reset').onclick();assert.equal(token.value,'••••••••');
   token.value='•••replacement';token.oninput();payload=await submit();assert.equal(payload.ha_token,'replacement');
