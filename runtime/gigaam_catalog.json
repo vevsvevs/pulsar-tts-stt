@@ -3,26 +3,98 @@
     "4": {
       "revision": "323ca6982c2238f9a7dd728e769dce09e1bcb908",
       "wrapper_revision": "6febc4401ccc0a3adeb22b022b75e0d509a1f3f2",
-      "release": "models-gigaam-v4-323ca6982c22-507e4d89c69d",
+      "package": "vevsvevs/pulsar-tts-stt-models",
       "manifest_sha256": "507e4d89c69d0d7be43d5b2a91486223a6d8746ffd53a5ef06c061811c6af8ed",
       "manifest_size": 5185,
-      "archives": {
-        "v4_ctc": [
-          "93eb3653d9cf146824366cec33ac13b1a5c28d1ab7f4f03128454ce0ec3390f4",
-          159798708
-        ],
-        "v4_e2e_ctc": [
-          "350771e7bfecf21b8f9106ad47d3297b252468bf4ed2ac6fd7b3cbff86ec666c",
-          159799171
-        ],
-        "v4_rnnt": [
-          "a905ef4072b9d77efccd6e368413495d6301dda20235ea430b8dd34bd00e19cd",
-          163689240
-        ],
-        "v4_e2e_rnnt": [
-          "e9a7715dc9d2b90375d3a7168d667c4cd70ee4b095887491e68549940b5b6717",
-          163666610
-        ]
+      "files": {
+        "v4_ctc": {
+          "LICENSE.txt": {
+            "sha256": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925",
+            "size": 1061
+          },
+          "config.json": {
+            "sha256": "4d83031f286f8f8d7b2e60f13e1d5d03ab738a83602c8cd5aabeee76676c8e04",
+            "size": 146
+          },
+          "v4_ctc.int8.onnx": {
+            "sha256": "86309233847f101e6f93e5791052c4c1728854237c4fe48980a1d6fbc5b1c855",
+            "size": 249554689
+          },
+          "v4_ctc_vocab.txt": {
+            "sha256": "97cb664d8616a79bd32cec70a928613eda6792cf135f212c81cfc954ea32d1c1",
+            "size": 333
+          }
+        },
+        "v4_e2e_ctc": {
+          "LICENSE.txt": {
+            "sha256": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925",
+            "size": 1061
+          },
+          "config.json": {
+            "sha256": "4d83031f286f8f8d7b2e60f13e1d5d03ab738a83602c8cd5aabeee76676c8e04",
+            "size": 146
+          },
+          "v4_ctc.int8.onnx": {
+            "sha256": "86309233847f101e6f93e5791052c4c1728854237c4fe48980a1d6fbc5b1c855",
+            "size": 249554689
+          },
+          "v4_ctc_e2e_vocab.txt": {
+            "sha256": "c6a37fab667d53c37e66835c90083808daa116c3993c5e93ce518b5a3896de6e",
+            "size": 843
+          }
+        },
+        "v4_rnnt": {
+          "LICENSE.txt": {
+            "sha256": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925",
+            "size": 1061
+          },
+          "config.json": {
+            "sha256": "bbb3d6779b6e682057558a8911526122fd6e76a56b028e383531f1f5e998cd3e",
+            "size": 267
+          },
+          "v4_rnnt_decoder.int8.onnx": {
+            "sha256": "eb5f0250f5a4bf29c0a1333b8f177767b202306053958dfa76d0da6fe7cc506e",
+            "size": 4621733
+          },
+          "v4_rnnt_encoder.int8.onnx": {
+            "sha256": "2f74dcbd97ba8886fc35522411c318e056f9cc311fd2163e7cb057f8b288fb2f",
+            "size": 248914087
+          },
+          "v4_rnnt_joint.int8.onnx": {
+            "sha256": "d69f9008261c70bbdbd4d830da868a9e7d1da655c5aef18386f9425e01c55076",
+            "size": 695410
+          },
+          "v4_rnnt_vocab.txt": {
+            "sha256": "531ead751cc5929eb9dc5876de762c6a428139218ccd13f6eb8e2cc5be362a5e",
+            "size": 10789
+          }
+        },
+        "v4_e2e_rnnt": {
+          "LICENSE.txt": {
+            "sha256": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925",
+            "size": 1061
+          },
+          "config.json": {
+            "sha256": "bbb3d6779b6e682057558a8911526122fd6e76a56b028e383531f1f5e998cd3e",
+            "size": 267
+          },
+          "v4_rnnt_e2e_decoder.int8.onnx": {
+            "sha256": "1f643c6caec4a19f09964be2c5451d2c5c611f431ca3293f2e94951fedce335c",
+            "size": 4621733
+          },
+          "v4_rnnt_e2e_joint.int8.onnx": {
+            "sha256": "0e71927edca228c81cdc6942da97a73bd3bdfeaa43ec022157b0d073bf470ec1",
+            "size": 695410
+          },
+          "v4_rnnt_e2e_vocab.txt": {
+            "sha256": "4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923",
+            "size": 9982
+          },
+          "v4_rnnt_encoder.int8.onnx": {
+            "sha256": "2f74dcbd97ba8886fc35522411c318e056f9cc311fd2163e7cb057f8b288fb2f",
+            "size": 248914087
+          }
+        }
       },
       "parts": {
         "v4_ctc": [

@@ -83,15 +83,24 @@ async function checkToken() {
   };
   vm.runInNewContext(script(settings),context);
   const review={state:'review',downloads:[
-    {name:'GigaAM v4 CTC',source:'GitHub',size:159798708},
-    {name:'RUAccent Small',source:'Hugging Face',size:148864339}
+    {name:'GigaAM v4 RNN-T',size:254248532},
+    {name:'RUAccent Small',size:148864339},
+    {name:'GigaEdge · иностранные слова',size:5449397},
+    {name:'GigaEdge Conversation',size:90581851}
   ]};
   const normal=context.notice(review);
   const partial=context.notice({...review,warnings:[{name:'GigaEdge',field:'tts_model',source:'Hugging Face'}]});
   assert(partial.endsWith(normal));
-  assert(normal.includes('около 309 МБ.'));
-  assert(normal.includes('• GigaAM v4 CTC — 160 МБ с GitHub'));
-  assert(normal.includes('• RUAccent Small — 149 МБ с Hugging Face'));
+  assert.equal(normal, [
+    'Для применения настроек потребуется загрузить около 499 МБ.', '',
+    '• GigaAM v4 RNN-T — 254 МБ', '• RUAccent Small — 149 МБ',
+    '• GigaEdge · иностранные слова — 5 МБ', '• GigaEdge Conversation — 91 МБ'
+  ].join('\n'));
+  assert(partial.includes('файлы модели недоступны'));
+  const interrupted=context.notice({warnings:[{name:'GigaAM',interrupted:true,source:'GitHub Packages'}]});
+  assert(interrupted.includes('загрузка не завершена'));
+  assert(!/GitHub|Hugging Face|undefined/.test(partial+interrupted));
+  assert(context.notice({downloads:[{name:'Словарь',size:843}]}).endsWith('• Словарь — менее 1 МБ'));
   assert(settings.includes('name="keep_models" type="checkbox" checked'));
   assert(!settings.includes('перезапуст'));
   await new Promise(resolve=>setImmediate(resolve));

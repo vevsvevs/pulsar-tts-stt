@@ -18,7 +18,7 @@ Pulsar озвучивает текст, распознаёт русскую ре
 ```bash
 docker run -d --name pulsar-tts-stt --restart unless-stopped \
   -p 127.0.0.1:10200:10200 -p 127.0.0.1:8099:8099 \
-  -v "$PWD/data:/data" ghcr.io/vevsvevs/pulsar-tts-stt:1.1.0
+  -v "$PWD/data:/data" ghcr.io/vevsvevs/pulsar-tts-stt:1.1.1
 ```
 
 Для Docker Compose используйте тот же каталог и порты.
@@ -26,7 +26,7 @@ docker run -d --name pulsar-tts-stt --restart unless-stopped \
 ```yaml
 services:
   pulsar:
-    image: ghcr.io/vevsvevs/pulsar-tts-stt:1.1.0
+    image: ghcr.io/vevsvevs/pulsar-tts-stt:1.1.1
     container_name: pulsar-tts-stt
     restart: unless-stopped
     volumes:

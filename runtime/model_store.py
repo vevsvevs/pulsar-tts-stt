@@ -4,12 +4,14 @@ import contextvars
 import json
 import re
 import shutil
+import stat
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
 import frontend_contract as frontend
+import registry
 import gigaam
 import gigaedge_models as edge
 import ruaccent_models as ru
@@ -17,7 +19,7 @@ from settings import SettingsError
 
 DATA = Path('/data')
 HF = 'Hugging Face'
-GITHUB = 'GitHub'
+GITHUB = 'GitHub Packages'
 # Only active inside a confirmed installation. No URLs come from the client.
 transfer = contextvars.ContextVar('transfer', default=None)
 
@@ -66,9 +68,9 @@ def groups(cfg):
             raise ValueError('Invalid cache')
         if not gigaam.valid(folder, key):
             if key in gigaam.V4_PARTS:
-                _, base, _, size, (_, archive) = gigaam.bundle_spec(key)
-                urls = {base + 'manifest.json': size, base + key + '.tar.gz': archive}
-                source, extra = GITHUB, 2 * archive
+                urls = {registry.blob_url(digest): size
+                        for _, digest, size, local in gigaam.resources(gigaam.CACHE, key) if not local}
+                source, extra = GITHUB, 0
             else:
                 urls = {gigaam.BASE + n: 0 for n in gigaam.files(key)
                         if not gigaam.verified(folder / n, gigaam.HASHES[n])}
@@ -95,7 +97,8 @@ def groups(cfg):
 def probe(url, expected):
     # Test the actual file, including its redirected download host. Never read a full model.
     request = urllib.request.Request(url, headers={'Range': 'bytes=0-0', 'Accept-Encoding': 'identity'})
-    with urllib.request.urlopen(request, timeout=7) as reply:
+    with (registry.open_blob(url, timeout=10, probe=True) if url.startswith(registry.PREFIX)
+          else urllib.request.urlopen(request, timeout=7)) as reply:
         if not reply.url.startswith('https://') or reply.status not in (200, 206) or not reply.read(1):
             raise OSError('File unavailable')
         if reply.headers.get_content_type() == 'text/html':
@@ -115,7 +118,7 @@ def revert(cfg, old, group):
     if cfg[group.field] == old[group.field]:
         fields = [group.service]
     if all(cfg[k] == old[k] for k in fields):
-        raise SettingsError(f'{group.label} · не удалось восстановить файлы модели. Проверьте подключение к {group.source}.')
+        raise SettingsError(f'{group.label} · не удалось восстановить файлы модели. Проверьте подключение к интернету.')
     restored = {k: old[k] for k in fields}
     cfg.update(restored)
     return fields[-1], restored
@@ -128,7 +131,7 @@ def describe(groups):
         size = sum(n for url, n in group.urls.items() if url not in seen)
         seen.update(group.urls)
         if size:
-            rows.append(dict(name=group.label, source=group.source, size=size))
+            rows.append(dict(name=group.label, size=size))
     return rows
 
 
@@ -158,7 +161,7 @@ def plan(cfg, old):
             return pending, warnings, restored
         field, reset = revert(cfg, old, failed)
         restored.update(reset)
-        warnings.append(dict(name=failed.label, source=failed.source, field=field))
+        warnings.append(dict(name=failed.label, field=field))
 
 
 def install(pending, notify):
@@ -186,9 +189,28 @@ def install(pending, notify):
 
 
 def cache_size():
-    return sum(p.stat().st_size for root in (gigaam.CACHE, edge.CACHE, ru.CACHE)
-               if not root.is_symlink() for p in root.rglob('*') if not p.is_symlink() and p.is_file()
-               and not p.name.startswith('.'))
+    # GigaAM variants can share hard links. Count real copies separately,
+    # even when their names, sizes or contents happen to be identical.
+    seen = set()
+    total = 0
+    for root in (gigaam.CACHE, edge.CACHE, ru.CACHE):
+        if root.is_symlink():
+            continue
+        for path in root.rglob('*'):
+            if path.name.startswith('.'):
+                continue
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue  # The installer may have renamed or pruned the file.
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            key = (info.st_dev, info.st_ino)
+            if info.st_ino and key in seen:
+                continue
+            seen.add(key)
+            total += info.st_size
+    return total
 
 
 def prune(root, keep):
