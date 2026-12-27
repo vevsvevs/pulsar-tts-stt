@@ -1,7 +1,7 @@
 name: Pulsar TTS/STT Beta
 slug: pulsar_tts_stt_beta
-description: Локальный синтез и распознавание русской речи с экономным расходом памяти в рамках используемых моделей.
-version: "1.1.0-rc.10"
+description: Локальный синтез и распознавание русской речи с экономным расходом памяти. Настройка выполняется в веб-интерфейсе Pulsar.
+version: "1.1.0-rc.11"
 url: https://github.com/vevsvevs/pulsar-tts-stt
 arch: [amd64, aarch64]
 startup: application
@@ -18,22 +18,7 @@ ports:
 map:
   - type: app_config
     read_only: true
-options:
-  tts: true
-  threads: 1
-  tts_idle: 0
-  mode: "Оригинал"
-  stt: false
-  stt_threads: 2
-  stt_idle: 0
-  stt_model: "GigaAM v3 CTC"
-  stt_replacements: []
-  conversation: false
-  conversation_threads: 2
-  conversation_idle: 1
-  ha_url: ""
-  ha_token: ""
-# Legacy values remain available to migrate; the editable form is Web UI only.
+options: {}
 schema: false
 backup_exclude:
   - gigaam
