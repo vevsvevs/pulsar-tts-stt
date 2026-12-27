@@ -20,7 +20,7 @@ GNU AGPL-3.0-only, см. LICENSE. Это не лицензия на
   Это версия движка из Piper, НЕ установленная ревизия сборки русских таблиц.
 * mitrokun — модифицированные бинарные данные eSpeak NG, правила и форк
   wyoming_piper_accent/2.0+ (включая нормализаторы, омографы и ёфикацию):
-  https://github.com/mitrokun/espeak-ng-data/tree/ee2e19b3cd16cde72cab0e67b7c131adf74e05d5
+  https://github.com/mitrokun/espeak-ng-data/tree/ab44f0a28bf03191f33c5d25c7d53bf49de686b5
   По сведениям автора проекта получено разрешение mitrokun на распространение
   его доработок. Это не общая лицензия на всё содержимое репозитория.
   Изменения в поставке: собственный user.txt, пустой внешний каталог голосов,
@@ -31,6 +31,10 @@ GNU AGPL-3.0-only, см. LICENSE. Это не лицензия на
   релизе не следует считать подтверждёнными исходниками этих таблиц.
 * Wyoming 1.12.0 и Wyoming Piper 2.5.7 — Michael Hansen, MIT:
   https://github.com/OHF-Voice/wyoming и https://github.com/OHF-Voice/wyoming-piper
+* RUAccent 2.0.0 и дополнительно загружаемые данные Small, MIT.
+  https://github.com/Den4ikAI/ruaccent
+  https://huggingface.co/ruaccent/accentuator-v2
+* Razdel 0.5.0, MIT. https://github.com/natasha/razdel
 * Silero Stress 1.5 — Silero Team, MIT согласно дистрибутиву:
   https://pypi.org/project/silero-stress/1.5/
 * num2words 0.5.14 — LGPL, см. COPYING в дистрибутиве, исходный архив в образе.
@@ -92,3 +96,5 @@ Pulsar TTS/STT — дополнительные компоненты распо�
   Веса не встроены в образ. При первом выборе загружаются соответствующие
   файлы выбранной части, включая NOTICE и лицензии словарей TTS.
   Фиксация ревизий и SHA-256: runtime/gigaedge_models.json.
+
+GigaAM v4 INT8: official GigaAM / onnx-asr source pins and licenses in verified model release models-gigaam-v4-323ca6982c22-507e4d89c69d.
