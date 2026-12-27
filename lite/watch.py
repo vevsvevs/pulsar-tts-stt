@@ -197,7 +197,7 @@ except Exception as exc:
 # even if the Python base image or model pins are unchanged.
 inventory = Path("inventory")
 apt_path = Path("lite/debian-packages.json")
-if inventory.exists() and scope in ("all","base"):
+if os.getenv("SCAN_UPSTREAM", "true") == "true" and inventory.exists() and scope in ("all","base"):
     new = {arch: json.loads((inventory / arch / "packages.json").read_text())
            for arch in ("amd64", "arm64")}
     previous = json.loads(apt_path.read_text()) if apt_path.exists() else {}
@@ -229,6 +229,9 @@ if changes or os.getenv("FORCE_PATCH") == "true":
     if new != version or not body.startswith(f"## {new}\n"):
         body=f"## {new}\n\n- {description}\n\n"+body
     log.write_text(body)
+    readme = Path("README.md")
+    readme.write_text(re.sub(r"(ghcr.io/vevsvevs/pulsar-tts-stt:)[0-9]+[.][0-9]+[.][0-9]+",
+                             lambda match: match[1] + new, readme.read_text()))
     reports.append(
         f"- Подготовлен кандидат {new}. Перед выпуском проверьте журнал тестов, изменения и уведомления о лицензиях."
     )

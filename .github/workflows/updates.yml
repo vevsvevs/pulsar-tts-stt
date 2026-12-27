@@ -1,5 +1,7 @@
-name: Candidate
+name: Beta
 on:
+  pull_request:
+    branches: [main]
   schedule:
     - cron: '17 4 * * 1'
   workflow_dispatch:
@@ -20,7 +22,7 @@ on:
   push:
     branches: ['candidates/manual-*']
 concurrency:
-  group: prepare-multiarch-release
+  group: ${{ github.event_name == 'pull_request' && github.ref || 'prepare-multiarch-release' }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -31,7 +33,7 @@ env:
   QUEUE: ${{ inputs.queue || '' }}
 jobs:
   select:
-    if: github.repository == 'vevsvevs/pulsar-tts-stt' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/candidates/manual-'))
+    if: github.event_name != 'pull_request' && github.repository == 'vevsvevs/pulsar-tts-stt' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/candidates/manual-'))
     runs-on: ubuntu-24.04
     outputs:
       source: ${{ steps.select.outputs.source }}
@@ -65,7 +67,7 @@ jobs:
             [[ "$GITHUB_REF" == refs/heads/candidates/manual-* ]]
             test "$(gh api "$api/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
             source=$GITHUB_SHA
-            scan=true
+            scan=false
             force=true
           else
             [[ "$GITHUB_REF" == refs/heads/main ]]
@@ -88,6 +90,9 @@ jobs:
             fi
             gh api "$api/contents/pulsar/config.yaml?ref=$source" --jq .content | base64 -d > selected.yaml
             version=$(awk '/^version:/ {print $2}' selected.yaml | tr -d '"')
+            if [[ "$version" == "$stable" && "$GITHUB_EVENT_NAME" == push ]]; then
+              version=$(python3 -c 'import sys; a,b,c=map(int,sys.argv[1].split("."));print(f"{a}.{b}.{c+1}")' "$stable")
+            fi
           else
             version=$(python3 - "$stable" <<'PYV'
           import sys
@@ -238,6 +243,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      packages: write
       actions: read
     outputs:
       sha: ${{ steps.final.outputs.sha }}
@@ -247,6 +253,10 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6
+        if: needs.plan.outputs.export != '[]'
+        with:
+          version: 1.3.0
       - id: final
         env:
           GH_TOKEN: ${{ github.token }}
@@ -257,7 +267,10 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$BASE"
           if [[ "$EXPORT_PLAN" != '[]' ]]; then
             gh run download "$GITHUB_RUN_ID" -n checked-gigaam -D exported
+            echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
             python3 tools/catalog_exports.py --plan "$EXPORT_PLAN"
+            oras logout ghcr.io
+            PYTHONPATH=runtime python3 tests/check_model_package.py
             git add runtime/gigaam_catalog.json pulsar/config.yaml THIRD_PARTY_NOTICES
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -382,14 +395,10 @@ jobs:
         run: |
           bash scripts/boot.sh "$IMAGE:$VERSION"
           bash scripts/boot.sh "$IMAGE:$VERSION" beta
-      - name: Save tested image and audio
+      - name: Save tested image and test results
         run: |
           mkdir release
           docker save -o release/image.tar "$IMAGE:$VERSION"
-          if [[ $ARCH == amd64 ]]; then
-            mkdir release/audio
-            cp samples/*-0.wav release/audio/
-          fi
           docker run --rm --network none -i --entrypoint python "$IMAGE:$VERSION" -c '
           import silero_stress, sys
           stress = silero_stress.load_accentor()
@@ -414,16 +423,18 @@ jobs:
       actions: read
       contents: write
       packages: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: ${{ needs.finalize.outputs.sha }}
           persist-credentials: false
-      - name: Publish tested beta and create/update the stable draft
+      - name: Publish tested beta in Home Assistant
         env:
           GH_TOKEN: ${{ github.token }}
           REV: ${{ needs.finalize.outputs.sha }}
           BASE: ${{ needs.select.outputs.base }}
+          PLAN_SHA: ${{ needs.plan.outputs.sha }}
           EXPECTED_BETA: ${{ needs.select.outputs.beta }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
@@ -435,17 +446,11 @@ jobs:
           fi
           previous=$(gh api "$api/contents/beta.json?ref=beta" --jq .content | base64 -d | jq -r .revision)
           [[ "$previous" == "$EXPECTED_BETA" || "$previous" == "$REV" ]]
-          gh api "$api/releases?per_page=100" --paginate --slurp | jq --arg tag "v$VERSION" '[.[][]|select(.tag_name==$tag)]' > existing.json
-          if jq -e 'length>0' existing.json >/dev/null; then
-            jq -e 'length==1 and .[0].draft and .[0].author.login=="github-actions[bot]"' existing.json
-            export DRAFT_ID=$(jq -er '.[0].id' existing.json)
-            export OLD_REV=$(jq -er '.[0].target_commitish' existing.json)
-            [[ "$OLD_REV" == "$EXPECTED_BETA" || "$OLD_REV" == "$REV" ]]
-          fi
           for arch in amd64 arm64; do
             gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
           done
-          GITHUB_SHA="$BASE" bash scripts/stage.sh
+          bash scripts/stage.sh
+          bash scripts/cleanup-candidates.sh || echo "::warning::Проверьте временные ветки сборки."
   result:
     needs: [select, plan, finalize, test, stage]
     if: always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.sha != ''
@@ -477,3 +482,86 @@ jobs:
           rest=""
           if [[ "$QUEUE" == *,* ]]; then rest=${QUEUE#*,}; fi
           gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main -f scope="$next" -f queue="$rest"
+
+  verify:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            hass: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            hass: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      IMAGE: pulsar-test
+      SKIP_REFERENCE: 'true'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Source and verified assets
+        run: |
+          version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          python3 -m unittest discover -s tests -p test_archive.py
+          PYTHONPATH=runtime python3 tests/cache_stt.py
+          PYTHONPATH=runtime python3 tests/test_worker.py
+          PYTHONPATH=runtime python3 tests/test_ha_assist.py
+          PYTHONPATH=runtime python3 tests/test_shared_settings.py
+          PYTHONPATH=runtime python3 tests/test_memory.py
+          PYTHONPATH=runtime python3 tests/test_monitor_http.py
+          python3 tests/test_runtime_logs.py
+          node tests/test_web_ui.js
+          PYTHONPATH=tools python3 tests/test_gigaam_export.py
+          PYTHONPATH=tools python3 lite/fetch.py
+          PYTHONPATH=tools python3 lite/check_cache.py
+      - id: pins
+        run: |
+          echo "sdk=$(jq -er .sdk.revision lite/update_sources.json)" >> "$GITHUB_OUTPUT"
+          echo "base=$(jq -er '.python_base.tag+"@"+.python_base.digest' lite/update_sources.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: salute-developers/giga-edge-sdk
+          ref: ${{ steps.pins.outputs.sdk }}
+          path: sdk
+          persist-credentials: false
+      - name: Native GigaEdge SDK bridges
+        run: bash scripts/build-gigaedge.sh sdk
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - id: tested-image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: pulsar/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          build-args: |
+            HASS_ARCH=${{ matrix.hass }}
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
+      - id: offline-tts
+        name: Wyoming synthesis
+        if: ${{ !cancelled() && steps.tested-image.outcome == 'success' }}
+        run: bash lite/test.sh
+      - name: Wyoming recognition and safe idle
+        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
+        run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
+      - name: Disabled engines and monitor
+        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
+        run: bash scripts/test-components.sh "$IMAGE:$VERSION"
+      - name: GigaEdge voices, output modes and virtual-house Assist
+        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
+        run: bash scripts/test-gigaedge.sh "$IMAGE:$VERSION" sdk/example/offline_assistant/virtual_house
+      - name: Offline restart
+        if: ${{ !cancelled() && steps.tested-image.outcome == 'success' }}
+        run: |
+          bash scripts/boot.sh "$IMAGE:$VERSION"
+          bash scripts/boot.sh "$IMAGE:$VERSION" beta

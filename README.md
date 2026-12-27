@@ -9,11 +9,11 @@ Pulsar озвучивает текст, распознаёт русскую ре
 3. В **Настройки → Устройства и службы** подтвердите обнаруженную интеграцию **Wyoming Protocol**.
 4. В **Настройки → Голосовые ассистенты** выберите службы Pulsar для своего ассистента.
 
-[Настройка голосов, распознавания и Assist](pulsar/DOCS.md) · [Примеры звучания](https://github.com/vevsvevs/pulsar-tts-stt/releases/latest/download/Audio.zip)
+[Настройка голосов, распознавания и Assist](pulsar/DOCS.md)
 
 ## Docker
 
-Пример для клиента на том же хосте. Сохраните каталог `data` при обновлении. Используйте номер [опубликованной версии](https://github.com/vevsvevs/pulsar-tts-stt/releases/latest) в качестве тега образа.
+Пример для клиента на том же хосте. Сохраните каталог `data` при обновлении. Используйте номер [стабильной версии](pulsar/config.yaml) в качестве тега образа.
 
 ```bash
 docker run -d --name pulsar-tts-stt --restart unless-stopped \

@@ -33,8 +33,6 @@ for arch in amd64 arm64; do
   docker image rm "$src"
   sed "s/^| /| $arch · /" "tested/$arch/memory.md" >> release/memory.md
 done
-touch -t 200001010000 tested/amd64/audio/*.wav
-zip -X -j release/Audio.zip tested/amd64/audio/{lite,resample48,gigaedge-female-native,gigaedge-female-resample48,gigaedge-male-native,gigaedge-male-resample48}-0.wav
 docker buildx imagetools create -t "$IMAGE:rc-$REV" "${refs[@]}"
 docker logout ghcr.io
 digest=$(docker buildx imagetools inspect "$IMAGE:rc-$REV" | awk '/^Digest:/ {print $2}')
@@ -43,36 +41,5 @@ bash scripts/check-index.sh "$IMAGE@$digest"
 docker buildx imagetools inspect --raw "$IMAGE@$digest" | jq -r '.manifests[].digest' | sort > actual
 printf '%s\n' "${refs[@]#*@}" | sort | cmp actual -
 echo "$IMAGE@$digest" > image.txt
-python3 -c 'from pathlib import Path; print(Path("release/changes.md").read_text().split("\n",1)[1].strip())' > notes
 cat release/memory.md >> "$GITHUB_STEP_SUMMARY"
 bash scripts/beta.sh
-api="repos/$GITHUB_REPOSITORY"
-test "$(gh api "$api/commits/main" --jq .sha)" = "$GITHUB_SHA"
-if [[ -n ${DRAFT_ID:-} ]]; then
-  [[ $DRAFT_ID =~ ^[0-9]+$ ]]
-  endpoint="$api/releases/$DRAFT_ID"
-  gh api "$endpoint" | jq -e --arg old "$OLD_REV" --arg rev "$REV" --arg tag "v$VERSION" '
-    .draft and (.target_commitish==$old or .target_commitish==$rev)
-    and .tag_name==$tag and .author.login=="github-actions[bot]"'
-  gh release upload "v$VERSION" --clobber release/Audio.zip
-  # GitHub can reset a draft to untagged-* when PATCH omits tag_name.
-  gh api -X PATCH "$endpoint" -f tag_name="v$VERSION" -f name="Pulsar TTS/STT $VERSION" \
-    -f target_commitish="$REV" -F body=@notes -F draft=true |
-    jq -er --arg rev "$REV" --arg tag "v$VERSION" '
-      select(.draft and .target_commitish==$rev and .tag_name==$tag) | .html_url'
-else
-  gh release create "v$VERSION" --draft --target "$REV" --title "Pulsar TTS/STT $VERSION" --notes-file notes release/Audio.zip
-fi
-mkdir verify
-gh release download "v$VERSION" -D verify -p Audio.zip
-cmp release/Audio.zip verify/Audio.zip
-gh api "$api/releases?per_page=100" --paginate --slurp |
-  jq -e --arg rev "$REV" --arg tag "v$VERSION" --rawfile notes notes '
-    [.[][]|select(.tag_name==$tag)] | length==1 and
-    (.[0] | .draft and (.prerelease|not) and .target_commitish==$rev and
-     (.body|gsub("\r";"")|rtrimstr("\n"))==($notes|rtrimstr("\n")) and
-     [.assets[].name]==["Audio.zip"])'
-echo "Draft source, notes and assets verified"
-if ! docker manifest inspect "$IMAGE@$digest" >/dev/null; then
-  echo "::warning::Сделайте пакет pulsar-tts-stt публичным в настройках GHCR до публикации черновика."
-fi

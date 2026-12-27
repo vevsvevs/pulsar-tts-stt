@@ -1,89 +1,72 @@
 #!/bin/bash
 set -euo pipefail
 source scripts/release-state.sh
-summary() {
-  echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"
-}
-trap 'echo "::error::Сбой публикации на строке $LINENO"; echo "Публикация не завершена. Проверьте журнал и повторите Publish." >> "$GITHUB_STEP_SUMMARY"' ERR
-[[ $GITHUB_REPOSITORY == vevsvevs/pulsar-tts-stt ]]
+[[ $GITHUB_REPOSITORY == vevsvevs/pulsar-tts-stt && $GITHUB_EVENT_NAME == workflow_dispatch &&
+   $GITHUB_REF == refs/heads/main && $GITHUB_ACTOR == "$GITHUB_REPOSITORY_OWNER" ]]
 api="repos/$GITHUB_REPOSITORY"
 image=ghcr.io/vevsvevs/pulsar-tts-stt
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export DOCKER_CONFIG="$tmp/docker"
 mkdir "$DOCKER_CONFIG"
+beta=$REQUESTED_BETA
+if ! find_manifest "$beta" "$tmp/manifest"; then
+  echo "::error::Укажите полный номер проверенной беты из Home Assistant."
+  exit 1
+fi
+version=${beta%-rc.*}
+rev=$(jq -er .revision "$tmp/manifest")
+base=$(jq -er .base "$tmp/manifest")
+run=$(jq -er .run "$tmp/manifest")
+attempt=$(jq -er .attempt "$tmp/manifest")
+ref=$(jq -er .image "$tmp/manifest")
+expected=${ref#*@}
+current=$(git rev-parse HEAD)
+test "$current" = "$GITHUB_SHA"
+test "$(git show -s --format=%P "$rev")" = "$base"
+test "$(gh api "$api/commits/main" --jq .sha)" = "$current"
+if [[ $current != "$rev" && $current != "$base" ]]; then
+  echo "::error::Ветка main изменилась после сборки. Нужна новая бета."
+  exit 1
+fi
 config=pulsar/config.yaml
-current=$(awk '/^version:/ {print $2}' "$config" | tr -d '"')
-[[ $current =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
-summary "Событие $GITHUB_EVENT_NAME ${ACTION:-} · версия в магазине $current"
-case "$GITHUB_EVENT_NAME" in
-  release) [[ $GITHUB_REF == "refs/tags/$TAG" ]] ;;
-  workflow_dispatch) [[ $GITHUB_REF == refs/heads/main ]] ;;
-  schedule|push)
-    [[ $GITHUB_REF == refs/heads/main ]]
-    TAG=$(gh api "$api/releases" --paginate --slurp | jq -r '
-      [.[][] | select(.draft==false and .prerelease==false and .published_at!=null)
-       | select(.tag_name | test("^v[0-9]+[.][0-9]+([.][0-9]+)?$"))]
-      | max_by(.published_at) | .tag_name // empty')
-    if [[ -z $TAG ]]; then summary "Стабильных выпусков пока нет."; exit 0; fi ;;
-  *) exit 1 ;;
-esac
-if [[ $TAG =~ ^v[0-9.]+-rc\.[0-9]+$ ]]; then
-  summary "Бета обслуживается процессом Candidate. Стабильный канал не изменён."
-  exit 0
-fi
-[[ $TAG =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
-version=${TAG#v}
-metadata="$tmp/release.json"
-gh api "$api/releases/tags/$TAG" > "$metadata"
-state=$(release_state "$metadata" "$current" "$TAG")
-summary "GitHub $TAG · $state"
-case "$state" in
-  draft|prerelease) summary "Выпуск предварительный. В магазине сохранена стабильная версия."; exit 0 ;;
-  older) summary "Автоматический откат запрещён."; exit 0 ;;
-  installed)
-    if [[ $GITHUB_EVENT_NAME == schedule ]]; then
-      summary "Магазин уже обновлён."; exit 0
-    fi ;;
-  promote) ;;
-  *) exit 1 ;;
-esac
-rev=$(gh api "$api/commits/$TAG" --jq .sha)
-base=$(git rev-parse HEAD)
-if [[ $state == promote ]]; then
-  test "$(gh api "$api/commits/$rev" --jq '.parents[].sha')" = "$base" || {
-    echo "::error::main изменился. Нужен свежий кандидат."; exit 1;
-  }
-fi
-gh api "$api/contents/$config?ref=$rev" --jq .content | base64 -d > "$tmp/config"
+git show "$rev:$config" > "$tmp/config"
 grep -Fx "version: \"$version\"" "$tmp/config"
 grep -Fx "image: $image" "$tmp/config"
-if grep -Fq aarch64 "$tmp/config"; then multi=true; else multi=false; fi
-if [[ $state == installed ]]; then cmp "$config" "$tmp/config"; fi
-find_manifest "$api" "$version" "$rev" "$tmp"
-ref=$(jq -er .image "$tmp/manifest")
-beta=$(jq -er .beta "$tmp/manifest")
-[[ $ref =~ ^ghcr\.io/vevsvevs/pulsar-tts-stt@sha256:[a-f0-9]{64}$ ]]
-if [[ $multi == true ]]; then bash scripts/check-index.sh "$ref"; fi
-test "$(docker buildx imagetools inspect "$image:$beta" | awk '/^Digest:/ {print $2}')" = "${ref#*@}"
-summary "Подтверждён образ беты $beta"
-docker pull "$ref" || { echo "::error::Проверьте публичность GHCR и повторите задание."; exit 1; }
+git show "$base:$config" | python3 -c '
+import re,sys
+old = re.search(r"^version: \"([0-9.]+)\"", sys.stdin.read(), re.M)[1]
+assert tuple(map(int, sys.argv[1].split("."))) > tuple(map(int, old.split(".")))' "$version"
+gh api "$api/actions/runs/$run/attempts/$attempt" > "$tmp/run"
+verify_run "$tmp/manifest" "$tmp/run"
+test "$(docker buildx imagetools inspect "$image:$beta" | awk '/^Digest:/ {print $2}')" = "$expected"
+bash scripts/check-index.sh "$ref"
+docker pull "$ref"
 test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$rev"
 test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$ref")" = "$version"
+# Test public model availability using only the verified image, without credentials.
+docker run --rm --entrypoint python "$ref" -c '
+import gigaam as g, model_store, registry
+for key in g.V4_PARTS:
+    for _, digest, size, _ in g.resources(g.CACHE, key):
+        assert model_store.probe(registry.blob_url(digest), size) == size'
+tag="refs/tags/v$version"
+gh auth setup-git
+existing=$(git ls-remote --refs origin "$tag" | cut -f1)
+[[ -z $existing || $existing == "$rev" ]]
+test "$(gh api "$api/commits/main" --jq .sha)" = "$current"
 echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-digest() { docker buildx imagetools inspect "$1" | awk '/^Digest:/ {print $2}'; }
-if ! docker manifest inspect "$image:$version" >/dev/null 2>&1; then
-  test "$(digest "$image:rc-$rev")" = "${ref#*@}"
+if ! docker buildx imagetools inspect "$image:$version" > "$tmp/stable" 2>"$tmp/error"; then
+  grep -Eiq 'not found|manifest unknown|404' "$tmp/error" || { cat "$tmp/error"; exit 1; }
   docker buildx imagetools create --prefer-index=false -t "$image:$version" "$ref"
+else
+  test "$(awk '/^Digest:/ {print $2}' "$tmp/stable")" = "$expected"
 fi
 docker logout ghcr.io
-test "$(digest "$image:$version")" = "${ref#*@}"
-docker pull "$image:$version"
-if [[ $state == promote ]]; then
-  gh api "$api/releases/tags/$TAG" | jq -e '.draft==false and .prerelease==false'
-  test "$(gh api "$api/commits/$TAG" --jq .sha)" = "$rev"
-  gh api -X PATCH "$api/git/refs/heads/main" -f sha="$rev" -F force=false --jq .object.sha
-fi
+test "$(docker buildx imagetools inspect "$image:$version" | awk '/^Digest:/ {print $2}')" = "$expected"
+# Both refs advance together. Never force a branch or replace an existing tag.
+git push --atomic origin "$rev:refs/heads/main" "$rev:$tag"
+test "$(gh api "$api/commits/main" --jq .sha)" = "$rev"
+test "$(gh api "$api/commits/v$version" --jq .sha)" = "$rev"
 gh api "$api/contents/$config?ref=main" --jq .content | base64 -d | cmp "$tmp/config" -
-summary "Pulsar TTS/STT $version доступен в HAOS. Проверены публичный образ $ref и конфигурация main."
-echo "verified=$version" >> "$GITHUB_OUTPUT"
+echo "Pulsar $version доступен в основном канале Home Assistant. Проверена бета $beta, $ref" | tee -a "$GITHUB_STEP_SUMMARY"

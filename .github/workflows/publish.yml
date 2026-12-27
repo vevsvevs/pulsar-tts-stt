@@ -1,20 +1,14 @@
 name: Publish
+run-name: Publish ${{ inputs.beta }}
 on:
-  release:
-    types: [published]
-  schedule:
-    - cron: '37 */3 * * *'
-  push:
-    branches: [main]
-    paths: ['.github/workflows/publish.yml', 'scripts/publish.sh', 'scripts/release-state.sh', 'scripts/cleanup-candidates.sh']
   workflow_dispatch:
     inputs:
-      tag:
-        description: Тег стабильного выпуска, например v1.0
+      beta:
+        description: Номер проверенной беты из Home Assistant, например 1.1.1-rc.1
         required: true
+        type: string
 permissions:
   actions: read
-  pull-requests: read
   contents: write
   packages: write
 concurrency:
@@ -22,26 +16,17 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.event_name != 'release' || github.event.release.prerelease == false
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: main
+          fetch-depth: 0
           persist-credentials: false
-      - name: Check release policy
-        run: bash tests/release-state.sh
-      - id: publish
-        name: Verify release, promote image and update HAOS
+      - run: bash tests/release-state.sh
+      - name: Verify the selected beta and promote the tested image
         env:
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
-          ACTION: ${{ github.event.action }}
+          REQUESTED_BETA: ${{ inputs.beta }}
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/publish.sh
-      - name: Remove completed candidate branches
-        if: steps.publish.outputs.verified != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.publish.outputs.verified }}
-        run: bash scripts/cleanup-candidates.sh

@@ -1,34 +1,29 @@
 #!/bin/bash
-# Decide from current REST metadata. Never trust a flag copied from an event.
-release_state() {
-  local metadata=$1 current=$2 requested=$3
-  jq -er --arg current "$current" --arg tag "$requested" '
-    if .tag_name != $tag then error("release tag mismatch")
-    elif .draft == true then "draft"
-    elif .prerelease == true then "prerelease"
-    elif .draft != false or .prerelease != false or .published_at == null
-      then error("incomplete release metadata")
-    elif $tag == ("v"+$current) then "installed"
-    elif (($tag[1:]|split(".")|map(tonumber)) < ($current|split(".")|map(tonumber))) then "older"
-    else "promote" end' "$metadata"
+# The previous catalog is the first parent. The second keeps the tested
+# sources reachable after removal of all temporary branches.
+find_manifest() {
+  local beta=$1 out=$2 entry
+  [[ $beta =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]] || return 1
+  entry=$(git log --first-parent --format='%H' --fixed-strings --grep="Pulsar TTS/STT Beta $beta" refs/remotes/origin/beta |
+    while read -r sha; do
+      if [[ $(git show -s --format=%s "$sha") == "Pulsar TTS/STT Beta $beta" ]]; then echo "$sha"; fi
+    done) || return 1
+  [[ $entry =~ ^[0-9a-f]{40}$ ]] || return 1
+  git show "$entry:beta.json" > "$out" || return 1
+  local pinned
+  pinned=$(git rev-parse --verify "$entry^2") || return 1
+  jq -e --arg b "$beta" --arg rev "$pinned" '
+    .beta==$b and .revision==$rev and
+    (.base|test("^[0-9a-f]{40}$")) and
+    (.run_head|test("^[0-9a-f]{40}$")) and
+    (.run|test("^[1-9][0-9]*$")) and (.attempt|test("^[1-9][0-9]*$")) and
+    (.image|test("^ghcr[.]io/vevsvevs/pulsar-tts-stt@sha256:[0-9a-f]{64}$"))' "$out" >/dev/null
 }
 
-# Read the manifest from the RC tag, even after the beta branch has moved.
-# Match the exact source revision, never just the latest RC number.
-find_manifest() {
-  local api=$1 version=$2 rev=$3 dir=$4 tag
-  gh api "$api/releases?per_page=100" --paginate --slurp |
-    jq -r --arg prefix "v$version-rc." '
-      [.[][] | select(.prerelease and (.draft|not)) | .tag_name
-        | select(startswith($prefix) and (ltrimstr($prefix)|test("^[0-9]+$")))]
-      | sort_by(ltrimstr($prefix)|tonumber) | reverse[]' > "$dir/tags"
-  while read -r tag; do
-    gh api "$api/contents/beta.json?ref=$tag" --jq .content | base64 -d > "$dir/manifest"
-    if jq -e --arg rev "$rev" --arg tag "$tag" '
-        .revision==$rev and ("v"+.beta)==$tag' "$dir/manifest" >/dev/null; then
-      return 0
-    fi
-  done < "$dir/tags"
-  echo "::error::Не найдена проверенная бета для $rev" >&2
-  return 1
+verify_run() {
+  jq -e --slurpfile m "$1" '
+    .status=="completed" and .conclusion=="success" and
+    .path==".github/workflows/updates.yml" and .head_sha==$m[0].run_head and
+    (.id|tostring)==$m[0].run and (.run_attempt|tostring)==$m[0].attempt
+  ' "$2" >/dev/null
 }

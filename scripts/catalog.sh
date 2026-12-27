@@ -25,5 +25,6 @@ cp pulsar/README.md channel/README.md
 cp pulsar/DOCS.md "$app/DOCS.md"
 sed "1c## $beta" release/changes.md > "$app/CHANGELOG.md"
 jq -n --arg beta "$beta" --arg revision "$REV" --arg image "$(cat image.txt)" \
-  '{beta:$beta,revision:$revision,image:$image}' > channel/beta.json
+  --arg base "$BASE" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg head "$GITHUB_SHA" \
+  '{beta:$beta,revision:$revision,image:$image,base:$base,run:$run,attempt:$attempt,run_head:$head}' > channel/beta.json
 echo "[Исходный код](https://github.com/$GITHUB_REPOSITORY/tree/$REV)" >> channel/README.md
