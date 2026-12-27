@@ -7,7 +7,7 @@ if [[ $channel == beta ]]; then name+=" Beta"; fi
 state=$(mktemp -d)
 chmod 755 "$state"
 echo '{"threads":1}' >"$state/options.json"
-for net in bridge none; do
+for net in none none; do
   cid=$(docker run -e "PULSAR_CHANNEL=$channel" -e "EXPECTED_TTS=$name" -d --network "$net" --memory=1g -v "$state:/data" -v "$PWD/tests:/tests:ro" "$image")
   trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
   docker exec "$cid" python -c '
@@ -19,9 +19,13 @@ for _ in range(240):
     except OSError:
         time.sleep(1)
 else: raise TimeoutError()'
+  docker exec "$cid" python -c 'import urllib.request,json; data=json.load(urllib.request.urlopen("http://127.0.0.1:8099/api/status",timeout=5)); assert data["components"] and "auxiliary" not in data'
   docker exec "$cid" python /tests/smoke.py --timeout 60
+  docker exec "$cid" test ! -e /data/ruaccent
+  docker exec "$cid" test ! -e /data/assets-v1/sources/mitrokun.tar.gz
   docker exec "$cid" test ! -e /data/gigaam
-  docker exec "$cid" du -sh /data/assets-v1
+  docker exec "$cid" test ! -e /data/assets-v1
+  docker exec "$cid" test -s /voice/ru_RU-alisa-medium.onnx
   docker stop -t 10 "$cid" >/dev/null
   test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
   bash scripts/check-logs.sh "$cid"

@@ -5,7 +5,7 @@
 
 ```sh
 apt-get install -y --no-install-recommends build-essential patch libsonic-dev
-python -m pip install --only-binary=:all: cmake==3.31.10
+python -m pip install --only-binary=:all: cmake==4.5.1
 ```
 
 `libsonic-dev` нужен только при конфигурации: без него CMake eSpeak NG

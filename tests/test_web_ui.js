@@ -1,0 +1,106 @@
+// Offline DOM smoke test: no browser or network dependency in CI.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const source = name => fs.readFileSync(path.join(__dirname, '..', 'runtime', name), 'utf8');
+const script = html => html.match(/<script>([\s\S]*)<\/script>/)[1];
+const settings = source('settings.html');
+const expected = ['frontend_normalizer','frontend_foreign','frontend_accent'];
+const selectors = [...settings.matchAll(/<select name="(frontend_[^"]+)"[^>]*>(.*?)<\/select>/g)];
+assert.deepEqual(selectors.map(m=>m[1]), expected);
+for (const [,name,html] of selectors) {
+  assert.deepEqual([...html.matchAll(/<option value="([^"]+)"/g)].map(m=>m[1]), name === 'frontend_accent' ? ['silero','gigaedge','ruaccent'] : ['pulsar','gigaedge'], name);
+}
+assert(!settings.includes('id="preset"'));
+assert(!settings.includes('frontend_homograph_rules'));
+assert(!settings.includes('frontend_homograph_model'));
+assert(!settings.includes('frontend_pulsar_rules'));
+assert(!settings.includes('clearToken'));
+assert(!settings.includes('tokenHint'));
+assert.equal([...settings.matchAll(/Выгрузка при простое, мин/g)].length,3);
+for (const name of ['tts','stt','conversation']) assert(settings.includes('name="'+name+'" aria-label='));
+assert(settings.includes('name="frontend_threads"'));
+assert(settings.includes('name="frontend_unload_with_tts" id="frontend_unload_with_tts" type="checkbox" checked'));
+assert(!settings.includes('Включён</label>'));
+for(const name of ['TextNormalizer','EnglishReader','Silero Stress','RUAccent Small']) assert(settings.includes(name),name);
+new vm.Script(script(settings));
+
+class Element {
+  constructor(tag){this.tagName=tag;this.children=[];this.style={};this.textContent='';}
+  append(...items){this.children.push(...items);}
+  replaceChildren(...items){this.children=items;}
+  words(){return [this.textContent,...this.children.map(x=>typeof x==='string'?x:x.words())].join(' ');}
+}
+async function check(pss) {
+  const ids = new Map(['summary','models','updated'].map(id=>[id,new Element('section')]));
+  const MiB = 1048576;
+  const row = (name, model_family) => ({name, model_family, state:'unloaded', pss_bytes:0, rss_bytes:0, idle_seconds:1});
+  const data = {timestamp:0, uptime_seconds:1,
+    container:{usage_bytes:100*MiB,limit_bytes:200*MiB,kernel_bytes:2*MiB,working_set_bytes:80*MiB}, gateway:{pss_bytes:MiB,rss_bytes:MiB},
+    engines:{pss_bytes:pss==null?null:(pss+21)*MiB,rss_bytes:73*MiB},
+    model_engines:{pss_bytes:21*MiB,rss_bytes:30*MiB},
+    components:[{name:'tts',models:[row('tts','Alisa'),row('tts','GigaEdge')]},row('stt'),row('conversation'),
+      {name:'frontend',state:'idle',pid:42,pss_bytes:pss==null?null:pss*MiB,rss_bytes:43*MiB,idle_seconds:0,threads:2,unload_with_tts:true}]};
+  vm.runInNewContext(script(source('monitor.html')), {
+    document:{createElement:tag=>new Element(tag),getElementById:id=>ids.get(id)},
+    fetch:async()=>({ok:true,json:async()=>data}),setTimeout:()=>0
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  const summary=ids.get('summary').words();
+  assert(!summary.includes('Текстовый конвейер'));
+  assert(!summary.includes('Модельные движки'));
+  assert(!summary.includes('Служебный процесс'));
+  assert(!summary.includes('Память ядра'));
+  assert(summary.includes('Рабочий набор'));
+  assert(summary.includes('Неактивный кэш'));
+  assert(!summary.includes('Движки и конвейер'));
+  assert(!summary.includes('без автовыгрузки'));
+  const metrics=ids.get('summary').children[0].children.find(e=>e.className==='summary-facts');
+  assert.equal(metrics.children.length,4);
+  const cards=ids.get('models').children;
+  assert.deepEqual(cards.map(c=>c.children[0].textContent),[
+    'Pulsar TTS · Alisa','Pulsar TTS · GigaEdge','Общий текстовый конвейер','Pulsar STT','Pulsar Conversation']);
+  const frontend=cards[2].words();
+  assert(frontend.includes(`Память · ${pss==null?'RSS':'PSS'}`));
+  assert(frontend.includes(`${pss==null?'43.0':pss.toFixed(1)} МиБ`));
+  assert(frontend.includes('Потоки CPU 2'));
+  assert(frontend.includes('Вместе с TTS'));
+  assert(!summary.includes('До выгрузки'));
+  assert(ids.get('updated').textContent.includes('Обновлено'));
+}
+async function checkToken() {
+  const ids=new Map(['form','status','saveStatus','cacheSize','progress','rows','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
+  const token=ids.get('ha_token'), url=ids.get('ha_url'), form=ids.get('form');
+  token.name='ha_token'; token.type='password'; token.select=()=>{};
+  url.name='ha_url';url.type='url';
+  form.elements=[token,url];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
+  const responses=[],view={csrf:'test',choices:{voices:[],stt_models:[],modes:[]},settings:{ha_token_set:true,ha_url:'https://ha.example',stt_replacements:[]},supervised:true};
+  const context={
+    document:{createElement:tag=>new Element(tag),getElementById:id=>ids.get(id)},
+    fetch:async(path,init)=>init.method==='POST'?(responses.push(JSON.parse(init.body)),{ok:true,json:async()=>({state:'unchanged'})}):{ok:true,json:async()=>view},
+    confirm:()=>true,setTimeout:()=>0
+  };
+  vm.runInNewContext(script(settings),context);
+  const review={state:'review',downloads:[
+    {name:'GigaAM v4 CTC',source:'GitHub',size:159798708},
+    {name:'RUAccent Small',source:'Hugging Face',size:148864339}
+  ]};
+  const normal=context.notice(review);
+  const partial=context.notice({...review,warnings:[{name:'GigaEdge',field:'tts_model',source:'Hugging Face'}]});
+  assert(partial.endsWith(normal));
+  assert(normal.includes('около 309 МБ.'));
+  assert(normal.includes('• GigaAM v4 CTC — 160 МБ с GitHub'));
+  assert(normal.includes('• RUAccent Small — 149 МБ с Hugging Face'));
+  assert(settings.includes('name="keep_models" type="checkbox" checked'));
+  assert(!settings.includes('перезапуст'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(token.value,'••••••••');
+  async function submit(){await form.onsubmit({preventDefault(){}});return responses.at(-1).settings}
+  let payload=await submit();assert(!('ha_token' in payload));
+  token.value='';token.oninput();payload=await submit();assert.equal(payload.ha_token,'');
+  ids.get('reset').onclick();assert.equal(token.value,'••••••••');
+  token.value='•••replacement';token.oninput();payload=await submit();assert.equal(payload.ha_token,'replacement');
+  assert(responses.every(x=>!('clear_token' in x)));
+}
+(async()=>{await check(32);await check(null);await checkToken();console.log('WEB_UI_THREE_BLOCKS_OK');})().catch(err=>{console.error(err);process.exit(1);});

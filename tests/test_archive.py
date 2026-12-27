@@ -9,6 +9,24 @@ from pathlib import Path
 from tools import prepare
 
 
+class BuildContextTest(unittest.TestCase):
+    def test_explicit_docker_sources_in_allowlist(self):
+        import re
+        import fnmatch
+        folder = Path(__file__).resolve().parents[1] / "pulsar"
+        rules = (folder / "Dockerfile.dockerignore").read_text().splitlines()
+        allowed = [r[1:] for r in rules if r.startswith("!")]
+        dockerfile = (folder / "Dockerfile").read_text()
+        sources = re.findall(r"--mount=type=bind,source=([^, ]+)", dockerfile)
+        for line in dockerfile.splitlines():
+            if line.startswith("COPY ") and not line.startswith("COPY --from="):
+                sources.extend(line.split()[1:-1])
+        for path in sources:
+            self.assertTrue(any(fnmatch.fnmatchcase(path, rule) or
+                                (path.endswith("/") and rule.startswith(path))
+                                for rule in allowed), path)
+
+
 class ArchiveTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

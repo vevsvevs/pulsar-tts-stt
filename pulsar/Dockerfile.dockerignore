@@ -3,11 +3,14 @@
 !THIRD_PARTY_NOTICES
 !licenses/*.txt
 !runtime/*.py
+!runtime/monitor.html
+!runtime/settings.html
 !runtime/native/build.sh
 !runtime/native/CMakeLists.txt
 !runtime/native/espeakbridge.patch
 !runtime/native/README.md
 !requirements/*.lock
+!build/sources/mitrokun.tar.gz
 !build/sources/piper.tar.gz
 !build/sources/espeak.tar.gz
 !build/sources/num2words.tar.gz
@@ -23,6 +26,16 @@
 !pulsar/config.yaml
 !pulsar/Dockerfile
 
-!build/flash.onnx
 
 !lite/sources.json
+!runtime/ruaccent_models.json
+!runtime/gigaedge_models.json
+!runtime/gigaedge_core.yaml
+!build/gigaedge/pulsar-gigaedge-tts
+!build/gigaedge/pulsar-gigaedge-conversation
+!build/gigaedge/SHA256SUMS
+!build/gigaedge/licenses/
+!build/gigaedge/licenses/**
+!runtime/gigaam_catalog.json
+
+!build/pulsar-alisa-*.tar.gz

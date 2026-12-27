@@ -30,6 +30,9 @@ def rules(rows, origin):
 
 
 def build(rows, path=FILE):
+    # The browser-owned configuration contains the migrated effective list.
+    if path == FILE and Path("/data/pulsar-settings.json").is_file():
+        path = Path("/data/.no-legacy-stt-replacements")
     table = {}
     try:
         if path.is_file():
@@ -52,3 +55,4 @@ def build(rows, path=FILE):
         return pattern.sub(lambda m: table.get(normalize(m[0]), m[0]), text)
 
     return apply
+

@@ -11,14 +11,14 @@ on:
       scope:
         description: Update domain (normally all)
         type: choice
-        options: [all, voice, python, edge, asr, base]
+        options: [all, voice, accent, python, edge, asr, base]
         default: all
       queue:
         description: Internal recovery queue; leave empty
         type: string
         default: ''
   push:
-    branches: [candidates/gigaedge-1.1.0]
+    branches: ['candidates/manual-*']
 concurrency:
   group: prepare-multiarch-release
   cancel-in-progress: false
@@ -27,12 +27,11 @@ permissions:
   actions: read
 env:
   IMAGE: ghcr.io/vevsvevs/pulsar-tts-stt
-  SEED_REV: ''
   SCOPE: ${{ inputs.scope || 'all' }}
   QUEUE: ${{ inputs.queue || '' }}
 jobs:
   select:
-    if: github.repository == 'vevsvevs/pulsar-tts-stt' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/candidates/gigaedge-1.1.0')
+    if: github.repository == 'vevsvevs/pulsar-tts-stt' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/candidates/manual-'))
     runs-on: ubuntu-24.04
     outputs:
       source: ${{ steps.select.outputs.source }}
@@ -62,10 +61,11 @@ jobs:
           beta=$(jq -er .revision beta.json)
           beta_version=$(jq -er .beta beta.json)
           [[ $beta =~ ^[0-9a-f]{40}$ && $beta_version =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
-          if [[ -n "$SEED_REV" ]]; then
-            [[ "$GITHUB_REF" == refs/heads/candidates/gigaedge-1.1.0 && "$SEED_REV" =~ ^[0-9a-f]{40}$ ]]
-            source=$SEED_REV
-            scan=false
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF" == refs/heads/candidates/manual-* ]]
+            test "$(gh api "$api/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+            source=$GITHUB_SHA
+            scan=true
             force=true
           else
             [[ "$GITHUB_REF" == refs/heads/main ]]
@@ -79,8 +79,13 @@ jobs:
             fi
           fi
           if [[ "$source" != "$base" ]]; then
-            # A candidate must be based on the current stable main.
-            test "$(gh api "$api/commits/$source" --jq '.parents[].sha')" = "$base"
+            # A work branch can contain review fixes. The plan is always
+            # squashed onto main and the final commit must have that sole parent.
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              test "$(gh api "$api/compare/$base...$source?per_page=1" --jq .merge_base_commit.sha)" = "$base"
+            else
+              test "$(gh api "$api/commits/$source" --jq '.parents[].sha')" = "$base"
+            fi
             gh api "$api/contents/pulsar/config.yaml?ref=$source" --jq .content | base64 -d > selected.yaml
             version=$(awk '/^version:/ {print $2}' selected.yaml | tr -d '"')
           else
@@ -279,7 +284,7 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       HASS_ARCH: ${{ matrix.hass }}
-      SKIP_REFERENCE: 'false'
+      SKIP_REFERENCE: ${{ github.event_name == 'push' && 'true' || 'false' }}
       PREVIOUS: ${{ needs.select.outputs.previous }}
       PREVIOUS_NAME: ${{ needs.select.outputs.identity }}
     steps:
@@ -292,9 +297,16 @@ jobs:
           version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
           [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          bash tests/release-state.sh
           python3 -m unittest discover -s tests -p test_archive.py
           PYTHONPATH=runtime python3 tests/test_worker.py
           PYTHONPATH=runtime python3 tests/test_ha_assist.py
+          PYTHONPATH=runtime python3 tests/test_shared_settings.py
+          PYTHONPATH=runtime python3 tests/test_memory.py
+          PYTHONPATH=runtime python3 tests/test_monitor_http.py
+          python3 tests/test_runtime_logs.py
+          node tests/test_web_ui.js
+          PYTHONPATH=tools:lite:runtime python3 -m unittest discover -s tests -p test_updates.py
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
       - id: pins
@@ -312,7 +324,7 @@ jobs:
           path: sdk
           persist-credentials: false
       - id: native-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build/gigaedge/
           key: gigaedge-verified-${{ matrix.arch }}-${{ steps.pins.outputs.key }}
@@ -321,8 +333,16 @@ jobs:
         run: bash scripts/build-gigaedge.sh sdk
       - name: Verify native binaries
         run: (cd build/gigaedge && sha256sum -c SHA256SUMS && test -x pulsar-gigaedge-tts && test -x pulsar-gigaedge-conversation)
+      - name: Save verified native binaries
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build/gigaedge/
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
-      - name: Build and verify FP32 export
+      - id: tested-image
+        name: Build and verify FP32 export
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: .
@@ -341,18 +361,24 @@ jobs:
           cache-to: type=gha,scope=pulsar-${{ matrix.arch }},mode=max,ignore-error=true
       - name: Check single-model cache offline
         run: PYTHONPATH=runtime python3 tests/cache_stt.py
-      - name: Offline Wyoming and memory checks
+      - id: offline-tts
+        name: Offline Wyoming and memory checks
+        if: ${{ !cancelled() && steps.tested-image.outcome == 'success' }}
         run: |
           test "$(docker inspect --format '{{.Architecture}}' "$IMAGE:$VERSION")" = "$ARCH"
           test "$(docker inspect --format '{{index .Config.Labels "io.hass.arch"}}' "$IMAGE:$VERSION")" = "$HASS_ARCH"
           bash lite/test.sh
       - name: Wyoming STT, model switch and offline reload
+        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
         run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
       - name: Independently disabled engines, monitor and idle TTS
+        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
         run: bash scripts/test-components.sh "$IMAGE:$VERSION"
       - name: GigaEdge voices, output modes, memory and native Assist
+        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
         run: bash scripts/test-gigaedge.sh "$IMAGE:$VERSION" sdk/example/offline_assistant/virtual_house
       - name: Cold boot and offline restart
+        if: ${{ !cancelled() && steps.tested-image.outcome == 'success' }}
         run: |
           bash scripts/boot.sh "$IMAGE:$VERSION"
           bash scripts/boot.sh "$IMAGE:$VERSION" beta
@@ -370,7 +396,7 @@ jobs:
           for line in sys.stdin:
               print(stress(line.strip()))' < tests/phrases.txt > release/stress.txt
           test -s release/stress.txt
-          cp samples/memory.md release/
+          cp samples/memory.md samples/representations.json release/
           awk '/^## / && ++n==2 {exit} {print}' pulsar/CHANGELOG.md > release/changes.md
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -404,6 +430,9 @@ jobs:
           api="repos/$GITHUB_REPOSITORY"
           test "$(gh api "$api/commits/main" --jq .sha)" = "$BASE"
           test "$(gh api "$api/commits/$REV" --jq '.parents[].sha')" = "$BASE"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$(gh api "$api/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          fi
           previous=$(gh api "$api/contents/beta.json?ref=beta" --jq .content | base64 -d | jq -r .revision)
           [[ "$previous" == "$EXPECTED_BETA" || "$previous" == "$REV" ]]
           gh api "$api/releases?per_page=100" --paginate --slurp | jq --arg tag "v$VERSION" '[.[][]|select(.tag_name==$tag)]' > existing.json
@@ -411,7 +440,7 @@ jobs:
             jq -e 'length==1 and .[0].draft and .[0].author.login=="github-actions[bot]"' existing.json
             export DRAFT_ID=$(jq -er '.[0].id' existing.json)
             export OLD_REV=$(jq -er '.[0].target_commitish' existing.json)
-            [[ "$OLD_REV" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$OLD_REV" == "$EXPECTED_BETA" || "$OLD_REV" == "$REV" ]]
           fi
           for arch in amd64 arm64; do
             gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
@@ -440,23 +469,11 @@ jobs:
     steps:
       - name: Retry independent dependency domains sequentially
         run: |
-          [[ "$QUEUE" =~ ^(voice|python|edge|asr|base)(,(voice|python|edge|asr|base))*$ || -z "$QUEUE" ]]
+          [[ "$QUEUE" =~ ^(voice|accent|python|edge|asr|base)(,(voice|accent|python|edge|asr|base))*$ || -z "$QUEUE" ]]
           if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) != "$BASE" ]]; then exit 0; fi
-          if [[ "$SCOPE" == all && "$FAILED" == true ]]; then QUEUE=voice,python,edge,asr,base; fi
+          if [[ "$SCOPE" == all && "$FAILED" == true ]]; then QUEUE=voice,accent,python,edge,asr,base; fi
           [[ -n "$QUEUE" ]] || exit 0
           next=${QUEUE%%,*}
           rest=""
           if [[ "$QUEUE" == *,* ]]; then rest=${QUEUE#*,}; fi
           gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main -f scope="$next" -f queue="$rest"
-  first-scan:
-    needs: stage
-    if: always() && !cancelled() && github.ref == 'refs/heads/candidates/gigaedge-1.1.0' && needs.stage.result == 'success'
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-      contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Run first automatic upstream scan after baseline beta
-        run: gh workflow run updates.yml --repo "$GITHUB_REPOSITORY" --ref main

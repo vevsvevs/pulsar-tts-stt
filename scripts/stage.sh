@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+mkdir -p release
+cmp tested/amd64/representations.json tested/arm64/representations.json
 cmp tested/amd64/stress.txt tested/arm64/stress.txt
 cmp tested/amd64/changes.md tested/arm64/changes.md
 cp tested/amd64/changes.md release/
@@ -31,7 +33,8 @@ for arch in amd64 arm64; do
   docker image rm "$src"
   sed "s/^| /| $arch · /" "tested/$arch/memory.md" >> release/memory.md
 done
-zip -j release/Audio.zip tested/amd64/audio/{lite,resample48,hybrid}-0.wav
+touch -t 200001010000 tested/amd64/audio/*.wav
+zip -X -j release/Audio.zip tested/amd64/audio/{lite,resample48,gigaedge-female-native,gigaedge-female-resample48,gigaedge-male-native,gigaedge-male-resample48}-0.wav
 docker buildx imagetools create -t "$IMAGE:rc-$REV" "${refs[@]}"
 docker logout ghcr.io
 digest=$(docker buildx imagetools inspect "$IMAGE:rc-$REV" | awk '/^Digest:/ {print $2}')
@@ -40,27 +43,8 @@ bash scripts/check-index.sh "$IMAGE@$digest"
 docker buildx imagetools inspect --raw "$IMAGE@$digest" | jq -r '.manifests[].digest' | sort > actual
 printf '%s\n' "${refs[@]#*@}" | sort | cmp actual -
 echo "$IMAGE@$digest" > image.txt
-cat release/changes.md > notes
-cat >>notes <<EOF
-
-### Проверки
-
-Проверены Pulsar STT (четыре модели GigaAM v3 INT8), переключение кэша и выгрузка по таймеру. Показатели ниже относятся к синтезу с выключенным STT.
-
-Пройдены нативные сборки AMD64 и ARM64, сравнение Silero Stress с ONNX, три режима звука, загрузка с пустым хранилищем и запуск без сети. [Журнал и сравнение версий](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
-
-RSS процесса на разных серверах GitHub Actions, МиБ
-
-| Режим | При старте | После синтеза |
-| --- | ---: | ---: |
-EOF
-cat release/memory.md >> notes
-cat >> notes <<EOF
-
-В Audio.zip одна фраза в трёх вариантах. Файл lite — исходное звучание, resample48 — пересчёт до 48 000 Гц, hybrid — гибридный режим FlashSR.
-
-[Изменения исходников](https://github.com/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$REV)
-EOF
+python3 -c 'from pathlib import Path; print(Path("release/changes.md").read_text().split("\n",1)[1].strip())' > notes
+cat release/memory.md >> "$GITHUB_STEP_SUMMARY"
 bash scripts/beta.sh
 api="repos/$GITHUB_REPOSITORY"
 test "$(gh api "$api/commits/main" --jq .sha)" = "$GITHUB_SHA"
@@ -82,7 +66,13 @@ fi
 mkdir verify
 gh release download "v$VERSION" -D verify -p Audio.zip
 cmp release/Audio.zip verify/Audio.zip
-echo "Draft assets verified"
+gh api "$api/releases?per_page=100" --paginate --slurp |
+  jq -e --arg rev "$REV" --arg tag "v$VERSION" --rawfile notes notes '
+    [.[][]|select(.tag_name==$tag)] | length==1 and
+    (.[0] | .draft and (.prerelease|not) and .target_commitish==$rev and
+     (.body|gsub("\r";"")|rtrimstr("\n"))==($notes|rtrimstr("\n")) and
+     [.assets[].name]==["Audio.zip"])'
+echo "Draft source, notes and assets verified"
 if ! docker manifest inspect "$IMAGE@$digest" >/dev/null; then
   echo "::warning::Сделайте пакет pulsar-tts-stt публичным в настройках GHCR до публикации черновика."
 fi

@@ -46,6 +46,13 @@ FORK = [
 ]
 
 
+def language_files():
+    files = {f"wyoming_piper_accent/2.0+/{n}": "wyoming_piper/" + n for n in FORK}
+    for name in ("phondata", "phondata-manifest", "phonindex", "phontab", "ru_dict"):
+        files["espeak-ng-data/" + name] = "espeak-ng-data/" + name
+    return files
+
+
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()

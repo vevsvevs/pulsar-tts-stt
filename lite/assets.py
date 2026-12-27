@@ -44,17 +44,14 @@ def obtain(cache, legacy, url, sha, online):
 def resources(cache, pins, online):
     name = f"pulsar-{pins['version']}.tar.gz"
     voice = obtain(cache, name, prepare.RELEASE, pins["voice"], online)
-    source = pins["normalizer"]
-    url = "https://codeload.github.com/mitrokun/espeak-ng-data/tar.gz/" + source["rev"]
-    overlay = obtain(cache, "sources/mitrokun.tar.gz", url, source["sha"], online)
-    return voice, overlay
+    return voice
 
 
 def stage(cache, root):
     for index, pins in enumerate((CURRENT, PINS["previous"])):
         dst = root / str(index)
         try:
-            voice, overlay = resources(cache, pins, index == 0)
+            voice = resources(cache, pins, index == 0)
             manifest = prepare.MANIFEST
             if pins["voice"] != CURRENT["voice"]:
                 with tarfile.open(voice, "r:gz") as archive:
@@ -63,21 +60,14 @@ def stage(cache, root):
                 if old["id"] != prepare.MODEL["id"] or old["sample_rate"] != 22050:
                     raise ValueError("Несовместимый голос")
             prepare.unpack(voice, pins["voice"], dst, manifest)
-            rev = pins["normalizer"]["rev"]
-            prepare.fork_files(
-                dst / "wyoming_piper",
-                {f"wyoming_piper_accent/2.0+/{n}": n for n in prepare.FORK},
-                revision=rev,
-                archive_path=overlay,
-            )
         except (OSError, ValueError, KeyError, tarfile.TarError, EOFError) as exc:
-            if index or CURRENT == PINS["previous"]:
+            if index or CURRENT["voice"] == PINS["previous"]["voice"]:
                 raise
             print(f"Обновление данных не удалось ({exc}). Проверка предыдущего комплекта.")
             continue
         model = json.loads(manifest)
         print(
-            f"Голос {pins['version']} · эпоха {model.get('epoch')} · таблицы eSpeak {model['dictionary']['revision'][:12]} · нормализатор {rev[:12]}"
+            f"Голос {pins['version']} · эпоха {model.get('epoch')} · языковые ресурсы {PINS['normalizer']['rev'][:12]}"
         )
         if index:
             print("Используется предыдущий комплект. Повтор обновления при следующем запуске.")

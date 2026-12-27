@@ -1,0 +1,51 @@
+{
+  "exports": {
+    "4": {
+      "revision": "323ca6982c2238f9a7dd728e769dce09e1bcb908",
+      "wrapper_revision": "6febc4401ccc0a3adeb22b022b75e0d509a1f3f2",
+      "release": "models-gigaam-v4-323ca6982c22-507e4d89c69d",
+      "manifest_sha256": "507e4d89c69d0d7be43d5b2a91486223a6d8746ffd53a5ef06c061811c6af8ed",
+      "manifest_size": 5185,
+      "archives": {
+        "v4_ctc": [
+          "93eb3653d9cf146824366cec33ac13b1a5c28d1ab7f4f03128454ce0ec3390f4",
+          159798708
+        ],
+        "v4_e2e_ctc": [
+          "350771e7bfecf21b8f9106ad47d3297b252468bf4ed2ac6fd7b3cbff86ec666c",
+          159799171
+        ],
+        "v4_rnnt": [
+          "a905ef4072b9d77efccd6e368413495d6301dda20235ea430b8dd34bd00e19cd",
+          163689240
+        ],
+        "v4_e2e_rnnt": [
+          "e9a7715dc9d2b90375d3a7168d667c4cd70ee4b095887491e68549940b5b6717",
+          163666610
+        ]
+      },
+      "parts": {
+        "v4_ctc": [
+          "v4_ctc_vocab.txt",
+          "v4_ctc"
+        ],
+        "v4_e2e_ctc": [
+          "v4_ctc_e2e_vocab.txt",
+          "v4_ctc"
+        ],
+        "v4_rnnt": [
+          "v4_rnnt_vocab.txt",
+          "v4_rnnt_encoder",
+          "v4_rnnt_decoder",
+          "v4_rnnt_joint"
+        ],
+        "v4_e2e_rnnt": [
+          "v4_rnnt_e2e_vocab.txt",
+          "v4_rnnt_encoder",
+          "v4_rnnt_e2e_decoder",
+          "v4_rnnt_e2e_joint"
+        ]
+      }
+    }
+  }
+}

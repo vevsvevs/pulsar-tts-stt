@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pulsar — настройки</title>
+<style>
+:root{color-scheme:light dark;--bg:#101820;--card:#1b2731;--text:#e3edf3;--muted:#9bb0c0;--accent:#68d5cd;--line:#354754}
+@media(prefers-color-scheme:light){:root{--bg:#edf3f5;--card:#fff;--text:#172c39;--muted:#506775;--accent:#126e67;--line:#cbd9df}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding:24px}header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:25px;margin:0}h2{font-size:17px;margin:0}h3{font-size:14px;margin:0 0 8px}#haHint{margin:0 0 10px}.heading input[type=checkbox]{margin:0}p{line-height:1.55}.muted{color:var(--muted);font-size:13px}
+nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:18px 0}nav a{padding:10px 15px;text-decoration:none;color:var(--muted);font-weight:600}nav a[aria-current]{color:var(--accent);border-bottom:2px solid var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:17px;margin-bottom:12px}
+.row{display:grid;grid-template-columns: minmax(180px,1fr) minmax(180px,1fr);align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}.row:first-child{border-top:none}
+.heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+label strong{display:block;font-weight:600} input,select,button{font:inherit;color:var(--text)} input:not([type=checkbox]),select{background:var(--bg);border:1px solid var(--line);border-radius:7px;min-width:0;width:100%;padding:9px 10px}
+input[type=checkbox]{accent-color:var(--accent);height:18px;width:18px;vertical-align:middle}
+button{border:1px solid var(--line);border-radius:7px;padding:9px 15px;cursor:pointer;background:var(--bg)}button.primary{color:var(--bg);background:var(--accent);border-color:var(--accent);font-weight:650}button[disabled]{opacity:.5;cursor:default}
+.actions{display:flex;align-items:center;gap:10px;justify-content:flex-end;flex-wrap:wrap}.err{color:#e88e79;font-weight:600}.pair{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-bottom:8px}.pair button{padding:7px 10px}.hidden,[hidden]{display:none!important}.warning{border-left:3px solid var(--accent);padding-left:12px}
+@media(max-width:540px){main{padding:16px}.row{grid-template-columns:1fr}.pair{grid-template-columns:1fr auto}.pair input:first-child{grid-column:1/-1}.actions{justify-content:stretch}.actions button{flex:1}}
+dialog{border:1px solid var(--line);border-radius:14px;color:var(--text);background:var(--card);max-width:min(470px,85vw);padding:22px}
+dialog::backdrop{background:#07141cb3}dialog p{white-space:pre-line;overflow-wrap:anywhere}
+</style></head>
+<body><main><header><h1>Pulsar · настройки</h1><span id="status" class="muted" role="status">Загрузка…</span></header>
+<nav aria-label="Разделы"><a href="./" aria-current="page">Настройки</a><a href="./monitor">Мониторинг</a></nav>
+<section id="login" class="card" hidden><h2>Доступ администратора Docker</h2><p class="muted">Ключ создаётся автоматически в защищённом файле данных. На хосте Docker выполните <code>docker exec pulsar-tts-stt cat /data/web-admin.token</code> (замените имя на имя вашего контейнера).</p>
+<form id="loginForm"><label for="adminKey">Ключ администратора</label><input id="adminKey" type="password" required autocomplete="off"><p><button class="primary">Открыть настройки</button></p></form></section>
+<p id="bootError" class="warning err" hidden></p>
+<form id="form" hidden>
+<section class="card"><div class="heading"><h2>Синтез речи</h2><input type="checkbox" name="tts" aria-label="Включить синтез речи"></div>
+<div class="row"><label for="tts_model"><strong>Голос по умолчанию</strong><span class="muted">Если Wyoming явно не запросил голос.</span></label><select name="tts_model" id="tts_model"></select></div>
+<div class="row"><label for="threads"><strong>Потоки CPU</strong></label><input name="threads" id="threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="tts_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="tts_idle" id="tts_idle" type="number" min="0" max="1440" required></div>
+<div class="row"><label for="mode"><strong>Частота звука</strong></label><select name="mode" id="mode"></select></div></section>
+<section class="card"><h2>Общий текстовый конвейер</h2><p class="muted">Единый конвейер подготовки текста для всех голосовых моделей.</p>
+<div class="row"><label for="frontend_threads"><strong>Потоки CPU</strong></label><input name="frontend_threads" id="frontend_threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="frontend_unload_with_tts"><strong>Выгружать вместе с голосовыми моделями</strong><span class="muted">После выгрузки последней голосовой модели. При выключенной настройке конвейер всегда готов к работе.</span></label><input name="frontend_unload_with_tts" id="frontend_unload_with_tts" type="checkbox" checked></div>
+<div class="row"><label for="frontend_normalizer"><strong>Нормализация</strong><span class="muted">Числа, даты, единицы, сокращения и морфологические правила.</span></label><select name="frontend_normalizer" id="frontend_normalizer"><option value="pulsar">Mitrokun · RussianNormalizer</option><option value="gigaedge">GigaEdge · TextNormalizer</option></select></div>
+<div class="row"><label for="frontend_foreign"><strong>Иностранные слова</strong><span class="muted">Чтение латиницы вне встроенных сокращений и единиц.</span></label><select name="frontend_foreign" id="frontend_foreign"><option value="pulsar">EnglishNormalizer</option><option value="gigaedge">GigaEdge · EnglishReader</option></select></div>
+<div class="row"><label for="frontend_accent"><strong>Ударения и буква ё</strong><span class="muted">Одна модель выбирает произношение по контексту, восстанавливает ё и расставляет ударения. При первом выборе RUAccent Small потребуется загрузить около 149 МБ.</span></label><select name="frontend_accent" id="frontend_accent"><option value="silero">Silero Stress</option><option value="gigaedge">GigaEdge</option><option value="ruaccent">RUAccent Small</option></select></div></section>
+<section class="card"><div class="heading"><h2>Распознавание речи</h2><input type="checkbox" name="stt" aria-label="Включить распознавание речи"></div>
+<div class="row"><label for="stt_model"><strong>Модель GigaAM</strong></label><select name="stt_model" id="stt_model"></select></div>
+<div class="row"><label for="stt_threads"><strong>Потоки CPU</strong></label><input name="stt_threads" id="stt_threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="stt_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="stt_idle" id="stt_idle" type="number" min="0" max="1440" required></div>
+<h3 style="margin-top:16px">Замены в распознанном тексте</h3><div id="rows"></div><button id="addRow" type="button">Добавить замену</button></section>
+<section class="card"><div class="heading"><h2>Разговорный агент</h2><input type="checkbox" name="conversation" aria-label="Включить разговорный агент"></div>
+<div class="row"><label for="conversation_threads"><strong>Потоки CPU</strong></label><input name="conversation_threads" id="conversation_threads" type="number" min="1" max="16" required></div>
+<div class="row"><label for="conversation_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="conversation_idle" id="conversation_idle" type="number" min="0" max="1440" required></div>
+<h3 style="margin-top:16px;margin-bottom:0">Подключение к Home Assistant</h3><p class="muted" id="haHint"></p>
+<div class="row"><label for="ha_url"><strong>Адрес Home Assistant</strong></label><input name="ha_url" id="ha_url" type="url" placeholder="http://homeassistant.local:8123"></div>
+<div class="row"><label for="ha_token"><strong>Долгосрочный токен</strong></label><input name="ha_token" id="ha_token" type="password" autocomplete="new-password"></div>
+<div class="row"><label for="ha_allowed_ip"><strong>Разрешённый IPv4 клиента Wyoming</strong><span class="muted">Необязательно: используется в режиме Docker-контейнера.</span></label><input name="ha_allowed_ip" id="ha_allowed_ip" placeholder="192.168.1.10" autocomplete="off"></div></section>
+<section class="card"><div class="row"><label for="keep_models"><strong>Сохранять кэш моделей</strong><span class="muted">Хранить скачанные модели на диске при переключении и отключении служб. Если снять галочку, после сохранения удалятся неиспользуемые модели.</span></label><input id="keep_models" name="keep_models" type="checkbox" checked></div>
+<p class="muted" id="cacheSize"></p></section>
+<div class="actions"><button type="button" id="reset">Отменить изменения</button><button type="submit" class="primary" id="save">Сохранить</button></div>
+<p id="saveStatus" class="muted"></p><progress id="progress" aria-label="Загрузка моделей" style="width:100%;accent-color:var(--accent)" hidden></progress>
+</form>
+<dialog id="review" aria-labelledby="reviewTitle">
+<h2 id="reviewTitle"></h2><p id="reviewBody"></p>
+<form method="dialog" class="actions"><button value="cancel" autofocus>Отмена</button><button class="primary" value="apply" id="approve"></button></form>
+</dialog>
+</main><script>
+const byId=id=>document.getElementById(id), form=byId('form'), status=byId('status'), rows=byId('rows');
+let original=null, csrf='', admin='', waiting=false;
+const tokenField=byId('ha_token'), tokenMask='••••••••';
+// The mask is a local sentinel, not the credential or its real length.
+tokenField.onfocus=()=>{if(tokenField.value===tokenMask)tokenField.select()};
+tokenField.oninput=()=>{tokenField.value=tokenField.value.replaceAll('•','')};
+function message(s,bad=false){byId('saveStatus').textContent=s;byId('saveStatus').className=bad?'err':'muted';status.textContent=s;status.className=bad?'err':'muted'}
+function headers(extra={}){return {...extra,...(admin?{Authorization:'Bearer '+admin}:{})}}
+function options(id,values){const e=byId(id);e.replaceChildren(...values.map(v=>{const x=document.createElement('option');x.value=v;x.textContent=v;return x}))}
+function row(item={heard:'',replace_with:''}){const div=document.createElement('div');div.className='pair';const a=document.createElement('input'),b=document.createElement('input'),remove=document.createElement('button');a.placeholder='Распознано';b.placeholder='Заменить на';a.setAttribute('aria-label','Распознанная фраза');b.setAttribute('aria-label','Замена');a.value=item.heard;b.value=item.replace_with;a.required=b.required=true;a.maxLength=b.maxLength=1024;remove.type='button';remove.textContent='Удалить';remove.onclick=()=>div.remove();div.append(a,b,remove);rows.append(div)}
+function show(data){original=data;
+byId('cacheSize').textContent=data.cache_size==null?'':'Кэш моделей на диске · '+mb(data.cache_size);csrf=data.csrf;options('tts_model',data.choices.voices);options('stt_model',data.choices.stt_models);options('mode',data.choices.modes);
+for(const [k,v] of Object.entries(data.settings)){const el=form.elements.namedItem(k);if(!el)continue;if(el.type==='checkbox')el.checked=v;else el.value=v;}
+rows.replaceChildren();data.settings.stt_replacements.forEach(row);tokenField.value=data.settings.ha_token_set?tokenMask:'';
+byId('haHint').textContent=data.supervised?'Оставьте адрес и токен пустыми для автоматического подключения через Supervisor.':'Укажите адрес и токен Home Assistant. Wyoming не должен быть открыт недоверенным клиентам.';
+byId('login').hidden=true;form.hidden=false;byId('bootError').hidden=!data.error;byId('bootError').textContent=data.error||'';message('Настройки загружены');}
+async function load(){try{const r=await fetch('./api/settings',{headers:headers(),cache:'no-store'});if(r.status===401){byId('login').hidden=false;form.hidden=true;message('Нужен ключ администратора');return false}if(!r.ok)throw Error();show(await r.json());return true}catch(e){message('Нет связи с приложением',true);return false}}
+byId('loginForm').onsubmit=e=>{e.preventDefault();admin=byId('adminKey').value;byId('adminKey').value='';load()};
+byId('addRow').onclick=()=>row();byId('reset').onclick=()=>{if(original)show(original)};
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const mb=n=>n>0&&n<500000?'менее 1 МБ':Math.round(n/1000000).toLocaleString('ru-RU')+' МБ';
+function notice(result){
+  const blocks=[];
+  for(const item of result.warnings||[]){
+    const input=form.elements.namedItem(item.field);
+    const previous=input?.type==='checkbox'?'служба остаётся выключенной':
+      'восстановлен вариант «'+(input?.selectedOptions?.[0]?.textContent||input?.value||'')+'»';
+    const reason=item.interrupted?'загрузка с '+item.source+' не завершена':'файлы на '+item.source+' недоступны';
+    blocks.push(item.name+' — '+reason+', '+previous+'.');
+  }
+  const rows=result.downloads||[];
+  if(rows.length){
+    const total=rows.reduce((n,r)=>n+r.size,0);
+    blocks.push('Для применения настроек потребуется загрузить '+(total<500000?'':'около ')+mb(total)+'.');
+    blocks.push(rows.map(r=>'• '+r.name+' — '+mb(r.size)+' с '+r.source).join('\n'));
+  }
+
+  return blocks.join('\n\n');
+}
+function review(result){
+  const popup=byId('review'), canApply=result.state==='review';
+  byId('reviewTitle').textContent=result.warnings?.length?'Некоторые настройки недоступны':'Загрузить дополнительные модели?';
+  byId('reviewBody').textContent=notice(result);
+  byId('approve').textContent=result.downloads?.length?'Загрузить и применить':'Применить остальные изменения';
+  byId('approve').hidden=!canApply;
+  popup.querySelector('[value=cancel]').textContent=canApply?'Отмена':'Закрыть';
+  popup.returnValue='cancel';
+  return new Promise(resolve=>{
+    popup.onclose=()=>resolve(popup.returnValue==='apply');
+    popup.showModal();
+  });
+}
+async function request(body){
+  const post=body!==undefined;
+  const r=await fetch(post?'./api/settings':'./api/settings/progress',{
+    method:post?'POST':'GET',cache:'no-store',
+    headers:headers(post?{'Content-Type':'application/json','X-Pulsar-CSRF':csrf}:{}),
+    body:post?JSON.stringify(body):undefined
+  });
+  const result=await r.json();
+  if(!r.ok)throw Error(result.error||'Ошибка сохранения');
+  return result;
+}
+async function finish(result){
+  const id=result.id;
+  while(['checking','applying','downloading','switching'].includes(result.state)){
+    let label=result.state==='checking'?'Проверяем модели и свободное место…':'Применяем настройки…';
+    if(result.state==='switching')label='Применяем настройки после завершения активных запросов…';
+    if(result.state==='downloading'){
+      label='Загрузка · '+result.name+' · '+mb(result.done)+' из '+mb(result.total);
+      byId('progress').hidden=false;
+      byId('progress').max=result.total||1;
+      byId('progress').value=result.done;
+    }
+    message(label);
+    await delay(400);
+    result=await request();
+    if(result.id!==id)throw Error('Настройки изменились в другом окне. Обновите страницу.');
+  }
+  byId('progress').hidden=true;
+  for(const [key,value] of Object.entries(result.restored||{})){
+    const el=form.elements.namedItem(key);
+    if(el.type==='checkbox')el.checked=value;else el.value=value;
+  }
+  if(result.state==='error')throw Error(result.message);
+  if(result.state==='review'){
+    if(await review(result))return finish(await request({confirm:result.id}));
+    message('Изменения не сохранены');return;
+  }
+  if(result.state==='done'){
+    if(await load())message(result.message);
+    return;
+  }
+  if(result.warnings?.length)await review(result);
+  message('Изменений нет');
+}
+form.onsubmit=async e=>{
+  e.preventDefault();
+  if(waiting)return;
+  const value={};
+  for(const el of form.elements){
+    if(!el.name)continue;
+    if(el.name==='ha_token'&&el.value===tokenMask)continue;
+    value[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;
+  }
+  value.stt_replacements=[...rows.children].map(d=>({heard:d.children[0].value,replace_with:d.children[1].value}));
+  waiting=true;
+  form.inert=true;
+  byId('save').disabled=true;
+  message('Проверяем настройки…');
+  try{await finish(await request({settings:value}))}
+  catch(e){message(e instanceof TypeError?'Связь прервана. Обновите страницу, чтобы проверить настройки.':e.message,true)}
+  finally{waiting=false;form.inert=false;byId('save').disabled=false;byId('progress').hidden=true}
+};
+load();
+</script></body></html>

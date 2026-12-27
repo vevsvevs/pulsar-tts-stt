@@ -1,0 +1,199 @@
+"""Exercise the monitor/settings HTTP contract over a real local TCP socket."""
+
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import monitor
+import model_store
+import settings
+from web_settings import SettingsControl
+
+
+class SaveRuntime:
+    def access(self, cfg):
+        return {}, None
+
+    async def switch(self, cfg, credentials):
+        settings.save(cfg)
+
+
+class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.config = root / 'settings.json'
+        config_patch = patch.object(settings, 'CONFIG', self.config)
+        config_patch.start()
+        self.addCleanup(config_patch.stop)
+        for module, name, path in [(model_store, 'DATA', root),
+                                   (model_store.gigaam, 'CACHE', root / 'gigaam'),
+                                   (model_store.edge, 'CACHE', root / 'gigaedge'),
+                                   (model_store.ru, 'CACHE', root / 'ruaccent')]:
+            self.enterContext(patch.object(module, name, path))
+        value = dict(settings.DEFAULTS, ha_url='http://ha.local:8123', ha_token='private-test-token')
+        self.control = SettingsControl(value, False, SaveRuntime(), token_path=root / 'admin')
+        self.server = await monitor.serve({}, '127.0.0.1', 0, control=self.control)
+        self.addAsyncCleanup(self.close_server)
+        self.port = self.server.sockets[0].getsockname()[1]
+
+    async def close_server(self):
+        self.server.close()
+        await self.server.wait_closed()
+
+    async def request(self, path, method='GET', *, headers=None, body=None):
+        reader, writer = await asyncio.open_connection('127.0.0.1', self.port)
+        try:
+            fields = {'Host': 'localhost', **(headers or {})}
+            payload = b'' if body is None else json.dumps(body).encode()
+            if body is not None:
+                fields['Content-Length'] = str(len(payload))
+            request = f'{method} {path} HTTP/1.1\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in fields.items())
+            writer.write((request + '\r\n').encode() + payload)
+            await writer.drain()
+            response = await asyncio.wait_for(reader.read(), 5)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+        header, payload = response.split(b'\r\n\r\n', 1)
+        return header, payload
+
+    def credentials(self, csrf=None):
+        return {'Authorization': 'Bearer ' + self.control.admin,
+                'Content-Type': 'application/json', 'X-Pulsar-CSRF': csrf or self.control.csrf}
+
+    async def test_known_paths_and_http_methods(self):
+        for path in ('/', '/monitor', '/api/status'):
+            with self.subTest(path=path):
+                headers, payload = await self.request(path)
+                self.assertIn(b'200 OK', headers)
+                self.assertTrue(payload)
+                headers, _ = await self.request(path, 'POST')
+                self.assertIn(b'405 Method Not Allowed', headers)
+                self.assertIn(b'Allow: GET\r\n', headers + b'\r\n')
+        headers, _ = await self.request('/does-not-exist', 'POST')
+        self.assertIn(b'404 Not Found', headers)
+        headers, _ = await self.request('/api/settings', 'PUT', headers=self.credentials())
+        self.assertIn(b'405 Method Not Allowed', headers)
+        self.assertIn(b'Allow: GET, POST', headers)
+
+    async def test_read_only_monitor_preserves_status_contract(self):
+        # The older gateway tests use serve() without a settings controller.
+        await self.close_server()
+        self.server = await monitor.serve({}, '127.0.0.1', 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        headers, _ = await self.request('/', 'GET')
+        self.assertIn(b'200 OK', headers)
+        headers, _ = await self.request('/api/status', 'POST')
+        self.assertIn(b'405 Method Not Allowed', headers)
+        headers, _ = await self.request('/api/settings', 'GET')
+        self.assertIn(b'404 Not Found', headers)
+
+    async def test_clear_token_without_exposing_or_clearing_address(self):
+        path = '/api/settings'
+        headers, data = await self.request(path, 'POST', headers=self.credentials(), body={'settings': {'ha_token': ''}})
+        self.assertIn(b'202 Accepted', headers)
+        self.assertEqual(json.loads(data)['state'], 'checking')
+        await asyncio.wait_for(self.control.task, 2)
+        self.assertEqual(self.control.result['state'], 'done', self.control.result)
+        config = settings.load()
+        self.assertEqual(config['ha_token'], '')
+        self.assertEqual(config['ha_url'], 'http://ha.local:8123')
+        self.assertFalse(settings.public(config)['ha_token_set'])
+
+    async def test_settings_auth_live_save(self):
+        path = '/api/settings'
+        headers, _ = await self.request(path)
+        self.assertIn(b'401 Unauthorized', headers)
+        headers, data = await self.request(path, headers=self.credentials())
+        self.assertIn(b'200 OK', headers)
+        view = json.loads(data)
+        self.assertNotIn(b'private-test-token', data)
+        self.assertTrue(view['settings']['ha_token_set'])
+        self.assertEqual(view['csrf'], self.control.csrf)
+        change = {'settings': {'frontend_threads': 3}}
+        headers, _ = await self.request(path, 'POST', headers=self.credentials('incorrect'), body=change)
+        self.assertIn(b'403 Forbidden', headers)
+        self.assertFalse(self.config.exists())
+        headers, _ = await self.request(path, 'POST', headers=self.credentials(), body={'settings': {'threads': 0}})
+        self.assertIn(b'400 Bad Request', headers)
+        headers, data = await self.request(path, 'POST', headers=self.credentials(), body={'settings': {'tts': True}})
+        self.assertIn(b'200 OK', headers)
+        self.assertEqual(json.loads(data), {'state': 'unchanged'})
+        headers, data = await self.request(path, 'POST', headers=self.credentials(), body=change)
+        self.assertIn(b'202 Accepted', headers)
+        self.assertEqual(json.loads(data)['state'], 'checking')
+        await asyncio.wait_for(self.control.task, 2)
+        self.assertEqual(self.control.result['state'], 'done', self.control.result)
+        self.assertEqual(settings.load()['frontend_threads'], 3)
+        self.assertEqual(settings.load()['ha_token'], 'private-test-token')
+
+
+    async def submit(self, body):
+        header, data = await self.request('/api/settings', 'POST', headers=self.credentials(), body=body)
+        self.assertIn(b'202 Accepted', header)
+        await asyncio.wait_for(self.control.task, 3)
+        _, progress = await self.request('/api/settings/progress', headers=self.credentials())
+        self.assertNotIn(b'private-test-token', progress)
+        result = json.loads(progress)
+        self.assertEqual(json.loads(data)['id'], result['id'])
+        return result
+
+    async def test_unavailable_partial_then_download_failure(self):
+        def probe(url, size):
+            if 'github.com' in url or 'istupakov' in url:
+                raise OSError()
+            return size
+        with patch.object(model_store, 'probe', side_effect=probe), patch.object(model_store.ru, 'prepare', side_effect=OSError()) as download:
+            result = await self.submit({'settings': dict(stt=True, stt_model='GigaAM v4 CTC',
+                                                        frontend_accent='ruaccent', threads=3)})
+            self.assertEqual(result['state'], 'review', result)
+            self.assertEqual(result['restored']['stt'], False)
+            self.assertEqual(result['restored']['stt_model'], settings.DEFAULTS['stt_model'])
+            self.assertEqual([x['name'] for x in result['downloads']], ['RUAccent Small'])
+            self.assertGreater(result['downloads'][0]['size'], 0)
+            download.assert_not_called()
+            self.assertFalse(self.config.exists())
+            result = await self.submit({'confirm':result['id']})
+            self.assertTrue(result['warnings'][0]['interrupted'])
+            self.assertEqual(result['restored'], dict(frontend_accent='silero'))
+            self.assertEqual(result['downloads'], [])
+            self.assertFalse(self.config.exists())
+            result = await self.submit({'confirm':result['id']})
+            self.assertEqual(result['state'], 'done')
+            self.assertEqual(settings.load()['threads'], 3)
+            self.assertFalse(settings.load()['stt'])
+
+    async def test_deduplicate_and_one_time_confirmation(self):
+        _, data = await self.request('/api/settings/progress')
+        self.assertNotIn(b'private-test-token', data)
+        with patch.object(model_store, 'probe', side_effect=lambda url, size: size):
+            change = dict(tts_model=settings.VOICES[1], frontend_normalizer='gigaedge',
+                          frontend_accent='gigaedge', frontend_foreign='gigaedge')
+            result = await self.submit({'settings':change})
+            self.assertEqual(result['state'], 'review')
+            files = {**model_store.edge.resources('tts', acoustic_only=True)[2],
+                     **model_store.edge.resources('tts', text_only=True, text_stages='nfs')[2]}
+            self.assertEqual(sum(r['size'] for r in result['downloads']), sum(v['size'] for v in files.values()))
+            self.assertFalse(self.config.exists())
+            with patch.object(model_store.edge, 'prepare') as download:
+                self.assertEqual((await self.submit({'confirm':result['id']}))['state'], 'done')
+                self.assertTrue(download.called)
+            header, _ = await self.request('/api/settings','POST',headers=self.credentials(),body={'confirm':result['id']})
+            self.assertIn(b'400 Bad Request', header)
+
+    async def test_disk_shortage_does_not_change_config(self):
+        with patch.object(model_store, 'probe', side_effect=lambda url, size: size), patch('shutil.disk_usage') as usage:
+            usage.return_value.free = 1
+            result = await self.submit({'settings':dict(frontend_accent='ruaccent')})
+            self.assertEqual(result['state'], 'error')
+            self.assertIn('места', result['message'])
+            self.assertFalse(self.config.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -15,9 +15,7 @@ a context that grammar decides:
 - среду → сре́ду right after «в/во» (Wednesday; the environment takes an adjective: «в окружающую
   среду»);
 - стоит → сто́ит when followed by a number and a currency word («стоит девяносто два рубля»);
-- села → се́ла (verb) unless right after a preposition that governs the genitive («из села»).
-  The genitive of «село» after a noun («жители села») becomes се́ла too: silero's constant
-  «села́» was right there only by accident, and the verb is far more common in assistant speech.
+- села → се́ла only after an explicit subject such as «батарейка».
 
 Words only pair when separated by whitespace (no punctuation between). Everything else keeps
 silero's answer. `install()` wraps silero_stress.load_accentor, so the fork's server
@@ -114,7 +112,7 @@ def _rule(words: list[str], gaps: list[str], i: int) -> int | None:
             j += 1
         if j > 1 and w is not None and _CURRENCY.fullmatch(w):
             return 0
-    elif k == "села" and prev() not in _GEN_PREP:
+    elif k == "села" and prev() in {"она", "батарейка", "батарея", "зарядка", "кошка", "мама", "девочка"}:
         return 0
     return None
 

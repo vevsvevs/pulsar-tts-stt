@@ -25,12 +25,13 @@ class Lookup:
         return self.get(key) is not None
 
 
-def session(name):
+def session(name, threads=1):
     opt = ort.SessionOptions()
     opt.enable_cpu_mem_arena = False
     opt.enable_mem_pattern = False
-    opt.intra_op_num_threads = 1
+    opt.intra_op_num_threads = threads
     opt.inter_op_num_threads = 1
+    opt.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return ort.InferenceSession(
         str(ROOT / (name + ".onnx")), sess_options=opt, providers=["CPUExecutionProvider"]
     )
@@ -41,11 +42,11 @@ def table(name):
 
 
 class Context:
-    def __init__(self):
+    def __init__(self, threads=1):
         self.words = table("words")
         self.positions = table("positions")
         self.types = table("types")
-        self.net = session("context")
+        self.net = session("context", threads)
 
     def __call__(self, sents, starts, ends, pad):
         n = max(map(len, sents))
@@ -63,10 +64,10 @@ class Context:
 
 
 class Accent:
-    def __init__(self, db):
+    def __init__(self, db, threads=1):
         self.idx = Lookup(db, "grams")
         self.emb = table("grams")
-        self.net = session("accent")
+        self.net = session("accent", threads)
         self.longest = db.execute("SELECT max(length(key)) FROM grams").fetchone()[0]
 
     def mean(self, word):
@@ -88,14 +89,29 @@ class Accent:
 
 @lru_cache(maxsize=1)
 def load_accentor(lang="ru"):
-    if lang != "ru":
-        raise ValueError(lang)
-    db = sqlite3.connect(f"file:{ROOT}/lookup.db?immutable=1", uri=True, check_same_thread=False)
-    db.execute("PRAGMA cache_size=-512")
-    # Only the read-only, build-generated image resource, never Supervisor data.
-    a = pickle.loads((ROOT / "rules.bin").read_bytes())
-    t = a.homosolver.tokenizer
-    t.vocab = t.wordpiece_tokenizer.vocab = Lookup(db, "tokens")
-    a.homosolver.model = Context()
-    a.accentor._get_model_preds = Accent(db)
+    if lang!="ru":raise ValueError(lang)
+    # Legacy compatibility; still the exact same split artifacts.
+    from frontend import SileroStress
+    a=SileroStress.__new__(SileroStress)
+    a.accentor,a.homosolver=load_components(accent_rules=True,accent_model=True,homograph_rules=True,homograph_model=True)
     return a
+
+
+def load_components(*, accent_rules=False, accent_model=False, homograph_rules=False, homograph_model=False, threads=1):
+    """One runtime owner, loading only selected dictionaries and networks."""
+    a = h = None
+    db = None
+    if accent_model or homograph_model:
+        db = sqlite3.connect(f"file:{ROOT}/lookup.db?immutable=1", uri=True, check_same_thread=False)
+        db.execute("PRAGMA cache_size=-512")
+    if accent_rules or accent_model:
+        a = pickle.loads((ROOT / "accent-rules.bin").read_bytes())
+        if accent_model:
+            a._get_model_preds = Accent(db, threads)
+    if homograph_rules or homograph_model:
+        h = pickle.loads((ROOT / "homograph-rules.bin").read_bytes())
+        if homograph_model:
+            t = h.tokenizer
+            t.vocab = t.wordpiece_tokenizer.vocab = Lookup(db, "tokens")
+            h.model = Context(threads)
+    return a, h
