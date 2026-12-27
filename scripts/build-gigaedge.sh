@@ -27,9 +27,20 @@ docker run --rm -e "SDK_OS=$sdk_os" -e SDK_REV="$SDK_REV" -e SDK_CMAKE="$SDK_CMA
     cd /sdk
     test "$(git rev-parse HEAD)" = "$SDK_REV"
     # GCC 12 ICE in KleidiAI on ARM64; generic ARMv8 kernels work on older HA hosts.
-    # Generic x86 SIMD baseline also supports pre-AVX2 low-power devices.
-    sed -i "s/-DGGML_CPU_KLEIDIAI=ON/-DGGML_CPU_KLEIDIAI=OFF/g; s/-DGGML_AVX=ON/-DGGML_AVX=OFF/g; s/-DGGML_AVX2=ON/-DGGML_AVX2=OFF/g; s/-DGGML_FMA=ON/-DGGML_FMA=OFF/g; s/-DGGML_F16C=ON/-DGGML_F16C=OFF/g" tools/dependencies/CMakeLists.txt
+    if [[ "$SDK_OS" == linux_x86_64 ]]; then
+        python /bridge/portable_cpu.py /sdk
+    else
+        sed -i "s/-DGGML_CPU_KLEIDIAI=ON/-DGGML_CPU_KLEIDIAI=OFF/g" tools/dependencies/CMakeLists.txt
+    fi
     bash tools/scripts/build_giga_edge.sh --target-os "$SDK_OS" --preset /bridge/preset.cmake --build-dir /sdk/build-pulsar --deps-only --jobs 4 --skip-tests --llama-cpp-preset portable --no-build-curl
+    if [[ "$SDK_OS" == linux_x86_64 ]]; then
+        cache=$(find /sdk/build-pulsar -name CMakeCache.txt -exec grep -l "^GGML_SSE42:" {} \;)
+        test -f "$cache"
+        grep -Ex "GGML_SSE42:[^=]+=ON" "$cache"
+        for flag in NATIVE BMI2 AVX AVX2 AVX512 AVX_VNNI FMA F16C; do
+            grep -Ex "GGML_${flag}:[^=]+=OFF" "$cache"
+        done
+    fi
     touch /sdk/build-pulsar/.pulsar-deps-ok
     python /bridge/modularize_sdk.py /sdk
     # This runs on the target architecture, not a cross-compiler host.

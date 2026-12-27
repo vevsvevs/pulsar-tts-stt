@@ -6,8 +6,32 @@ state=$(mktemp -d)
 cp -r assets "$state/assets-v1"
 mkdir "$state/config"
 echo '[{"heard":"дома","replace_with":"низкий приоритет"},{"heard":"закрой двери","replace_with":"ДвериФайл"}]' > "$state/config/stt-replacements.json"
+docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_cpu_limits.py
+# Verify actual Docker affinity and quota handling without accessing a live HA.
+first_cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+for restriction in "--cpuset-cpus=$first_cpu" --cpus=1.5 --cpus=2; do
+  docker run --init --rm --network none --tmpfs /data "$restriction" -e LIMIT_CASE="$restriction" --entrypoint python "$image" -c '
+import os, settings, gigaam
+from web_settings import SettingsControl
+case=os.environ["LIMIT_CASE"]
+n=min(len(os.sched_getaffinity(0)),2 if case=="--cpus=2" else 1)
+cfg=settings.load()
+assert not cfg["stt"] and gigaam.MODELS[cfg["stt_model"]]=="v4_rnnt"
+assert cfg["stt_threads"]==cfg["conversation_threads"]==n
+settings.save(dict.fromkeys(settings.THREAD_FIELDS,12) | {"stt_model":"GigaAM v3 CTC"})
+cfg=settings.load()
+assert cfg["stt_model"]=="GigaAM v3 CTC" and all(cfg[k]==n for k in settings.THREAD_FIELDS)
+for managed in (True,False):
+    control=SettingsControl(cfg,managed,None)
+    assert control.view()["choices"]["threads"]==list(range(1,n+1))
+    try: control.validate({"settings":{"stt_threads":n+1}})
+    except settings.SettingsError: pass
+    else: raise AssertionError("excess threads accepted")
+print("CPU_LIMIT_AND_STT_DEFAULT_OK",case,n)'
+done
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_recognition.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_gateway.py
+docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_disconnect.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_voice_routing.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_worker.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_conversation.py
@@ -46,6 +70,8 @@ else: raise TimeoutError()'
   after=$(rss)
   echo "STT $label · RSS $before -> $after MiB"
   if [[ $channel == beta ]]; then
+    docker run --init --rm --network none -v "$state:/data:ro" -v "$PWD/tests:/tests:ro" \
+      -e "CHECK_MODEL=$label" --entrypoint python "$image" /tests/stt_disconnect_native.py
     docker exec "$cid" python /tests/smoke.py --timeout 60
     echo "RSS TTS + STT $(rss) MiB"
     for _ in {1..70}; do
@@ -93,7 +119,10 @@ async def check():
     original=os.environ['CHECK_MODEL']
     before={p.name for p in gigaam.CACHE.iterdir()}
     async with AsyncTcpClient('127.0.0.1',10200) as c:
-        for label in (original,gigaam.DEFAULT,original):
+        # On the first offline pass only v3 has been downloaded.
+        alternate = gigaam.DEFAULT if gigaam.MODELS[gigaam.DEFAULT] in before else gigaam.ALIASES['v3_ctc']
+        assert alternate != original and gigaam.MODELS[alternate] in before
+        for label in (original,alternate,original):
             if label != api()['settings']['stt_model']:
                 apply(stt_model=label)
             await c.write_event(Describe().event())

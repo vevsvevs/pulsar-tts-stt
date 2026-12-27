@@ -98,6 +98,10 @@ if __name__ == '__main__':
     elif kind == 'conversation':
         from gigaedge_conversation import serve
         folder, threads = args
-        asyncio.run(serve(socket, folder, int(threads)))
+        from worker import StartupReported
+        try:
+            asyncio.run(serve(socket, folder, int(threads)))
+        except StartupReported:
+            raise SystemExit(StartupReported.exit_code) from None
     else:
         sys.exit('Unknown model worker')

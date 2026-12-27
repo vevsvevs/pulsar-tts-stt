@@ -10,7 +10,7 @@ from wyoming.event import Event
 from wyoming.event import async_read_event, async_write_event
 from wyoming.info import Attribution, Info, TtsProgram, TtsVoice
 
-from worker import Worker
+from worker import ClientDisconnected, StartupReported, Worker
 from gigaedge_models import VOICES
 
 LOG = logging.getLogger('pulsar.gateway')
@@ -179,6 +179,22 @@ async def prepared_connection(worker, first, frontend):
             await asyncio.gather(task, return_exceptions=True)
 
 
+async def write_client(event, writer):
+    """A failed drain consumes this connection. Never send another error on it."""
+    if writer.is_closing():
+        raise ClientDisconnected()
+    try:
+        await async_write_event(event, writer)
+    except OSError:
+        raise ClientDisconnected() from None
+    except (TypeError, RuntimeError):
+        # asyncio can clear _write_ready during transport teardown. Keep
+        # genuine serialization errors visible while the transport is open.
+        if not writer.is_closing():
+            raise
+        raise ClientDisconnected() from None
+
+
 async def proxy(worker, first, client_reader, client_writer, frontend=None):
     """One request lease, not one socket lease: idle sockets must not pin models."""
     streaming = first.type in ('synthesize-start', 'transcribe')
@@ -200,9 +216,12 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
                     normalized = await prepare(frontend, text)
                     await async_write_event(Event(type='synthesize-chunk', data={'text': normalized + separator}), writer)
             while True:
-                event = await async_read_event(client_reader)
+                try:
+                    event = await async_read_event(client_reader)
+                except (OSError, asyncio.IncompleteReadError):
+                    raise ClientDisconnected() from None
                 if event is None:
-                    raise EOFError('client disconnected')
+                    raise ClientDisconnected()
                 if buffer is not None:
                     if event.type == 'synthesize-chunk':
                         text = event.data.get('text', '')
@@ -228,7 +247,7 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
                 event = await async_read_event(reader)
                 if event is None:
                     raise ConnectionError('model worker disconnected')
-                await async_write_event(event, client_writer)
+                await write_client(event, client_writer)
                 if event.type == 'error':
                     worker.failures += 1
                 if event.type in (output_stop, 'error') or (first.type == 'transcript' and event.type == 'not-handled'):
@@ -298,9 +317,9 @@ class Gateway:
                     if not self.authorized(writer):
                         info = Info.from_event(self.info)
                         info.handle = []
-                        await async_write_event(info.event(), writer)
+                        await write_client(info.event(), writer)
                     else:
-                        await async_write_event(self.info, writer)
+                        await write_client(self.info, writer)
                     continue
                 if event.type in ('synthesize', 'synthesize-start'):
                     name = 'tts'
@@ -309,22 +328,22 @@ class Gateway:
                 elif event.type == 'transcript':
                     name = 'conversation'
                 else:
-                    await async_write_event(error('unsupported_event'), writer)
+                    await write_client(error('unsupported_event'), writer)
                     return
                 async with self.request(name):
                     if name == "conversation" and not self.authorized(writer):
-                        await async_write_event(error("conversation_forbidden"), writer)
+                        await write_client(error("conversation_forbidden"), writer)
                         continue
                     worker = self.workers.get(name)
                     if worker is None:
-                        await async_write_event(error(name + '_disabled'), writer)
+                        await write_client(error(name + '_disabled'), writer)
                         continue
                     try:
                         if isinstance(worker, VoiceRouter):
                             try:
                                 label = worker.select(event)
                             except ValueError:
-                                await async_write_event(error('voice_not_found'), writer)
+                                await write_client(error('voice_not_found'), writer)
                                 if event.type == 'synthesize-start':
                                     return
                                 continue
@@ -336,13 +355,14 @@ class Gateway:
                                 await proxy(selected, event, reader, writer, self.workers.get('frontend'))
                         else:
                             await proxy(worker, event, reader, writer)
-                    except EOFError:
+                    except ClientDisconnected:
                         return
                     except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
-                        LOG.error('%s worker: %s', name, type(exc).__name__)
-                        await async_write_event(error(name + '_failed'), writer)
+                        if not isinstance(exc, StartupReported):
+                            LOG.error('%s worker: %s', name, type(exc).__name__)
+                        await write_client(error(name + '_failed'), writer)
                         return
-        except (ConnectionError, asyncio.IncompleteReadError, ValueError):
+        except (ClientDisconnected, ConnectionError, asyncio.IncompleteReadError, ValueError):
             pass
         finally:
             writer.close()

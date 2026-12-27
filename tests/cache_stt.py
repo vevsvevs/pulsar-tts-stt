@@ -58,84 +58,100 @@ with tempfile.TemporaryDirectory() as tmp:
         assert not list(root.iterdir())
 print('STT cache OK')
 
-# Exercise the original-v4 fallback pins with miniature files, even if a newer v4 export exists.
-g.EXPORTED.pop("4", None)
+# Miniature pinned HF files. Exercise the same plan, download, repair and rollback as the UI.
 import json
-import tarfile
-
-with tempfile.TemporaryDirectory() as tmp:
-    root = Path(tmp) / 'models'
-    key = 'v4_e2e_ctc'
-    def sha(blob):
-        return hashlib.sha256(blob).hexdigest()
-    payloads = {n: n.encode() for n in g.files(key) if n != 'manifest.json'}
-    manifest = json.dumps({
-        'gigaam_revision': g.V4_REVISION,
-        'models': {key: {'files': {n: {'size': len(b), 'sha256': sha(b)}
-                                for n, b in payloads.items()}}},
-    }).encode()
-    def bundle(extra=False):
-        out = io.BytesIO()
-        with tarfile.open(fileobj=out, mode='w:gz') as tar:
-            for n, data in payloads.items():
-                e = tarfile.TarInfo(key + '/' + n)
-                e.size = len(data)
-                tar.addfile(e, io.BytesIO(data))
-            if extra:
-                e = tarfile.TarInfo(key + '/../outside')
-                e.size = 1
-                tar.addfile(e, io.BytesIO(b'x'))
-        return out.getvalue()
-    archive = bundle()
-    def download_v4(path, digest, base, size):
-        assert base == g.V4_BASE
-        data = manifest if path.name == 'manifest.json' else archive
-        assert digest == sha(data)
-        if path.name != 'manifest.json':
-            assert size == len(data)
-        path.write_bytes(data)
-    with patch.object(g, 'V4_MANIFEST', sha(manifest)), \
-         patch.dict(g.V4_ARCHIVES, {key: (sha(archive), len(archive))}), \
-         patch.object(g, 'fetch', side_effect=download_v4) as fetch:
-        folder = g.prepare(key, True, root)
-        assert g.valid(folder, key) and g.cached(root) == (key, folder)
-        assert sorted(p.name for p in folder.iterdir()) == sorted(g.files(key))
-        fetch.reset_mock()
-        g.prepare(key, True, root)
-        fetch.assert_not_called()
-        with patch.object(g, 'fetch', side_effect=OSError('offline')):
-            try:
-                g.prepare('v3_ctc', True, root)
-            except OSError:
-                pass
-            else:
-                raise AssertionError('Expected failed switch')
-        assert g.cached(root) == (key, folder)
-        archive = bundle(extra=True)
-        with patch.dict(g.V4_ARCHIVES, {key: (sha(archive), len(archive))}):
-            incoming = Path(tmp) / 'stage'
-            incoming.mkdir()
-            try:
-                g.stage_v4(incoming, key)
-            except ValueError:
-                pass
-            else:
-                raise AssertionError('Unsafe archive accepted')
-        assert not (Path(tmp) / 'outside').exists()
-    (folder / 'manifest.json').write_text('{}')
-    assert not g.valid(folder, key)
-print('STT v4 cache OK')
-
-# The dashboard preserves old variants through installation and a failed switch.
+from email.message import Message
 import model_store as store
 import settings
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    variants = ["v4_ctc", "v4_e2e_ctc"]
+    blobs = {}
+    base = g.model_base(variants[0])
+    def pin(name):
+        content = name.encode()
+        blobs[base + name] = content
+        return {"sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
+
+    specs = {n: pin(n) for k in variants for n in g.files(k)}
+    mini = dict(g.CATALOG["4"], files=specs)
+    def receive(req, timeout):
+        probe = not isinstance(req, str)
+        url = req.full_url if probe else req
+        data = blobs[url]
+        result = io.BytesIO(data)
+        result.url = "https://cdn.example.org/file"
+        result.status = 206 if probe and req.has_header("Range") else 200
+        result.headers = Message()
+        result.headers["Content-Range"] = f"bytes 0-0/{len(data)}"
+        return result
+
+    with patch.object(store.edge, "CACHE", root/"edge"), patch.object(store.ru, "CACHE", root/"ru"), \
+         patch.dict(g.CATALOG, {"4": mini}), patch.object(g, "CACHE", root/"stt"), \
+         patch.object(store, "DATA", root), patch("urllib.request.urlopen", side_effect=receive) as get:
+        cfg = dict(settings.DEFAULTS, tts=False, stt=True, stt_model="GigaAM v4 CTC")
+        groups, errors, _ = store.plan(cfg, cfg)
+        assert not errors and len(groups[0].urls) == 4
+        assert store.install(groups, lambda *args: None) is None
+        get.reset_mock()
+        first = g.prepare(variants[0], True, g.CACHE, retain=True)
+        assert store.plan(cfg, cfg)[0] == []
+        get.assert_not_called()
+        other = dict(cfg, stt_model="GigaAM v4 E2E CTC")
+        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            pending, warnings, restored = store.plan(dict(other), cfg)
+            assert not pending and warnings[0]["name"] == other["stt_model"] and "source" not in warnings[0]
+            assert restored["stt_model"] == cfg["stt_model"]
+        groups, _, _ = store.plan(other, cfg)
+        assert len(groups[0].urls) == 1
+        url = next(iter(groups[0].urls))
+        with patch.dict(blobs, {url: b"0"*len(blobs[url])}), patch("time.sleep"):
+            assert store.install(groups, lambda *args: None) is groups[0]
+            assert g.valid(first, variants[0]) and not (g.CACHE / variants[1]).exists()
+        assert store.install(groups, lambda *args: None) is None
+        second = g.CACHE / variants[1]
+        assert g.valid(second, variants[1])
+        assert (first / "v4_ctc.int8.onnx").samefile(second / "v4_ctc.int8.onnx")
+        unique_size = sum(len(data) for data in blobs.values())
+        assert store.cache_size() == unique_size
+        extra = root / "edge" / "copy"
+        extra.parent.mkdir()
+        extra.write_bytes((second / "v4_ctc.int8.onnx").read_bytes())
+        (extra.parent / "symlink").symlink_to(extra)
+        assert store.cache_size() == unique_size + extra.stat().st_size
+        extra.unlink()
+        (second / "v4_ctc_e2e_vocab.txt").unlink()
+        assert len(store.plan(other, cfg)[0][0].urls) == 1
+        g.prepare(variants[1], True, g.CACHE)
+        assert not first.exists() and g.valid(second, variants[1])
+        assert store.cache_size() == sum(p.stat().st_size for p in second.iterdir())
+        # Fresh profiles must prepare the plain RNN-T model and reuse it offline.
+        fresh = dict(settings.DEFAULTS, stt=True, tts=False)
+        assert fresh["stt_model"] == g.ALIASES["v4_rnnt"]
+        specs.update({n: pin(n) for n in g.files("v4_rnnt")})
+        groups, errors, _ = store.plan(fresh, other)
+        assert not errors and len(groups) == 1
+        assert store.install(groups, lambda *args: None) is None
+        assert g.valid(g.CACHE / "v4_rnnt", "v4_rnnt")
+        get.reset_mock()
+        store.cleanup(dict(fresh, keep_models=False))
+        assert list(g.CACHE.iterdir()) == [g.CACHE / "v4_rnnt"]
+        assert store.plan(fresh, fresh)[0] == []
+        get.assert_not_called()
+        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            pending, warnings, restored = store.plan(dict(cfg), fresh)
+            assert not pending and warnings and restored["stt_model"] == fresh["stt_model"]
+print("Anonymous GigaAM downloads, shared layers, offline cache and rollback OK")
+
+# The dashboard preserves old variants through installation and a failed switch.
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     with patch.object(store, 'DATA', root), patch.object(g, 'CACHE', root / 'gigaam'), \
          patch.object(store.edge, 'CACHE', root / 'edge'), patch.object(store.ru, 'CACHE', root / 'ru'), \
          patch.dict(g.HASHES, hashes), patch('urllib.request.urlopen', side_effect=download) as get:
-        cfg = dict(settings.DEFAULTS, stt=True)
+        cfg = dict(settings.DEFAULTS, stt=True, stt_model=g.ALIASES['v3_ctc'])
         assert cfg['keep_models']
         for k in ('v3_ctc', 'v3_rnnt', 'v3_ctc'):
             g.prepare(k, True, g.CACHE, retain=True)
@@ -154,6 +170,32 @@ with tempfile.TemporaryDirectory() as work:
         for n in set(acoustic) | set(text):
             (edge/n).parent.mkdir(exist_ok=True, parents=True)
             (edge/n).touch()
+        legacy = root / 'assets-v1'
+        (legacy / 'sources').mkdir(parents=True)
+        (legacy / 'sources/mitrokun.tar.gz').touch()
+        (legacy / 'pulsar-alisa-old.tar.gz').touch()
+        user = root / 'user.txt'
+        user.write_text('keep')
+        (legacy / 'objects').symlink_to(root)
+        store.migrate_bundled()
+        store.migrate_bundled()
+        assert user.read_text() == 'keep' and not list(legacy.rglob('*.tar.gz'))
+        assert {p.relative_to(edge).as_posix() for p in edge.rglob('*') if p.is_file()} == set(text)
+        for label in settings.VOICES:
+            assert list(store.groups(dict(settings.DEFAULTS, tts_model=label))) == []
         store.cleanup(dict(cfg, keep_models=False, frontend_normalizer='gigaedge'))
         assert {p.relative_to(edge).as_posix() for p in edge.rglob('*') if p.is_file()} == set(text)
+        english = edge / 'model/text/ru/english.dict'
+        english.parent.mkdir(parents=True, exist_ok=True)
+        english.write_bytes(b'dict')
+        ru_file = store.ru.CACHE / 'small' / next(iter(store.ru.FILES))
+        ru_file.parent.mkdir(parents=True, exist_ok=True)
+        ru_file.write_bytes(b'accent')
+        active = dict(cfg, stt=False, frontend_foreign='gigaedge', frontend_accent='ruaccent')
+        store.cleanup(dict(active, keep_models=False))
+        assert english.exists() and ru_file.exists()
+        store.cleanup(dict(active, tts=False, keep_models=True))
+        assert english.exists() and ru_file.exists()
+        store.cleanup(dict(active, tts=False, keep_models=False, frontend_unload_with_tts=False))
+        assert not english.exists() and not ru_file.exists() and store.cache_size() == 0
 print('Multi-model cache and shared files OK')

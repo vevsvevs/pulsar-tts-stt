@@ -24,6 +24,9 @@ class FakePulsar:
         return stage
 
 class TestSettings(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(settings, 'thread_limit', return_value=4))
+
     def test_frontend_lifecycle_defaults_validation_and_migration(self):
         for cfg in ({}, {'threads': 5}, {'frontend_accent':'gigaedge'}):
             value = settings.validate(cfg, legacy=True)
@@ -81,7 +84,7 @@ class TestSettings(unittest.TestCase):
                 settings.LEGACY.write_text('{"stt_model":"v4_e2e_rnnt","mode":"native","threads":3,"ha_url":"http://ha:8123","ha_token":"private"}')
                 settings.LEGACY_REPLACEMENTS.write_text('[{"heard":"роба рок","replace_with":"Roborock"}]')
                 value=settings.load()
-                self.assertEqual(value['stt_model'],settings.STT_MODELS[-1])
+                self.assertEqual(value['stt_model'], 'GigaAM v4 E2E RNN-T')
                 self.assertEqual(value['threads'],3)
                 self.assertEqual(len(value['stt_replacements']),1)
                 control=SettingsControl(value,False,None,token_path=root/'admin')

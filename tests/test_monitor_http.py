@@ -23,6 +23,7 @@ class SaveRuntime:
 
 class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.limit = self.enterContext(patch.object(settings, 'thread_limit', return_value=4))
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -105,6 +106,21 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(config['ha_url'], 'http://ha.local:8123')
         self.assertFalse(settings.public(config)['ha_token_set'])
 
+    async def test_thread_limit_is_fresh_and_checked_on_submit(self):
+        path = '/api/settings'
+        for n in (4, 1, 2):
+            self.limit.return_value = n
+            headers, data = await self.request(path, headers=self.credentials())
+            self.assertIn(b'200 OK', headers)
+            view = json.loads(data)
+            self.assertEqual(view['choices']['threads'], list(range(1, n + 1)))
+            for key in settings.THREAD_FIELDS:
+                self.assertLessEqual(view['settings'][key], n)
+                headers, _ = await self.request(path, 'POST', headers=self.credentials(),
+                                                body={'settings': {key: n + 1}})
+                self.assertIn(b'400 Bad Request', headers)
+        self.assertFalse(self.config.exists())
+
     async def test_settings_auth_live_save(self):
         path = '/api/settings'
         headers, _ = await self.request(path)
@@ -145,13 +161,15 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unavailable_partial_then_download_failure(self):
         def probe(url, size):
-            if 'github.com' in url or 'istupakov' in url:
+            if 'istupakov' in url:
                 raise OSError()
             return size
         with patch.object(model_store, 'probe', side_effect=probe), patch.object(model_store.ru, 'prepare', side_effect=OSError()) as download:
             result = await self.submit({'settings': dict(stt=True, stt_model='GigaAM v4 CTC',
                                                         frontend_accent='ruaccent', threads=3)})
             self.assertEqual(result['state'], 'review', result)
+            self.assertNotIn('source', result['warnings'][0])
+            self.assertEqual(set(result['downloads'][0]), {'name', 'size'})
             self.assertEqual(result['restored']['stt'], False)
             self.assertEqual(result['restored']['stt_model'], settings.DEFAULTS['stt_model'])
             self.assertEqual([x['name'] for x in result['downloads']], ['RUAccent Small'])
@@ -160,6 +178,7 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.config.exists())
             result = await self.submit({'confirm':result['id']})
             self.assertTrue(result['warnings'][0]['interrupted'])
+            self.assertNotIn('source', result['warnings'][0])
             self.assertEqual(result['restored'], dict(frontend_accent='silero'))
             self.assertEqual(result['downloads'], [])
             self.assertFalse(self.config.exists())
@@ -176,8 +195,7 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
                           frontend_accent='gigaedge', frontend_foreign='gigaedge')
             result = await self.submit({'settings':change})
             self.assertEqual(result['state'], 'review')
-            files = {**model_store.edge.resources('tts', acoustic_only=True)[2],
-                     **model_store.edge.resources('tts', text_only=True, text_stages='nfs')[2]}
+            files = model_store.edge.resources('tts', text_only=True, text_stages='nfs')[2]
             self.assertEqual(sum(r['size'] for r in result['downloads']), sum(v['size'] for v in files.values()))
             self.assertFalse(self.config.exists())
             with patch.object(model_store.edge, 'prepare') as download:
@@ -185,6 +203,12 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(download.called)
             header, _ = await self.request('/api/settings','POST',headers=self.credentials(),body={'confirm':result['id']})
             self.assertIn(b'400 Bad Request', header)
+
+    async def test_all_voices_are_local(self):
+        with patch.object(model_store, 'probe') as probe:
+            for voice in (*settings.VOICES[1:], settings.VOICES[0]):
+                self.assertEqual((await self.submit({'settings': dict(tts_model=voice)}))['state'], 'done')
+            probe.assert_not_called()
 
     async def test_disk_shortage_does_not_change_config(self):
         with patch.object(model_store, 'probe', side_effect=lambda url, size: size), patch('shutil.disk_usage') as usage:

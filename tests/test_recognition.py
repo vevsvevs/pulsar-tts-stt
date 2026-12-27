@@ -29,6 +29,9 @@ class DockerOptions(unittest.TestCase):
 
     def test_models(self):
         with patch.object(gigaam, "prepare") as prepare:
+            engine = recognition.configure({"stt": True})
+            self.assertEqual(engine.label, "GigaAM v4 RNN-T")
+            prepare.assert_called_once_with("v4_rnnt", True, retain=True)
             for code, label in [
                 ("ctc", "GigaAM v3 CTC"),
                 ("e2e_ctc", "GigaAM v3 E2E CTC"),
