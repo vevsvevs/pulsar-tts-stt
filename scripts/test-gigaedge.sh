@@ -46,7 +46,7 @@ echo 'GigaEdge: direct native inference and virtual-house Assist'
 docker run --init --rm --memory=3g -v "$state:/data" -v "$PWD/tests:/tests:ro" -v "$fixture:/fixture:ro" --entrypoint python "$image" /tests/test_gigaedge.py
 # Both voices and all output modes. Shared text sources must work offline.
 mkdir -p "$state/assets-v1/sources"
-cp assets/sources/mitrokun.tar.gz "$state/assets-v1/sources/"
+cp build/sources/mitrokun.tar.gz "$state/assets-v1/sources/"
 for mode in native resample48; do
   for gender in female male; do
     echo "GigaEdge: offline Wyoming $gender / $mode"

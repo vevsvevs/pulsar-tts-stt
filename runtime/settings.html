@@ -85,14 +85,14 @@ function notice(result){
     const input=form.elements.namedItem(item.field);
     const previous=input?.type==='checkbox'?'служба остаётся выключенной':
       'восстановлен вариант «'+(input?.selectedOptions?.[0]?.textContent||input?.value||'')+'»';
-    const reason=item.interrupted?'загрузка с '+item.source+' не завершена':'файлы на '+item.source+' недоступны';
+    const reason=item.interrupted?'загрузка не завершена':'файлы модели недоступны';
     blocks.push(item.name+' — '+reason+', '+previous+'.');
   }
   const rows=result.downloads||[];
   if(rows.length){
     const total=rows.reduce((n,r)=>n+r.size,0);
     blocks.push('Для применения настроек потребуется загрузить '+(total<500000?'':'около ')+mb(total)+'.');
-    blocks.push(rows.map(r=>'• '+r.name+' — '+mb(r.size)+' с '+r.source).join('\n'));
+    blocks.push(rows.map(r=>'• '+r.name+' — '+mb(r.size)).join('\n'));
   }
 
   return blocks.join('\n\n');

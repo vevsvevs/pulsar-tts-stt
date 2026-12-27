@@ -4,6 +4,21 @@ The stages exchange ordinary Russian spelling with explicit '+vowel' marks.
 The model's own vocabulary and binary class mapping stay with the model.
 """
 import re
+import sqlite3
+from functools import lru_cache
+
+
+class Spelling:
+    """Read only the words in this utterance. The database is part of the image."""
+    def __init__(self):
+        self.db = sqlite3.connect("file:/opt/yo.sqlite?immutable=1", uri=True, check_same_thread=False)
+        self.db.execute("PRAGMA cache_size=-128")
+
+    @lru_cache(maxsize=512)
+    def get(self, word):
+        row = self.db.execute("SELECT value FROM spelling WHERE key=?", (word,)).fetchone()
+        return row[0] if row else None
+
 from experiment_frontend import sdk_spelling
 
 WORD = re.compile(r'\+?[а-яёА-ЯЁ]+(?:[-+][а-яёА-ЯЁ]+)*')
@@ -36,9 +51,16 @@ class PulsarText:
             # One normalizer instance; its word maps are process-wide. The
             # normalizer adapter below does not invoke its dictionary phase.
             class SelectedRussian(RussianNormalizer):
+                def _load_yo_dictionary(self):
+                    # The normalizer builds a second set of all keys on init.
+                    # Neither set is needed in our stage-specific adapter.
+                    pass
+
                 def _load_stress_dictionary(self):
                     if silero: super()._load_stress_dictionary()
             self.ru=SelectedRussian(use_yo=silero)
+            if silero:
+                self.ru.yo_map = Spelling()
         if p('frontend_foreign'):
             from wyoming_piper.english_normalizer import EnglishNormalizer
             self.en=EnglishNormalizer()

@@ -48,6 +48,10 @@ class Runtime:
         cfg = saved.copy()
         errors = []
         try:
+            model_store.migrate_bundled()
+        except OSError:
+            errors.append('Не удалось удалить старые файлы моделей из кэша.')
+        try:
             credentials = self.access(cfg)
         except settings.SettingsError as exc:
             cfg['conversation'] = False
@@ -176,8 +180,6 @@ class Runtime:
                 for family, worker in router.workers.items():
                     worker.set_idle(router.idle)
                     worker.on_stopped = router.frontend_changed.set if cfg['frontend_unload_with_tts'] else None
-                    if family == 'GigaEdge' and not cfg['keep_models'] and router.default == 'Alisa':
-                        await worker.unload()
                 if update_tts:
                     print(f"Активный режим звука [{cfg['mode']}] · потоков {cfg['threads']}", flush=True)
             for name in ('stt', 'conversation'):

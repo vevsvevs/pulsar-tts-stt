@@ -134,7 +134,7 @@ class SettingsControl:
                                              lambda *args: loop.call_soon_threadsafe(progress, *args))
             if failed:
                 field, restored = model_store.revert(value, self.value, failed)
-                warning = dict(field=field, name=failed.label, source=failed.source, interrupted=True)
+                warning = dict(field=field, name=failed.label, interrupted=True)
                 return await self.check(value, [warning], restored)
         self.result = dict(id=identity, state='switching')
         warning = await self.runtime.switch(value, credentials)

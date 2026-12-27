@@ -57,20 +57,20 @@ class FrontendTests(unittest.TestCase):
                 self.assertNotIn("/models/", name)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(items[name])
-            with patch("gigaedge_models.download", side_effect=download) as fetch:
+            baked = root / "baked"
+            for name in ("model/config.yaml", "model/models/bert.onnx.data"):
+                (baked/name).parent.mkdir(parents=True, exist_ok=True)
+                (baked/name).write_bytes(items[name])
+            with patch("gigaedge_models.BUNDLED", baked), patch("gigaedge_models.download", side_effect=download) as fetch:
+                self.assertEqual(prepare("tts", root, lock, acoustic_only=True), baked)
+                fetch.assert_not_called()
                 folder = prepare("tts", root, lock, text_only=True)
-                self.assertEqual(folder.name, "tts")
-                self.assertFalse((folder / "model/models/bert.onnx.data").exists())
-                self.assertEqual(fetch.call_count, 2)
-                self.assertEqual(prepare("tts", root, lock, text_only=True), folder)
-                self.assertEqual(fetch.call_count, 2)
-                full = root / "tts"
-                for name, data in items.items():
-                    path = full / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(data)
-                self.assertEqual(prepare("tts", root, lock, text_only=True), full)
-                self.assertEqual(fetch.call_count, 2)
+                self.assertEqual((folder / "model/text/ru/stress.dict").read_bytes(), b"dict")
+                self.assertEqual((folder / "model/config.yaml").read_bytes(), b"config")
+                self.assertEqual(prepare("tts", root, lock), folder)
+                self.assertFalse((root / "tts/model/models").exists())
+                self.assertFalse((root / "tts/model/config.yaml").exists())
+                self.assertEqual(fetch.call_count, 1)
 
     def test_lazy_model_measurement_ignores_socket_and_stale_pid(self):
         with tempfile.TemporaryDirectory() as work:

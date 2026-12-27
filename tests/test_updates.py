@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import update_scan
-from gigaam_export import variants
+from gigaam_quality import variants
 
 
 def wheel(name, cpu, version="2.0", python="cp312", platform=None, yanked=False):
@@ -39,8 +39,6 @@ class Updates(unittest.TestCase):
         self.assertEqual(list(update_scan.version_candidates({"releases":{"2.0":[pure]}},"1.0")),[])
 
     def test_future_generation_detection_and_expected_graphs(self):
-        source='_MODEL_HASHES={"v4_ctc":"a","v4_rnnt":"b","v5_ctc":"c","v5_rnnt":"d","v6_ctc":"e"}'
-        self.assertEqual(update_scan.model_generations(source),[4,5])
         self.assertEqual(set(variants(5)),{"v5_ctc","v5_e2e_ctc","v5_rnnt","v5_e2e_rnnt"})
         self.assertEqual(variants(5)["v5_e2e_rnnt"][2],("v5_rnnt_encoder","v5_rnnt_e2e_decoder","v5_rnnt_e2e_joint"))
 
@@ -121,31 +119,36 @@ class Updates(unittest.TestCase):
             with self.assertRaises(ValueError):
                 update_scan.update_small([],changes)
 
-    def test_export_pair_and_compatible_omegaconf(self):
-        cache={"hydra-core":{"info":{"version":"1.3.8","requires_dist":["omegaconf>=2.2,<2.4"]}}}
-        spec=update_scan.dependency_range("hydra-core","1.3.8","omegaconf",cache)
-        self.assertIn("2.3.1",spec)
-        self.assertNotIn("2.4.0",spec)
-        pins={"export_packages":{"torch":"2.1","torchaudio":"2.1"},"silero_torch":"2.3"}
-        cpu=dict.fromkeys(update_scan.CPUS)
-        v=update_scan.Version
-        with patch.object(update_scan,"cpu_wheels",side_effect=[
-                {v("2.3"):cpu,v("2.2"):cpu,v("2.1"):cpu},{v("2.2"):cpu,v("2.1"):cpu}]), \
-             patch.object(update_scan,"audio_requirement",return_value=update_scan.SpecifierSet(">=2.2")):
-            update_scan.update_torch(pins,[],[])
-            self.assertEqual(pins["export_packages"],{"torch":"2.3","torchaudio":"2.2"})
+    def test_pinned_asr_update_and_missing_graph(self):
+        import tempfile
+        data = Path("runtime/gigaam_catalog.json").read_text()
+        current = json.loads(data)["models"]["4"]
+        entries = {name: {"lfs": meta} for name,meta in current["files"].items()}
+        with tempfile.TemporaryDirectory() as work, patch.object(update_scan, "get", return_value=[]), \
+                patch.object(update_scan, "hub_info", return_value=("b"*40,entries)):
+            path = Path(work)/"catalog"
+            path.write_text(data)
+            update_scan.update_gigaam([], [], path)
+            expected = dict(current, revision="b"*40)
+            self.assertEqual(json.loads(path.read_text())["models"]["4"],expected)
+            path.write_text(data)
+            entries.pop("v4_ctc.int8.onnx")
+            with self.assertRaises(ValueError):
+                update_scan.update_gigaam([], [], path)
+            self.assertEqual(path.read_text(), data)
 
-    def test_audio_metadata(self):
-        import zipfile
-        data=io.BytesIO()
-        with zipfile.ZipFile(data,"w") as archive:
-            archive.writestr("torchaudio.dist-info/METADATA","Requires-Dist: torch>=2.11\n")
-        digest=hashlib.sha256(data.getvalue()).hexdigest()
-        data.seek(0)
-        with patch.object(update_scan.urllib.request,"urlopen",return_value=data):
-            spec=update_scan.audio_requirement(("https://example.invalid",digest))
-        self.assertIn("2.16.0+cpu",spec)
-        self.assertNotIn("2.10.0+cpu",spec)
+    def test_runtime_constraints(self):
+        cache = {"sympy": {"info": {"version": "1.14.0", "requires_dist": ["mpmath>=1.1,<1.4"]}}}
+        spec = update_scan.dependency_range("sympy", "1.14.0", "mpmath", cache)
+        self.assertIn("1.3.0", spec)
+        self.assertNotIn("1.4.0", spec)
+
+    def test_only_silero_needs_torch(self):
+        pins={"silero_torch":"2.3"}
+        cpu=dict.fromkeys(update_scan.CPUS)
+        with patch.object(update_scan,"cpu_wheels",return_value={update_scan.Version("2.3"):cpu}) as wheel:
+            update_scan.update_torch(pins,[],[])
+            wheel.assert_called_once_with("torch")
 
     def test_voice_overrides_are_current(self):
         policy=json.loads(Path("lite/upstream.json").read_text())
