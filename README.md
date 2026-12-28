@@ -7,4 +7,4 @@
 Порядок подключения и рекомендации по выбору моделей приведены на вкладке **Документация**.
 
 [Проект на GitHub](https://github.com/vevsvevs/pulsar-tts-stt)
-[Исходный код](https://github.com/vevsvevs/pulsar-tts-stt/tree/21455b6806cc41b707d67900c98e07f78c49b4dc)
+[Исходный код](https://github.com/vevsvevs/pulsar-tts-stt/tree/183e42ce37be37f9d44126ddfd72a11226d17923)
