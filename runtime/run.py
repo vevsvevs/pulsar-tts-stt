@@ -65,6 +65,15 @@ def main(engine=None, uri="tcp://0.0.0.0:10200", prepared=False):
 
     from wyoming.error import Error
     from wyoming.tts import Synthesize, SynthesizeChunk, SynthesizeStart
+    if prepared:
+        import logging
+        # The shared frontend owns language resources. Piper's optional
+        # normalizers and accentor are intentionally bypassed in this worker.
+        class SharedFrontendFilter(logging.Filter):
+            def filter(self, record):
+                return record.levelno >= logging.WARNING or not any(
+                    marker in record.getMessage() for marker in ('Normalizer:', 'Automatic stress is disabled'))
+        logging.getLogger('wyoming_piper.__main__').addFilter(SharedFrontendFilter())
     from wyoming_piper import __main__ as server
     from wyoming_piper import handler as piper_handler
 

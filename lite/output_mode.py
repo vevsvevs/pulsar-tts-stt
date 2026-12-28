@@ -1,6 +1,7 @@
 """Shared Wyoming output stage for 22050 and 24000 Hz speech."""
 
 import os
+import time
 
 ORIGINAL = "Оригинал"
 RESAMPLE = "Пересчёт · 48 000 Гц"
@@ -22,7 +23,7 @@ def resolve_mode(mode):
     return aliases.get(mode, mode)
 
 
-def activate(mode, threads=1):
+def activate(mode, threads=1, *, private=False):
     from wyoming.audio import AudioChunk, AudioStart, AudioStop
     from wyoming.info import Info
     from wyoming.server import AsyncEventHandler
@@ -37,8 +38,18 @@ def activate(mode, threads=1):
     send = AsyncEventHandler.write_event
 
     async def write_event(self, event):
-        async def emit(data):
-            await send(self, AudioChunk(rate=48000, width=2, channels=1, audio=data).event())
+        # Counters exist only inside the private worker. The gateway consumes
+        # them at AudioStop and never forwards them to Wyoming clients.
+        stats = getattr(self, '_pulsar_audio', None)
+        async def resample(blocks):
+            started = time.monotonic()
+            for data in blocks:
+                if stats is not None:
+                    stats['convert'] += time.monotonic() - started
+                await send(self, AudioChunk(rate=48000, width=2, channels=1, audio=data).event())
+                started = time.monotonic()
+            if stats is not None:
+                stats['convert'] += time.monotonic() - started
 
         if Info.is_type(event.type):
             info = Info.from_event(event)
@@ -53,24 +64,38 @@ def activate(mode, threads=1):
             if fmt.rate not in (22050, 24000) or (fmt.width, fmt.channels) != (2, 1):
                 raise ValueError("Expected TTS PCM16 mono at 22050 or 24000 Hz")
             self._pulsar_source_rate = fmt.rate
+            if private:
+                self._pulsar_audio = dict(rate=fmt.rate, samples=0, convert=0., raw_gap=0.,
+                                          first=0., last=0., synth=0., segments=0, slowest=0.,
+                                          slowest_id=0, stretch=0., stretch_id=0, raw_seconds=0.)
             if convert:
                 self._pulsar_stream24 = Stream24() if fmt.rate == 24000 else None
                 fmt.rate = 48000
                 event = fmt.event()
-        elif convert and AudioChunk.is_type(event.type):
+        elif AudioChunk.is_type(event.type):
             chunk = AudioChunk.from_event(event)
             if chunk.rate != getattr(self, "_pulsar_source_rate", chunk.rate) or (chunk.width, chunk.channels) != (2, 1):
                 raise ValueError("Inconsistent TTS audio format")
-            stream = getattr(self, "_pulsar_stream24", None)
-            for data in (stream.push(chunk.audio) if stream else convert(chunk.audio, chunk.rate)):
-                await emit(data)
-            return
-        elif convert and (AudioStop.is_type(event.type) or event.type == "error"):
+            if stats is not None and chunk.audio:
+                now = time.monotonic()
+                stats['first'] = stats['first'] or now
+                if stats['last']:
+                    stats['raw_gap'] = max(stats['raw_gap'], now - stats['last'])
+                stats['last'] = now
+                stats['samples'] += len(chunk.audio) // 2
+            if convert:
+                stream = getattr(self, "_pulsar_stream24", None)
+                await resample(stream.push(chunk.audio) if stream else convert(chunk.audio, chunk.rate))
+                return
+        elif AudioStop.is_type(event.type) or event.type == "error":
             stream = getattr(self, "_pulsar_stream24", None)
             self._pulsar_stream24 = None
             if stream and AudioStop.is_type(event.type):
-                for data in stream.push(final=True):
-                    await emit(data)
+                await resample(stream.push(final=True))
+            if stats is not None:
+                self._pulsar_audio = None
+                if AudioStop.is_type(event.type):
+                    event.data = dict(event.data or {}, _pulsar_stats=stats)
         await send(self, event)
 
     AsyncEventHandler.write_event = write_event

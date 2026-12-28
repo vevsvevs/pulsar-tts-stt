@@ -111,8 +111,14 @@ class Engine:
                             utterances.append(part.encode())
                 if not utterances:
                     return
+                # The output writer owns one accumulator per audio stream,
+                # including segmented requests. No text crosses in statistics.
+                stats = getattr(getattr(send, '__self__', None), '_pulsar_audio', None)
                 async with asyncio.timeout(240):
                     for utterance in utterances:
+                        started = time.monotonic()
+                        before_segment = total
+                        sending = 0.
                         stage = "send"
                         await self.bridge.send(struct.pack("<II", len(utterance), self.speaker if speaker is None else speaker) + utterance)
                         while True:
@@ -128,8 +134,23 @@ class Engine:
                             stage = "payload"
                             pcm = await self.bridge.read_exact(n)
                             stage = "output"
+                            before = time.monotonic()
                             await send(AudioChunk(rate=24000, width=2, channels=1, audio=pcm).event())
+                            sending += time.monotonic() - before
                             total += n
+                        if isinstance(stats, dict):
+                            seconds = time.monotonic() - started - sending
+                            duration = (total - before_segment) / 48000
+                            stats['segments'] += 1
+                            stats['synth'] += seconds
+                            rtf = seconds / duration if duration else 0
+                            if rtf > stats['slowest']:
+                                stats['slowest'], stats['slowest_id'] = rtf, stats['segments']
+                            letters = sum(c.isalpha() for c in utterance.decode('utf-8'))
+                            ratio = duration / max(1.8, .25 * letters)
+                            if ratio > stats['stretch']:
+                                stats['stretch'], stats['stretch_id'] = ratio, stats['segments']
+                                stats['raw_seconds'] = duration
                 if not total:
                     raise SynthesisFailure("NO_AUDIO")
             except BaseException as exc:

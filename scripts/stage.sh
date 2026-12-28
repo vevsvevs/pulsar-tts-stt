@@ -41,5 +41,7 @@ bash scripts/check-index.sh "$IMAGE@$digest"
 docker buildx imagetools inspect --raw "$IMAGE@$digest" | jq -r '.manifests[].digest' | sort > actual
 printf '%s\n' "${refs[@]#*@}" | sort | cmp actual -
 echo "$IMAGE@$digest" > image.txt
+cat release/changes.md >> "$GITHUB_STEP_SUMMARY"
+printf '\n' >> "$GITHUB_STEP_SUMMARY"
 cat release/memory.md >> "$GITHUB_STEP_SUMMARY"
 bash scripts/beta.sh

@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 import time
+import diagnostics
 from contextlib import asynccontextmanager
 from pathlib import Path
 from model_ready import ready_path
@@ -126,7 +127,7 @@ class Worker:
         except (OSError, ValueError):
             pass
 
-    async def _stop(self):
+    async def _stop(self, reason='простой'):
         self._capture_model_ready()
         self._cancel_timer()
         self.last_trim = None
@@ -142,7 +143,8 @@ class Worker:
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
                 await proc.wait()
-            print(self.name, '· модель выгружена из памяти', flush=True)
+            cause = 'остановка' if self.closing else reason
+            print(f'{self.name} · модель выгружена из памяти · {cause} · exit={proc.returncode}', flush=True)
         self.process = None
         self.stopping = False
         self.socket.unlink(missing_ok=True)
@@ -156,6 +158,9 @@ class Worker:
         if self.closing:
             raise RuntimeError('Worker is shutting down')
         if not self.pid:
+            if self.process is not None and self.process.returncode is not None:
+                diagnostics.process_exit(self.process.returncode)
+                diagnostics.emit(f'{self.name} · процесс завершился · exit={self.process.returncode} · повторный запуск')
             await self._stop()
             env = dict(os.environ)
             for key in ('SUPERVISOR_TOKEN', 'PULSAR_HA_URL', 'PULSAR_HA_TOKEN'):
@@ -172,6 +177,7 @@ class Worker:
         deadline = time.monotonic() + self.startup_timeout
         while time.monotonic() < deadline:
             if not self.pid:
+                diagnostics.process_exit(self.process.returncode)
                 reports_startup = self.name == 'conversation' or (
                     self.name == 'tts' and self.args[:1] == ('GigaEdge',))
                 if reports_startup and self.process.returncode == StartupReported.exit_code:
@@ -183,6 +189,7 @@ class Worker:
                 await asyncio.sleep(.05)
                 continue
             if not self.ready:
+                diagnostics.field(self.name + ' запуск', f'{time.monotonic()-self.started:.3f} с')
                 if not self.lazy_model:
                     self.last_load = time.monotonic() - self.started
                     self.model_measured = True
@@ -191,19 +198,24 @@ class Worker:
                     print('SHARED_FRONTEND_READY', flush=True)
             self._capture_model_ready()
             return reader, writer
-        await self._stop()
+        await self._stop('истекло время запуска')
         raise TimeoutError(f'{self.name}: worker startup timeout')
 
     @asynccontextmanager
     async def connection(self, *, count_request=True):
         writer = None
+        queued = time.monotonic()
         async with self.lock:
+            trace = diagnostics.current()
+            if trace:
+                trace.add(self.name + ' очередь', time.monotonic() - queued)
             self._cancel_timer()
             self.active += 1
             if count_request:
                 self.requests += 1
             try:
-                reader, writer = await self._connect()
+                with diagnostics.phase(self.name + ' подключение', self.startup_timeout):
+                    reader, writer = await self._connect()
             except BaseException:
                 self.active -= 1
                 self.failures += 1
@@ -238,7 +250,7 @@ class Worker:
             if self.active:
                 raise RuntimeError('Cannot unload an active model')
             self._cancel_timer()
-            await self._stop()
+            await self._stop('выгрузка по запросу')
 
     async def close(self):
         self.closing = True

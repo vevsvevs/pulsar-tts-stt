@@ -20,7 +20,7 @@
     "voices/alisa/user.txt": "4866b1644175d1c17acca1eee8e10bc484155de8fd6b4ae44972a32c47fdb0e6"
   },
   "local_overrides": {
-    "runtime/run.py": "62b554a0354dcfecfc1f1b7526f639b5c6de7b329b49c7718518d408ab47d5e3",
+    "runtime/run.py": "3e5435c200864120c1b954cbe1b1de36c8f32e3fdba0e02bce8c3ed1d779ec40",
     "runtime/native/build.sh": "3d721b800b3be4f96c6ab71b5e2d8b25099c3f0309fe352406eb514f80a08edb",
     "runtime/stress_fix_ru.py": "32f5834f899b206e234957a10ba75be7a06318ee2c0add401ab0571c7a98fd86"
   }

@@ -16,7 +16,7 @@ def tts(socket, argv):
     cfg = settings.load()
     threads = cfg['threads']
     shared = '--prepared' in argv
-    output_mode.activate(cfg.get('mode', output_mode.ORIGINAL), threads)
+    output_mode.activate(cfg.get('mode', output_mode.ORIGINAL), threads, private=True)
     if argv and argv[0] == 'GigaEdge':
         from gigaedge_models import prepare
         from gigaedge_tts import serve
@@ -31,7 +31,20 @@ def frontend(socket):
     import settings
     from frontend_pipeline import Pipeline, serve
     cfg = settings.load()
-    asyncio.run(serve(socket, Pipeline(cfg)))
+    import time
+    import diagnostics
+    started = time.monotonic()
+    try:
+        pipeline = Pipeline(cfg)
+    except Exception as exc:
+        diagnostics.emit('Текстовый конвейер · ошибка загрузки · ' + diagnostics.code(exc))
+        raise SystemExit(1) from None
+    names = {'pulsar': 'Pulsar', 'gigaedge': 'GigaEdge', 'ruaccent': 'RUAccent Small', 'silero': 'Silero'}
+    diagnostics.block('Текст', [f"Загрузка  {diagnostics.duration(time.monotonic()-started)}",
+                               f"Нормализация  {names[cfg['frontend_normalizer']]}",
+                               f"Латиница  {names[cfg['frontend_foreign']]}",
+                               f"Ударения  {names[pipeline.accent]}"])
+    asyncio.run(serve(socket, pipeline))
 
 
 async def stt(socket, argv):
@@ -45,6 +58,7 @@ async def stt(socket, argv):
     from model_ready import mark_model_ready
 
     class MeasuredEngine(Engine):
+        private_stats = True
         stamp = CONFIG.stat().st_mtime_ns if CONFIG.exists() else None
 
         async def recognize(self, pcm):
@@ -61,7 +75,8 @@ async def stt(socket, argv):
             if first and self.model is not None:
                 mark_model_ready(socket)
 
-    engine = MeasuredEngine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []))
+    engine = MeasuredEngine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []),
+                            prepack=cfg.get('stt_prepack', False))
 
     class Base(AsyncEventHandler):
         async def handle_event(self, event):

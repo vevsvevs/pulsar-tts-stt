@@ -4,6 +4,11 @@ api="repos/$GITHUB_REPOSITORY"
 beta=$1
 app=channel/pulsar_tts_stt_beta
 mkdir -p "$app"
+# A one-off diagnostic catalog may pin an image by digest. When we return
+# to a numbered registry tag, remove only that generated one-line wrapper.
+if [[ -f $app/Dockerfile ]] && grep -Fxq '# Pulsar diagnostic image' "$app/Dockerfile"; then
+  rm "$app/Dockerfile"
+fi
 rm -f "$app/translations/en.yaml"
 cp LICENSE channel/
 gh api "$api/contents/THIRD_PARTY_NOTICES?ref=$REV" --jq .content | base64 -d > channel/THIRD_PARTY_NOTICES

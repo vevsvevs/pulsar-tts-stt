@@ -3,6 +3,8 @@ import asyncio
 import json
 import re
 import struct
+import time
+import diagnostics
 import unicodedata
 from pathlib import Path
 
@@ -11,6 +13,11 @@ from stress_fix_ru import fix, pre_mark
 
 LIMIT = 64000
 U32 = struct.Struct('<I')
+# Optional timing trailer, only on the private socket for detailed traces.
+MEASURE = 1 << 31
+PREVIEW = 1 << 30
+PREVIEW_BYTES = 8192
+TIMES = struct.Struct('<3d')
 _RUS = re.compile(r'[а-яёА-ЯЁ]')
 _LAT = re.compile(r'[A-Za-z]')
 _WORD = re.compile(r'[а-яёА-ЯЁ+]+')
@@ -118,7 +125,8 @@ class Pipeline:
         marked = p.unknown(p.dictionary(marked))
         return fix(text, p.neural_yo(fallback(marked)))
 
-    def prepare(self,raw):
+    def prepare(self,raw, timings=None, preview=None):
+        started = time.monotonic()
         if not raw.strip():return raw
         if not _RUS.search(raw) and not _LAT.search(raw) and not any(c.isdecimal() for c in raw):return raw
         raw=sdk_spelling(raw.replace('\x00',''))
@@ -135,14 +143,26 @@ class Pipeline:
                     mapping[word]=self.pulsar.foreign(word)
                     mapping.setdefault(word.lower(),self.pulsar.foreign(word.lower()))
                 rows='\n'.join(k+'\t'+v for k,v in sorted(mapping.items()) if v)
-                normal=self.native.transform(raw+'\x00'+rows,'N')
-            else:normal=self.native.transform(raw,'N')
+                raw += '\x00'+rows
+            mark = time.monotonic()
+            normal=self.native.transform(raw,'N')
+            foreign_time = mark-started if foreign == 'pulsar' else 0
+            normal_time = time.monotonic()-mark
         else:
             normal=self.pulsar.normalize(raw)
+            mark = time.monotonic()
+            normal_time = mark-started
             if foreign=='pulsar':normal=self.pulsar.foreign(normal)
             else:normal=LATIN.sub(lambda m:self.native.transform(m.group(),'F'),normal)
+            foreign_time = time.monotonic()-mark
+        mark = time.monotonic()
         normal=sdk_spelling(normal)
-        return canonical(merge_marks(normal, self.accentuate(normal)))
+        if preview is not None:
+            preview.append(canonical(normal[:2048]).encode('utf-8')[:PREVIEW_BYTES])
+        result = canonical(merge_marks(normal, self.accentuate(normal)))
+        if timings is not None:
+            timings[:] = (normal_time, foreign_time, time.monotonic()-mark)
+        return result
 
     def close(self):
         if self.native is not None:self.native.close()
@@ -158,15 +178,26 @@ async def serve(socket, pipeline):
                 except asyncio.IncompleteReadError as exc:
                     if not exc.partial: return  # readiness probe, no request
                     raise
+                measure = bool(n & MEASURE)
+                preview = [] if n & PREVIEW else None
+                n &= ~(MEASURE | PREVIEW)
                 if not 0 < n <= LIMIT: raise ValueError('text size')
                 text = (await reader.readexactly(n)).decode('utf-8')
                 async with lock:
-                    result = await asyncio.to_thread(pipeline.prepare, text)
+                    if measure or preview is not None:
+                        timings = [0., 0., 0.]
+                        result = await asyncio.to_thread(pipeline.prepare, text, timings, preview)
+                    else:
+                        result = await asyncio.to_thread(pipeline.prepare, text)
                 out = result.encode('utf-8')
                 if len(out) > LIMIT * 4: raise ValueError('prepared size')
-                writer.write(U32.pack(len(out)) + out)
+                writer.write(U32.pack(len(out)) + out + (TIMES.pack(*timings) if measure else b''))
+                if preview is not None:
+                    sample = preview[0] if preview else b''
+                    writer.write(U32.pack(len(sample)) + sample)
                 await writer.drain()
-        except (OSError, ValueError, TimeoutError, RuntimeError, asyncio.IncompleteReadError):
+        except Exception as exc:
+            diagnostics.emit('Текстовый конвейер · ошибка обработки · ' + diagnostics.code(exc))
             try:
                 writer.write(U32.pack(0xffffffff)); await writer.drain()
             except (OSError, RuntimeError): pass
@@ -184,13 +215,36 @@ async def prepare(worker, text):
     if not text.strip(): return text
     raw = text.encode('utf-8')
     if len(raw) > LIMIT: raise ValueError('text size')
+    trace = diagnostics.current()
+    measure = bool(trace and trace.detail)
+    preview = bool(trace and trace.want_text())
+    with diagnostics.phase('подготовка текста', 120):
+        result, normalized = await _exchange(worker, raw, trace, measure, preview)
+    if trace:
+        trace.prepared(text, normalized, result)
+    return result
+
+
+async def _exchange(worker, raw, trace, measure, preview):
     async with worker.connection() as (reader, writer):
         async with asyncio.timeout(120):
-            writer.write(U32.pack(len(raw)) + raw)
+            flags = (MEASURE if measure else 0) | (PREVIEW if preview else 0)
+            writer.write(U32.pack(len(raw) | flags) + raw)
             await writer.drain()
             n = U32.unpack(await reader.readexactly(4))[0]
             if n > LIMIT * 4: raise RuntimeError('Frontend failed')
-            return (await reader.readexactly(n)).decode('utf-8')
+            result = (await reader.readexactly(n)).decode('utf-8')
+            if measure:
+                data = TIMES.unpack(await reader.readexactly(TIMES.size))
+                for label, seconds in zip(('нормализация', 'иностранные слова', 'ударения'), data):
+                    trace.add(label, seconds)
+            normalized = ''
+            if preview:
+                n = U32.unpack(await reader.readexactly(4))[0]
+                if n > PREVIEW_BYTES:
+                    raise RuntimeError('Invalid diagnostic frame')
+                normalized = (await reader.readexactly(n)).decode('utf-8', 'ignore')
+            return result, normalized
 
 
 class SentenceBuffer:

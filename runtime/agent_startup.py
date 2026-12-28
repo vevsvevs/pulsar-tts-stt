@@ -78,6 +78,8 @@ def reason(exc, code, before, after):
         return "CPU · для агента на x86-64 нужны SSE4.2 и POPCNT, проверьте настройки процессора виртуальной машины"
     if code == 73:
         return "MCP_TIMEOUT · локальный сервис MCP не подтвердил готовность за 15 с"
+    if code == 75:
+        return "GRAPH_TIMEOUT · обработка графа не завершилась за 5 с"
     if isinstance(exc, TimeoutError):
         return "TIMEOUT · истекло время ожидания готовности"
     if isinstance(exc, FileNotFoundError):
