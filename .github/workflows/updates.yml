@@ -62,7 +62,8 @@ jobs:
           gh api "$api/contents/beta.json?ref=beta" --jq .content | base64 -d > beta.json
           beta=$(jq -er .revision beta.json)
           beta_version=$(jq -er .beta beta.json)
-          [[ $beta =~ ^[0-9a-f]{40}$ && $beta_version =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
+          [[ $beta =~ ^[0-9a-f]{40}$ && $beta_version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          source scripts/release-state.sh
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             [[ "$GITHUB_REF" == refs/heads/candidates/manual-* ]]
             test "$(gh api "$api/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
@@ -90,23 +91,11 @@ jobs:
             fi
             gh api "$api/contents/pulsar/config.yaml?ref=$source" --jq .content | base64 -d > selected.yaml
             version=$(awk '/^version:/ {print $2}' selected.yaml | tr -d '"')
-            if [[ "$version" == "$stable" && "$GITHUB_EVENT_NAME" == push ]]; then
-              version=$(python3 -c 'import sys; a,b,c=map(int,sys.argv[1].split("."));print(f"{a}.{b}.{c+1}")' "$stable")
-            fi
           else
-            version=$(python3 - "$stable" <<'PYV'
-          import sys
-          a,b,c=map(int,sys.argv[1].split("."));print(f"{a}.{b}.{c+1}")
-          PYV
-            )
+            version=$stable
             test -f lite/update_sources.json
           fi
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          python3 - "$stable" "$version" "${beta_version%-rc.*}" <<'PYV'
-          import sys
-          stable,version,beta=(tuple(map(int,x.split("."))) for x in sys.argv[1:])
-          assert version>stable and version>=beta, "Refusing to overwrite newer beta"
-          PYV
+          version=$(next_beta_version "$stable" "$beta_version" "$version")
           printf 'base=%s\nsource=%s\nbeta=%s\nversion=%s\nstable=%s\nprevious=%s:%s\nidentity=Pulsar TTS\nscan=%s\nforce=%s\n' "$base" "$source" "$beta" "$version" "$stable" "$IMAGE" "$stable" "$scan" "$force" >> "$GITHUB_OUTPUT"
           echo "Stable $stable; beta $beta_version; candidate $version ($source)" >> "$GITHUB_STEP_SUMMARY"
   inventory:

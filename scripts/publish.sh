@@ -11,10 +11,10 @@ export DOCKER_CONFIG="$tmp/docker"
 mkdir "$DOCKER_CONFIG"
 beta=$REQUESTED_BETA
 if ! find_manifest "$beta" "$tmp/manifest"; then
-  echo "::error::Укажите полный номер проверенной беты из Home Assistant."
+  echo "::error::Укажите номер проверенной беты из Home Assistant, например 1.1.2."
   exit 1
 fi
-version=${beta%-rc.*}
+version=$beta
 rev=$(jq -er .revision "$tmp/manifest")
 base=$(jq -er .base "$tmp/manifest")
 run=$(jq -er .run "$tmp/manifest")
@@ -54,19 +54,13 @@ tag="refs/tags/v$version"
 gh auth setup-git
 existing=$(git ls-remote --refs origin "$tag" | cut -f1)
 [[ -z $existing || $existing == "$rev" ]]
-# Check workflow availability before assigning the stable image tag.
+# Check workflow availability before publishing the stable catalog.
 # On an idempotent retry main itself already contains those files.
 pin=$(workflow_ref "$current" "$rev")
 check_workflow_ref "$pin" "$rev"
 test "$(gh api "$api/commits/main" --jq .sha)" = "$current"
-echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-if ! docker buildx imagetools inspect "$image:$version" > "$tmp/stable" 2>"$tmp/error"; then
-  grep -Eiq 'not found|manifest unknown|404' "$tmp/error" || { cat "$tmp/error"; exit 1; }
-  docker buildx imagetools create --prefer-index=false -t "$image:$version" "$ref"
-else
-  test "$(awk '/^Digest:/ {print $2}' "$tmp/stable")" = "$expected"
-fi
-docker logout ghcr.io
+# The registry already contains the immutable numeric beta tag.
+# Only the stable HA catalog and git tag advance here.
 test "$(docker buildx imagetools inspect "$image:$version" | awk '/^Digest:/ {print $2}')" = "$expected"
 # Both refs advance together. Never force a branch or replace an existing tag.
 check_workflow_ref "$pin" "$rev"

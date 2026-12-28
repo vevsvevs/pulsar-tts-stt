@@ -1,9 +1,28 @@
 #!/bin/bash
+# A beta consumes a real version, even when it is superseded before Publish.
+# Accept the previous rc catalog only as a migration input.
+next_beta_version() {
+  python3 - "$@" <<'PY'
+import re, sys
+
+def version(text):
+    if not re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', text):
+        raise SystemExit('Invalid application version')
+    return tuple(map(int, text.split('.')))
+
+stable, beta, requested = sys.argv[1:]
+previous = version(re.sub(r'-rc\.[1-9][0-9]*$', '', beta))
+a, b, c = max(version(stable), previous)
+print('.'.join(map(str, max((a, b, c + 1), version(requested)))))
+PY
+}
+
+#!/bin/bash
 # The previous catalog is the first parent. The second keeps the tested
 # sources reachable after removal of all temporary branches.
 find_manifest() {
   local beta=$1 out=$2 entry
-  [[ $beta =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]] || return 1
+  [[ $beta =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
   entry=$(git log --first-parent --format='%H' --fixed-strings --grep="Pulsar TTS/STT Beta $beta" refs/remotes/origin/beta |
     while read -r sha; do
       if [[ $(git show -s --format=%s "$sha") == "Pulsar TTS/STT Beta $beta" ]]; then echo "$sha"; fi

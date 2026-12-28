@@ -22,24 +22,12 @@ if [[ -f channel/beta.json && $(jq -r .revision channel/beta.json) == "$REV" ]];
   beta=$(jq -r .beta channel/beta.json)
   test "$(jq -r .image channel/beta.json)" = "$(cat image.txt)"
 else
-  number=1
-  # Retired release numbers may still be cached by Supervisor or reserved in GHCR.
+  beta=$VERSION
   if [[ -s channel/beta.json ]]; then
-    previous=$(jq -r '.last_candidate // .beta' channel/beta.json)
-    python3 - "$VERSION" "$previous" <<'PY3'
-import re,sys
-def version(s):
-    m=re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-rc\.[0-9]+)?",s)
-    if not m: raise ValueError("Invalid beta version")
-    return tuple(map(int,m.groups()))
-if version(sys.argv[1]) < version(sys.argv[2]):
-    raise SystemExit("Refusing to replace a newer beta with an older release")
-PY3
-    if [[ $previous == "$VERSION"-rc.* && ${previous##*.} =~ ^[0-9]+$ ]]; then
-      if (( number <= ${previous##*.} )); then number=$((${previous##*.}+1)); fi
-    fi
+    previous=$(jq -er .beta channel/beta.json)
+    stable=$(gh api "$api/contents/pulsar/config.yaml?ref=$BASE" --jq .content | base64 -d | awk '/^version:/ {print $2}' | tr -d '"')
+    test "$(next_beta_version "$stable" "$previous" "$VERSION")" = "$VERSION"
   fi
-  beta="$VERSION-rc.$number"
   bash scripts/catalog.sh "$beta"
   git -C channel add .
   git -C channel fetch -q --no-tags --depth=1 origin "$REV"
@@ -47,11 +35,19 @@ PY3
   next=$(git -C channel commit-tree "$tree" -p HEAD -p "$REV" -m "Pulsar TTS/STT Beta $beta")
   git -C channel update-ref refs/heads/beta "$next"
 fi
-[[ $beta == "$VERSION"-rc.* && $beta =~ ^[0-9.]+-rc\.[0-9]+$ ]]
+[[ $beta == "$VERSION" && $beta =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 pin_workflows "$BASE" "$REV"
 ref=$(cat image.txt)
 echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-if ! docker manifest inspect "$IMAGE:$beta" >/dev/null 2>&1; then
+# Supervisor pulls the numeric tag. Publish will verify this same digest.
+# A registry error is not proof that the tag is free.
+if docker buildx imagetools inspect "$IMAGE:$beta" > beta-tag 2>beta-tag.err; then
+  test "$(awk '/^Digest:/ {print $2}' beta-tag)" = "${ref#*@}" || {
+    echo "::error::Тег $beta уже занят другим образом."
+    exit 1
+  }
+else
+  grep -Eiq 'not found|manifest unknown|404' beta-tag.err || { cat beta-tag.err >&2; exit 1; }
   docker buildx imagetools create --prefer-index=false -t "$IMAGE:$beta" "$ref"
 fi
 docker logout ghcr.io
