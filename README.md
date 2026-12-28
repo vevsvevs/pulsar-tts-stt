@@ -18,7 +18,7 @@ Pulsar озвучивает текст, распознаёт русскую ре
 ```bash
 docker run -d --name pulsar-tts-stt --restart unless-stopped \
   -p 127.0.0.1:10200:10200 -p 127.0.0.1:8099:8099 \
-  -v "$PWD/data:/data" ghcr.io/vevsvevs/pulsar-tts-stt:1.1.1
+  -v "$PWD/data:/data" ghcr.io/vevsvevs/pulsar-tts-stt:1.1.2
 ```
 
 Для Docker Compose используйте тот же каталог и порты.
@@ -26,7 +26,7 @@ docker run -d --name pulsar-tts-stt --restart unless-stopped \
 ```yaml
 services:
   pulsar:
-    image: ghcr.io/vevsvevs/pulsar-tts-stt:1.1.1
+    image: ghcr.io/vevsvevs/pulsar-tts-stt:1.1.2
     container_name: pulsar-tts-stt
     restart: unless-stopped
     volumes:
@@ -42,7 +42,7 @@ services:
 
 ### Conversation в отдельном Docker
 
-В настройках разговорного агента укажите адрес Home Assistant и долгосрочный токен отдельного пользователя с правами администратора. Используйте HTTPS или изолированную доверенную сеть. Если Home Assistant подключается с другого адреса, укажите его в поле **Разрешённый IPv4 клиента Wyoming**. Откройте в Assist доступ только к нужным сущностям.
+В настройках разговорного агента укажите адрес Home Assistant и долгосрочный токен отдельного пользователя с правами администратора. Нажмите **Обновить** рядом со списком **Помещение по умолчанию** и выберите комнату для запросов без привязки к помещению. Используйте HTTPS или изолированную доверенную сеть. Если Home Assistant подключается с другого адреса, укажите его в поле **Разрешённый IPv4 клиента Wyoming**. Откройте в Assist доступ только к нужным сущностям.
 
 После изменения набора служб перезагрузите интеграцию Wyoming в Home Assistant.
 

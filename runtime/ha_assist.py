@@ -219,7 +219,7 @@ class AssistCore:
         return factory(self.origin.hostname, self.origin.port, timeout=timeout)
 
     @contextmanager
-    def _connection(self):
+    def _session(self):
         import websocket
         if self.origin is None:
             address, host = 'ws://supervisor/core/websocket', 'supervisor'
@@ -246,6 +246,13 @@ class AssistCore:
             if auth != 'auth_ok':
                 raise CatalogError('HA_AUTH' if auth == 'auth_invalid' else 'HA_REPLY')
 
+            yield ws, recv
+        finally:
+            ws.close(timeout=0)
+
+    @contextmanager
+    def _connection(self):
+        with self._session() as (ws, recv):
             def get(number, command):
                 try:
                     ws.send(json.dumps({'id': number, 'type': command}))
@@ -267,8 +274,6 @@ class AssistCore:
                 return result['result']
 
             yield get
-        finally:
-            ws.close(timeout=0)
 
     def snapshot(self):
         operation = 'websocket'
@@ -286,6 +291,10 @@ class AssistCore:
             raise
         except Exception as exc:
             raise catalog_error(exc, operation) from None
+
+    def list_areas(self):
+        with self._connection() as get:
+            return area_index(get(1, 'config/area_registry/list'))
 
     def room(self, context):
         with self._connection() as get:
@@ -318,6 +327,15 @@ class AssistCore:
             return result
         finally:
             conn.close()
+
+
+def area_index(areas):
+    """Expose just stable IDs and display names. An invalid reply is not a deletion."""
+    if not isinstance(areas, list) or any(
+            not isinstance(a, dict) or not clean_text(a.get('area_id'))
+            or not clean_text(a.get('name')) for a in areas):
+        raise CatalogError('HA_REPLY', 'config/area_registry/list')
+    return {a['area_id']: a['name'] for a in areas}
 
 
 def source_room(context, entities, devices, areas):

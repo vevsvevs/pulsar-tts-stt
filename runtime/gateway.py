@@ -339,7 +339,10 @@ class Gateway:
                         await write_client(error(name + '_disabled'), writer)
                         continue
                     try:
-                        if isinstance(worker, VoiceRouter):
+                        if name == 'conversation' and hasattr(worker, 'ask'):
+                            from conversation import respond
+                            await write_client(await respond(worker, event), writer)
+                        elif isinstance(worker, VoiceRouter):
                             try:
                                 label = worker.select(event)
                             except ValueError:

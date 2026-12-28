@@ -55,13 +55,34 @@ class SettingsControl:
                     choices=dict(voices=settings.VOICES, stt_models=settings.STT_MODELS, modes=settings.MODES,
                                  threads=list(range(1, limit + 1))))
 
-    def submit(self, body, headers):
-        if self.task and not self.task.done():
-            raise settings.SettingsError('Предыдущее изменение ещё выполняется')
+    def check_origin(self, headers):
         if not hmac.compare_digest(headers.get('x-pulsar-csrf', '').encode(), self.csrf.encode()):
             raise PermissionError()
         if headers.get('sec-fetch-site', '') not in ('', 'same-origin', 'same-site'):
             raise PermissionError()
+
+    def connection(self, patch):
+        if 'ha_token' not in patch:
+            token = self.value.get('ha_token', '')
+            if token and patch.get('ha_url', self.value['ha_url']) != self.value['ha_url']:
+                raise settings.SettingsError('При смене адреса Home Assistant введите токен заново.')
+            patch = dict(patch, ha_token=token)
+        return patch
+
+    async def areas(self, body, headers):
+        self.check_origin(headers)
+        if not isinstance(body, dict) or set(body) - {'ha_url', 'ha_token', 'cached'}:
+            raise settings.SettingsError('Некорректный запрос')
+        cached = body.get('cached') is True
+        patch = self.connection({k: v for k, v in body.items() if k != 'cached'})
+        cfg = settings.validate({**self.value, **patch})
+        areas = await asyncio.to_thread(self.runtime.area_choices, cfg, cached=cached)
+        return dict(areas=areas, selected=self.value['conversation_area_id'])
+
+    def submit(self, body, headers):
+        if self.task and not self.task.done():
+            raise settings.SettingsError('Предыдущее изменение ещё выполняется')
+        self.check_origin(headers)
         if isinstance(body, dict) and set(body) == {'confirm'}:
             if self.review is None or body['confirm'] != self.result['id']:
                 raise settings.SettingsError('Подтверждение устарело. Сохраните настройки повторно.')
@@ -70,7 +91,7 @@ class SettingsControl:
             return self.start(self.commit(value, pending), 'applying')
         value = self.validate(body)
         self.clear_review()
-        if value == self.value and self.error is None:
+        if value == self.value and self.error is None and not value['conversation']:
             return dict(state='unchanged')
         return self.start(self.check(value), 'checking')
 
@@ -80,14 +101,19 @@ class SettingsControl:
         patch = body['settings']
         if type(body.get('clear_token', False)) is not bool:
             raise settings.SettingsError('Некорректный запрос')
-        if 'ha_token' not in patch:
-            patch = dict(patch, ha_token=self.value.get('ha_token', ''))
-        if body.get('clear_token'):
-            patch['ha_token'] = ''
+        patch = self.connection(dict(patch, ha_token='') if body.get('clear_token') else patch)
         limit = settings.thread_limit()
         value = settings.validate({**settings.effective(self.value, limit), **patch})
         settings.check_threads(value, limit)
+        if value['conversation'] and not value['conversation_area_id']:
+            raise settings.SettingsError('Выберите помещение по умолчанию.')
         return value
+
+    async def check_area(self, value):
+        if value['conversation']:
+            areas = await asyncio.to_thread(self.runtime.area_choices, value)
+            if value['conversation_area_id'] not in areas:
+                raise settings.SettingsError('Выберите помещение по умолчанию из списка Home Assistant.')
 
     def clear_review(self):
         if self.expiry:
@@ -113,6 +139,9 @@ class SettingsControl:
         return self.result
 
     async def check(self, value, warnings=None, restored=None):
+        await self.check_area(value)
+        if value == self.value and self.error is None and not warnings:
+            return dict(state='unchanged')
         pending, issues, reset = await asyncio.to_thread(model_store.plan, value, self.value)
         issues = (warnings or []) + issues
         reset = {**(restored or {}), **reset}
@@ -143,6 +172,8 @@ class SettingsControl:
                 field, restored = model_store.revert(value, self.value, failed)
                 warning = dict(field=field, name=failed.label, interrupted=True)
                 return await self.check(value, [warning], restored)
+        # The registry can change while a download or confirmation is pending.
+        await self.check_area(value)
         settings.check_threads(value)
         self.result = dict(id=identity, state='switching')
         warning = await self.runtime.switch(value, credentials)

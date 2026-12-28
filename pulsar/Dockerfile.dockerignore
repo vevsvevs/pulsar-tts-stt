@@ -39,3 +39,5 @@
 !runtime/gigaam_catalog.json
 
 !build/pulsar-alisa-*.tar.gz
+!build/gigaedge/llm/
+!build/gigaedge/llm/**

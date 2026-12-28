@@ -34,6 +34,29 @@ def program(beta=False):
                          attribution=attr, models=[model], supports_home_control=True)
 
 
+async def respond(backend, event):
+    if not Transcript.is_type(event.type):
+        return Error(code='expected_transcript', text='Expected transcript').event()
+    request = Transcript.from_event(event)
+    if not isinstance(request.text, str) or not request.text.strip() or len(request.text) > 16000:
+        return NotHandled(text='Пустой или слишком длинный запрос.').event()
+    if request.language and request.language.replace('_', '-').split('-')[0].lower() != 'ru':
+        return NotHandled(text='Этот агент поддерживает русский язык.').event()
+    ctx = request.context if isinstance(request.context, dict) else {}
+    try:
+        result = await backend.ask(request.text, ctx)
+        if not isinstance(result, Reply) or not result.text.strip():
+            raise ValueError('Invalid native backend reply')
+    except Exception as exc:
+        # Never log utterances, credentials, device names, or tool payloads.
+        if not isinstance(exc, StartupReported):
+            LOG.error('Conversation backend failed: %s', type(exc).__name__)
+        return NotHandled(text='Локальный разговорный движок недоступен.').event()
+    response = (Handled(text=result.text, continue_conversation=result.continue_conversation)
+                if result.handled else NotHandled(text=result.text))
+    return response.event()
+
+
 def handler_factory(backend):
     """The native adapter must implement ask(text, context) -> Reply.
 
@@ -44,31 +67,8 @@ def handler_factory(backend):
 
     class Handler(AsyncEventHandler):
         async def handle_event(self, event):
-            if not Transcript.is_type(event.type):
-                await self.write_event(Error(code='expected_transcript', text='Expected transcript').event())
-                return False
-            request = Transcript.from_event(event)
-            if not isinstance(request.text, str) or not request.text.strip() or len(request.text) > 16000:
-                await self.write_event(NotHandled(text='Пустой или слишком длинный запрос.').event())
-                return True
-            if request.language and request.language.replace('_', '-').split('-')[0].lower() != 'ru':
-                await self.write_event(NotHandled(text='Этот агент поддерживает русский язык.').event())
-                return True
-            ctx = request.context if isinstance(request.context, dict) else {}
-            try:
-                async with lock:
-                    result = await backend.ask(request.text, ctx)
-                if not isinstance(result, Reply) or not result.text.strip():
-                    raise ValueError('Invalid native backend reply')
-            except Exception as exc:
-                # Never log utterances, credentials, device names, or tool payloads.
-                if not isinstance(exc, StartupReported):
-                    LOG.error('Conversation backend failed: %s', type(exc).__name__)
-                await self.write_event(NotHandled(text='Локальный разговорный движок недоступен.').event())
-                return True
-            response = (Handled(text=result.text, continue_conversation=result.continue_conversation)
-                        if result.handled else NotHandled(text=result.text))
-            await self.write_event(response.event())
-            return True
+            async with lock:
+                await self.write_event(await respond(backend, event))
+            return Transcript.is_type(event.type)
 
     return Handler

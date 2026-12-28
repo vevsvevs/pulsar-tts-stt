@@ -25,7 +25,13 @@
 #include <unordered_set>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
+#include <cstring>
 #include <unistd.h>
+
+extern "C" void pulsar_prepare_scene(int fd);
+extern "C" int pulsar_scene_result();
+extern "C" void pulsar_cancel_scene();
 
 namespace {
 using namespace giga_edge;
@@ -97,8 +103,29 @@ void Configure(const std::filesystem::path& dir, int threads) {
   if(!out) throw std::runtime_error("cannot configure graph");
 }
 
+// The parent lends just the selected anonymous file, including for rooms
+// discovered after startup. A missing cache never prevents normal SDK warmup.
+int ReceiveScene() {
+  const char* channel=std::getenv("PULSAR_SCENE_CHANNEL");
+  if(!channel) throw std::runtime_error("missing scene channel");
+  alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
+  char marker;
+  iovec data{&marker,1};
+  msghdr msg{};
+  msg.msg_iov=&data; msg.msg_iovlen=1;
+  msg.msg_control=control; msg.msg_controllen=sizeof(control);
+  if(recvmsg(std::stoi(channel),&msg,MSG_CMSG_CLOEXEC|MSG_DONTWAIT)!=1 ||
+     (msg.msg_flags & (MSG_TRUNC|MSG_CTRUNC))) throw std::runtime_error("missing scene");
+  auto header=CMSG_FIRSTHDR(&msg);
+  if(!header || header->cmsg_level!=SOL_SOCKET || header->cmsg_type!=SCM_RIGHTS ||
+     header->cmsg_len!=CMSG_LEN(sizeof(int))) throw std::runtime_error("invalid scene");
+  int fd;
+  std::memcpy(&fd,CMSG_DATA(header),sizeof(fd));
+  return fd;
+}
+
 int Run(const std::filesystem::path& model, int threads, const std::string& url,
-        const std::string& gender) {
+        std::string gender, const std::string& pronoun) {
   const char* token=std::getenv("GIGA_EDGE_HA_TOKEN");
   if(!token || !*token) throw std::runtime_error("MCP token missing");
   Phase("CONF");
@@ -141,15 +168,15 @@ int Run(const std::filesystem::path& model, int threads, const std::string& url,
   });
   int32_t tick_id=0;
   std::string room;
-  auto tick=[&](std::string text="",bool reset=false,bool follow=false) {
+  auto tick=[&](std::string text="",bool reset=false,bool follow=false,bool warm=false) {
     ++tick_id;
     runtime->Push<std::string>({},"text",std::move(text),tick_id);
     runtime->Push<bool>({},"follow_up",follow,tick_id);
     runtime->Push<bool>({},"cancel",false,tick_id);
     runtime->Push<bool>({},"dialogue_reset",reset,tick_id);
-    runtime->Push<bool>({},"speech_synthesized",false,tick_id);
+    runtime->Push<bool>({},"speech_synthesized",warm,tick_id);
     runtime->Push<std::string>({},"gender",gender,tick_id);
-    runtime->Push<std::string>({},"pronoun","formal",tick_id);
+    runtime->Push<std::string>({},"pronoun",pronoun,tick_id);
     runtime->Push<std::string>({},"speaker_room",room,tick_id);
     std::this_thread::sleep_for(50ms);
   };
@@ -160,11 +187,35 @@ int Run(const std::filesystem::path& model, int threads, const std::string& url,
       std::this_thread::sleep_for(10ms);
     }
   };
-  tick(); drain();
+  tick("",true); drain();
   WriteU32(kReady); Finish();
   uint32_t size=0, flags=0, room_size=0;
   while(ReadU32(size)) {
-    if(!size || size>64000 || !ReadU32(flags) || flags>3 || !ReadU32(room_size) || room_size>1024) throw std::runtime_error("invalid request");
+    if(size>64000 || !ReadU32(flags) || flags>(size ? 3u : 7u) || !ReadU32(room_size) || room_size>1024) throw std::runtime_error("invalid request");
+    // A zero length is a private control frame. No tool or user turn is armed.
+    if(!size) {
+      if(flags<4) throw std::runtime_error("invalid scene flags");
+      gender=(flags&1) ? "male" : "female";
+      const int scene=(flags&2) ? ReceiveScene() : -1;
+      std::string next(room_size, '\0');
+      if(fread(next.data(),1,room_size,stdin)!=room_size) throw std::runtime_error("truncated room");
+      room=std::move(next);
+      tick("",true); drain();
+      pulsar_prepare_scene(scene);
+      tick("",false,false,true);
+      auto timeout=std::chrono::steady_clock::now()+120s;
+      auto start=std::chrono::steady_clock::now()+3s;
+      while(pulsar_scene_result()<=0 && std::chrono::steady_clock::now()<timeout) {
+        if(!pulsar_scene_result() && std::chrono::steady_clock::now()>start) break;
+        tick();
+      }
+      int result=pulsar_scene_result();
+      pulsar_cancel_scene();
+      drain();
+      if(scene>=0 && result>0) close(scene);  // on timeout the parent retires the process
+      WriteU32(result>0 ? static_cast<uint32_t>(result) : 0); Finish();
+      continue;
+    }
     std::string text(size,'\0');
     if(fread(text.data(),1,size,stdin)!=size) throw std::runtime_error("truncated request");
     room.resize(room_size);
@@ -212,15 +263,20 @@ int main(int argc,char** argv) {
   if(!__builtin_cpu_supports("sse4.2") || !__builtin_cpu_supports("popcnt")) return 72;
 #endif
   auto parent=getppid();
-  if(parent==1||prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent) return 1;
+  const char* owner=std::getenv("PULSAR_AGENT_PARENT");
+  if((owner ? std::to_string(parent)!=owner : parent==1) ||
+     prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=parent) return 1;
   int fd=dup(STDOUT_FILENO);
   if(fd<0) return 1;
   protocol=fdopen(fd,"wb"); if(!protocol || dup2(STDERR_FILENO,STDOUT_FILENO)<0) return 1;
   try {
-    if(argc!=5) throw std::runtime_error("invalid parameters");
+    if(argc!=5 && argc!=6) throw std::runtime_error("invalid parameters");
     int threads=std::stoi(argv[2]);
     if(threads<1 || threads>16) throw std::runtime_error("invalid thread count");
-    return Run(argv[1],threads,argv[3],argv[4]);
+    std::string gender=argv[4], pronoun=argc==6 ? argv[5] : "formal";
+    if((gender!="male" && gender!="female") || (pronoun!="formal" && pronoun!="informal"))
+      throw std::runtime_error("unknown persona");
+    return Run(argv[1],threads,argv[3],gender,pronoun);
   } catch(const std::bad_alloc&) {
     return 71;  // Failed allocation, distinct from a signal or a cgroup OOM kill.
   } catch(const std::exception&) {
