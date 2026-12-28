@@ -12,6 +12,9 @@ assert.deepEqual(selectors.map(m=>m[1]), expected);
 for (const [,name,html] of selectors) {
   assert.deepEqual([...html.matchAll(/<option value="([^"]+)"/g)].map(m=>m[1]), name === 'frontend_accent' ? ['silero','gigaedge','ruaccent'] : ['pulsar','gigaedge'], name);
 }
+for (const name of ['diagnostics', 'log_dialogues']) {
+  assert(settings.includes('<input id="'+name+'" name="'+name+'" type="checkbox">'));
+}
 assert(!settings.includes('id="preset"'));
 assert(!settings.includes('frontend_homograph_rules'));
 assert(!settings.includes('frontend_homograph_model'));
@@ -40,7 +43,7 @@ async function check(pss) {
     container:{usage_bytes:100*MiB,limit_bytes:200*MiB,kernel_bytes:2*MiB,working_set_bytes:80*MiB}, gateway:{pss_bytes:MiB,rss_bytes:MiB},
     engines:{pss_bytes:pss==null?null:(pss+21)*MiB,rss_bytes:73*MiB},
     model_engines:{pss_bytes:21*MiB,rss_bytes:30*MiB},
-    components:[{name:'tts',models:[row('tts','Alisa'),row('tts','GigaEdge')]},row('stt'),row('conversation'),
+    components:[{name:'tts',models:[row('tts','Alisa'),row('tts','GigaEdge')]},row('stt'),{...row('conversation'),scene_bytes:5*MiB,scene_count:2,active_room:'Спальня',active_gender:'male',scene_hits:2,scene_saves:3,default_room:'Кухня',warmup:{state:'complete',done:2,total:2,seconds:10.1}},
       {name:'frontend',state:'idle',pid:42,pss_bytes:pss==null?null:pss*MiB,rss_bytes:43*MiB,idle_seconds:0,threads:2,unload_with_tts:true}]};
   vm.runInNewContext(script(source('monitor.html')), {
     document:{createElement:tag=>new Element(tag),getElementById:id=>ids.get(id)},
@@ -61,16 +64,23 @@ async function check(pss) {
   const cards=ids.get('models').children;
   assert.deepEqual(cards.map(c=>c.children[0].textContent),[
     'Pulsar TTS · Alisa','Pulsar TTS · GigaEdge','Общий текстовый конвейер','Pulsar STT','Pulsar Conversation']);
+  assert(cards[4].words().includes('KV-кэш на диске 5.0 МиБ'));
+  assert(cards[4].words().includes('Снимков на диске 2'));
+  assert(cards[4].words().includes('Активный контекст Спальня · муж.'));
+  assert(cards[4].words().includes('Восстановлений 2'));
+  assert(!cards[3].words().includes('KV-кэш'));
   const frontend=cards[2].words();
   assert(frontend.includes(`Память · ${pss==null?'RSS':'PSS'}`));
   assert(frontend.includes(`${pss==null?'43.0':pss.toFixed(1)} МиБ`));
   assert(frontend.includes('Потоки CPU 2'));
   assert(frontend.includes('Вместе с TTS'));
   assert(!summary.includes('До выгрузки'));
+  assert(ids.get('models').words().includes('Завершён'));
+  assert(ids.get('models').words().includes('Кухня'));
   assert(ids.get('updated').textContent.includes('Обновлено'));
 }
 async function checkToken() {
-  const ids=new Map(['form','status','saveStatus','cacheSize','progress','rows','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
+  const ids=new Map(['form','conversation','conversation_area_id','areaHint','reloadAreas','status','saveStatus','cacheSize','progress','rows','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
   const token=ids.get('ha_token'), url=ids.get('ha_url'), form=ids.get('form');
   token.name='ha_token'; token.type='password'; token.select=()=>{};
   url.name='ha_url';url.type='url';
@@ -81,12 +91,13 @@ async function checkToken() {
     ids.set(name,field);
     return field;
   });
-  form.elements=[token,url,...controls];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
+  const enabled=Object.assign(ids.get('conversation'),{name:'conversation',type:'checkbox',checked:false});
+  form.elements=[token,url,enabled,...controls];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
   const responses=[],view={csrf:'test',choices:{voices:[],stt_models:[],modes:[],threads:[1,2]},settings:{...Object.fromEntries(keys.map(name=>[name,2])),ha_token_set:true,ha_url:'https://ha.example',stt_replacements:[]},supervised:true};
   const context={
     document:{createElement:tag=>new Element(tag),getElementById:id=>ids.get(id)},
     fetch:async(path,init)=>init.method==='POST'?(responses.push(JSON.parse(init.body)),{ok:true,json:async()=>({state:'unchanged'})}):{ok:true,json:async()=>view},
-    confirm:()=>true,setTimeout:()=>0
+    confirm:()=>true,setTimeout:()=>0,clearTimeout:()=>{}
   };
   vm.runInNewContext(script(settings),context);
   const review={state:'review',downloads:[

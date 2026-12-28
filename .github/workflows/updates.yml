@@ -230,6 +230,9 @@ jobs:
           echo "apt=$(sha256sum lite/debian-packages.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           key=$( { git rev-parse HEAD:native/gigaedge HEAD:scripts/build-gigaedge.sh; jq -c '{sdk,python_base,native_cmake}' lite/update_sources.json; sha256sum lite/debian-packages.json; } | sha256sum | cut -d' ' -f1)
           echo "key=$key" >> "$GITHUB_OUTPUT"
+          # A change in the bridges or scene code can reuse the pinned SDK dependencies.
+          deps=$( { git rev-parse HEAD:native/gigaedge/portable_cpu.py HEAD:native/gigaedge/preset.cmake HEAD:scripts/build-gigaedge.sh; jq -c '{sdk,python_base,native_cmake}' lite/update_sources.json; sha256sum lite/debian-packages.json; } | sha256sum | cut -d' ' -f1)
+          echo "deps=$deps" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: salute-developers/giga-edge-sdk
@@ -241,11 +244,23 @@ jobs:
         with:
           path: build/gigaedge/
           key: gigaedge-verified-${{ matrix.arch }}-${{ steps.pins.outputs.key }}
+      - id: sdk-deps
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: gigaedge-deps-${{ matrix.arch }}-${{ steps.pins.outputs.deps }}
+          path: |
+            sdk/build-pulsar/install
+            sdk/build-pulsar/dependencies/host_tools_install
+            sdk/build-pulsar/v3/bin
+            sdk/build-pulsar/.pulsar-deps-ok
       - name: Native GigaEdge SDK bridges
         if: steps.native-cache.outputs.cache-hit != 'true'
+        env:
+          PULSAR_NATIVE_STAGE: ${{ steps.sdk-deps.outputs.cache-hit == 'true' && 'link' || 'all' }}
         run: bash scripts/build-gigaedge.sh sdk
       - name: Verify native binaries
-        run: (cd build/gigaedge && sha256sum -c SHA256SUMS && test -x pulsar-gigaedge-tts && test -x pulsar-gigaedge-conversation)
+        run: (cd build/gigaedge && sha256sum -c SHA256SUMS && test -x pulsar-gigaedge-tts && test -x pulsar-gigaedge-conversation && cd llm && sha256sum -c SHA256SUMS)
       - name: Save verified native binaries
         if: steps.native-cache.outputs.cache-hit != 'true'
         continue-on-error: true

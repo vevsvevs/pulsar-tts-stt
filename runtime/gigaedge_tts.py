@@ -5,6 +5,7 @@ import logging
 import re
 import struct
 import time
+import diagnostics
 
 from gigaedge_native import Bridge
 from gigaedge_models import VOICES
@@ -111,6 +112,8 @@ class Engine:
                             utterances.append(part.encode())
                 if not utterances:
                     return
+                generated = time.monotonic()
+                sending = 0.
                 async with asyncio.timeout(240):
                     for utterance in utterances:
                         stage = "send"
@@ -128,10 +131,17 @@ class Engine:
                             stage = "payload"
                             pcm = await self.bridge.read_exact(n)
                             stage = "output"
+                            before = time.monotonic()
                             await send(AudioChunk(rate=24000, width=2, channels=1, audio=pcm).event())
+                            sending += time.monotonic() - before
                             total += n
                 if not total:
                     raise SynthesisFailure("NO_AUDIO")
+                seconds = time.monotonic() - generated - sending
+                rtf = seconds / (total/48000)
+                if (rtf > 1 and seconds > 1) or diagnostics.worker_detail():
+                    diagnostics.emit(f'GigaEdge TTS · сегментов={len(utterances)} · звук={total/48000:.2f} с'
+                                     f' · синтез={seconds:.3f} с · RTF синтеза={rtf:.2f}')
             except BaseException as exc:
                 await self.bridge.close()
                 if not isinstance(exc, Exception) or (stage == "output" and isinstance(exc, ConnectionError)):

@@ -32,6 +32,41 @@ REQ = re.compile(r"(?m)^([A-Za-z0-9._-]+)==([^\s]+)[ \t]+(?:[^\n]*\\\n[ \t]*)*[^
 PYTHON = "3.12"
 
 
+def debian_changes(previous, current):
+    """Compare apt simulation targets, not source labels or installed versions."""
+    def versions(lines):
+        result = {}
+        for line in lines:
+            match = re.match(r'^Inst ([a-z0-9+.:_-]+) (?:\[[^\]]+\] )?\(([A-Za-z0-9:.+~_-]+)(?: |\))', line)
+            if not match:
+                raise ValueError('Unrecognized Debian candidate')
+            result[match[1]] = match[2]
+        return result
+
+    grouped = {}
+    for arch in sorted(current):
+        before, after = versions(previous.get(arch, ())), versions(current[arch])
+        for package in sorted(before.keys() | after.keys()):
+            old, new = before.get(package), after.get(package)
+            if old != new:
+                grouped.setdefault((package, old, new), []).append(arch)
+    notes = []
+    for (name, old, new), arches in grouped.items():
+        scope = '' if len(arches) == len(current) else ' (' + ', '.join(arches) + ')'
+        notes.append(f"Debian · {name}{scope} — {old or 'нет в плане apt'} → {new or 'нет в плане apt'}")
+    return notes
+
+
+def changelog(body, version, changes):
+    heading = f"## {version}\n"
+    if body.startswith(heading):
+        if not changes:
+            return body
+        body = body[len(heading):].lstrip()
+    bullets = '\n'.join('- ' + item for item in changes) or '- Обновлено приложение Pulsar.'
+    return f"{heading}\n{bullets}\n\n{body}"
+
+
 def get(url):
     with urllib.request.urlopen(url, timeout=60) as f:
         return json.load(f)
@@ -171,13 +206,15 @@ def update_locks(pins, registry, reports, changes, cache):
             required = dependency_range("sympy", locked["sympy"][0][1], name, cache)
             candidates = (c for c in candidates if c[0] in required)
         candidate = next(candidates, None)
-        reports.append(f"- PyPI {name}: {old} → {info['info']['version']}" +
-                       (" (совместимые файлы AMD64/ARM64)" if candidate else " (нет более новой совместимой версии)"))
         if not candidate:
+            reports.append(f"- PyPI {name} {old} — нет более новой совместимой версии")
             continue
         ver, files = candidate
         if name == "piper-tts":
+            espeak = pins["espeak"]["rev"]
             piper_sources(ver, pins)
+            if espeak != pins["espeak"]["rev"]:
+                changes.append(f"eSpeak NG — {espeak[:12]} → {pins['espeak']['rev'][:12]}")
         if name == "num2words":
             source = next((f for f in info["releases"][ver] if f["packagetype"]=="sdist" and
                            not f.get("yanked") and SHA.fullmatch(f["digests"]["sha256"])), None)
@@ -193,7 +230,10 @@ def update_locks(pins, registry, reports, changes, cache):
             if line not in content:
                 raise ValueError(f"Pin changed concurrently: {name}")
             path.write_text(content.replace(line,new,1))
-        changes.append(f"{name} {ver}")
+        prior = ", ".join(sorted({v for _, v, _ in entries}, key=Version))
+        reports.append(f"- PyPI {name} — {prior} → {ver} (AMD64/ARM64)")
+        title = 'CMake' if name == 'cmake' else name
+        changes.append(f"{title} — {prior} → {ver}")
         if name == "cmake":
             registry["native_cmake"] = ver
         notice = Path("THIRD_PARTY_NOTICES")
@@ -247,7 +287,7 @@ def update_torch(registry, reports, changes):
     reports.append(f"- Silero Torch CPU {old} → {candidate}")
     if candidate > old:
         registry["silero_torch"] = str(candidate)
-        changes.append(f"Silero Torch CPU {candidate}")
+        changes.append(f"Silero Torch CPU — {old} → {candidate}")
         for path,cpu in zip(LOCKS[1:3],CPUS,strict=True):
             url,digest=torch[candidate][cpu]
             new=f"torch @ {url} --hash=sha256:{digest}"
@@ -304,7 +344,7 @@ def update_small(reports,changes):
     validate(data)
     if updated != previous:
         path.write_text(json.dumps(data,indent=2)+"\n")
-        changes.append("RUAccent Small "+tip[:12])
+        changes.append(f"RUAccent Small — {old[:12]} → {tip[:12]}")
 
 
 def update_hub(registry,reports,changes,edge=True,asr=True):
@@ -326,7 +366,7 @@ def update_hub(registry,reports,changes,edge=True,asr=True):
             verify_giga_catalog(selected)
         lock[repo]={"revision":tip,"files":selected}
         path.write_text(json.dumps(lock,indent=2)+"\n")
-        changes.append(f"{repo} {tip[:12]}")
+        changes.append(f"{repo} — {old['revision'][:12]} → {tip[:12]}")
     if not asr:
         return
     path=Path("runtime/gigaam.py")
@@ -341,7 +381,7 @@ def update_hub(registry,reports,changes,edge=True,asr=True):
         body=re.sub(r'^REVISION = "[0-9a-f]{40}"',f'REVISION = "{tip}"',body,flags=re.M)
         body=re.sub(r"(?ms)^HASHES = \{.*?^\}", "HASHES = "+json.dumps(updated,indent=4),body)
         path.write_text(body)
-        changes.append(f"GigaAM v3 {tip[:12]}")
+        changes.append(f"GigaAM v3 — {old[:12]} → {tip[:12]}")
 
 
     update_gigaam(reports, changes)
@@ -374,7 +414,7 @@ def update_gigaam(reports, changes, path=Path("runtime/gigaam_catalog.json")):
             continue
         pins = {n: hub_file(repo, tip, n, files[n]) for n in sorted(required)}
         models[generation] = dict(repository=repo, revision=tip, parts=parts, files=pins)
-        changes.append(f"GigaAM v{generation} INT8 {tip[:12]}")
+        changes.append(f"GigaAM v{generation} INT8 — {old[:12] if old else 'новая модель'} → {tip[:12]}")
     path.write_text(json.dumps(catalog, indent=2) + "\n")
 
 
@@ -385,7 +425,7 @@ def update_sdk(registry,reports,changes):
         old=sdk["revision"];sdk["revision"]=tip
         notice=Path("THIRD_PARTY_NOTICES")
         notice.write_text(notice.read_text().replace(old,tip))
-        changes.append("GigaEdge SDK "+tip[:12])
+        changes.append(f"GigaEdge SDK — {old[:12]} → {tip[:12]}")
 
 
 def update_base(registry,reports,changes):
@@ -398,8 +438,8 @@ def update_base(registry,reports,changes):
         raise ValueError("Python image missing target CPU")
     reports.append(f"- Python Bookworm: {base['digest']} → {digest}")
     if digest!=base["digest"]:
+        changes.append(f"Python Bookworm — {base['digest'][:19]} → {digest[:19]}")
         base["digest"]=digest
-        changes.append("Python Bookworm "+digest[:19])
 
 
 def security_report(registry,reports):

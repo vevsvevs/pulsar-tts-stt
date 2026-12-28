@@ -5,6 +5,7 @@ import gc
 import logging
 import os
 import time
+import diagnostics
 
 import gigaam
 import replacements
@@ -33,7 +34,8 @@ LOG = logging.getLogger("pulsar.stt")
 
 
 class Engine:
-    def __init__(self, label, folder, threads, idle, rows=None):
+    def __init__(self, label, folder, threads, idle, rows=None, *, prepack=False):
+        self.prepack = prepack
         self.loading = None
         self.correct = replacements.build(rows or [])
         self.label = label
@@ -108,8 +110,8 @@ class Engine:
             async with self.lock:
                 if self.model is None:
                     await self.worker(self.load)
-        except Exception:
-            LOG.exception("Pulsar STT · сбой предварительной загрузки, повтор при распознавании")
+        except Exception as exc:
+            LOG.error("Pulsar STT · сбой предварительной загрузки (%s), повтор при распознавании", diagnostics.code(exc))
         finally:
             self.loading = None
             self.reset_timer()
@@ -127,7 +129,7 @@ class Engine:
     def load(self):
         if self.model is None:
             start = time.monotonic()
-            self.model = gigaam.load(self.key, self.folder, self.threads)
+            self.model = gigaam.load(self.key, self.folder, self.threads, self.prepack)
             print(
                 NAME,
                 "· модель загружена в память ·",
@@ -155,10 +157,11 @@ class Engine:
                 return await self.worker(self.infer, pcm)
         finally:
             self.reset_timer()
-            print(
-                NAME,
-                f"· аудио {len(pcm) / 32000:.2f} с · обработка фрагмента {time.monotonic() - start:.3f} с",
-            )
+            elapsed = time.monotonic() - start
+            duration = len(pcm) / 32000
+            if elapsed > 2 or diagnostics.worker_detail():
+                diagnostics.emit(f'STT · аудио={duration:.2f} с · обработка фрагмента={elapsed:.3f} с'
+                                 f' · RTF={elapsed/duration:.2f}')
 
 
 def configure(settings):
@@ -197,7 +200,8 @@ def configure(settings):
         threads,
         f"· выгрузка через {mins} мин" if mins else "· выгрузка отключена",
     )
-    return Engine(label, folder, threads, mins * 60, settings.get("stt_replacements", []))
+    return Engine(label, folder, threads, mins * 60, settings.get("stt_replacements", []),
+                  prepack=settings.get("stt_prepack", False))
 
 
 def with_stt(base, engine):
@@ -258,8 +262,8 @@ def with_stt(base, engine):
                 if isinstance(fmt, AudioChunk):
                     try:
                         await self.feed_audio(fmt.audio)
-                    except Exception:
-                        LOG.exception("Ошибка обработки фрагмента Pulsar STT")
+                    except Exception as exc:
+                        LOG.error("Ошибка обработки фрагмента Pulsar STT (%s)", diagnostics.code(exc))
                         return await self.reject("stt_failed")
                 return True
             if AudioStop.is_type(event.type):
@@ -271,8 +275,8 @@ def with_stt(base, engine):
                     parts, self._stt_parts = self._stt_parts, None
                     parts.append((await engine.recognize(pcm)).strip())
                     text = engine.correct(" ".join(filter(None, parts)))
-                except Exception:
-                    LOG.exception("Ошибка Pulsar STT")
+                except Exception as exc:
+                    LOG.error("Ошибка Pulsar STT (%s)", diagnostics.code(exc))
                     return await self.reject("stt_failed")
                 await self.write_event(Transcript(text=text, language="ru", context=ctx).event())
                 return True

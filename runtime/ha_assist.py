@@ -12,6 +12,8 @@ import re
 import secrets
 import socket
 import threading
+import time
+import diagnostics
 from contextlib import contextmanager
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -219,7 +221,7 @@ class AssistCore:
         return factory(self.origin.hostname, self.origin.port, timeout=timeout)
 
     @contextmanager
-    def _connection(self):
+    def _session(self):
         import websocket
         if self.origin is None:
             address, host = 'ws://supervisor/core/websocket', 'supervisor'
@@ -246,6 +248,13 @@ class AssistCore:
             if auth != 'auth_ok':
                 raise CatalogError('HA_AUTH' if auth == 'auth_invalid' else 'HA_REPLY')
 
+            yield ws, recv
+        finally:
+            ws.close(timeout=0)
+
+    @contextmanager
+    def _connection(self):
+        with self._session() as (ws, recv):
             def get(number, command):
                 try:
                     ws.send(json.dumps({'id': number, 'type': command}))
@@ -267,8 +276,6 @@ class AssistCore:
                 return result['result']
 
             yield get
-        finally:
-            ws.close(timeout=0)
 
     def snapshot(self):
         operation = 'websocket'
@@ -286,6 +293,10 @@ class AssistCore:
             raise
         except Exception as exc:
             raise catalog_error(exc, operation) from None
+
+    def list_areas(self):
+        with self._connection() as get:
+            return area_index(get(1, 'config/area_registry/list'))
 
     def room(self, context):
         with self._connection() as get:
@@ -318,6 +329,15 @@ class AssistCore:
             return result
         finally:
             conn.close()
+
+
+def area_index(areas):
+    """Expose just stable IDs and display names. An invalid reply is not a deletion."""
+    if not isinstance(areas, list) or any(
+            not isinstance(a, dict) or not clean_text(a.get('area_id'))
+            or not clean_text(a.get('name')) for a in areas):
+        raise CatalogError('HA_REPLY', 'config/area_registry/list')
+    return {a['area_id']: a['name'] for a in areas}
 
 
 def source_room(context, entities, devices, areas):
@@ -440,13 +460,16 @@ class Adapter:
         self.authorized = False
         self.generation = 0
         self.write_lock = threading.Lock()
+        self.trace = None
 
     def begin(self, context):
         self.generation += 1
         self.context = dict(context)
+        self.trace = diagnostics.current()
         self.authorized = True
 
     def end(self):
+        self.trace = None
         self.authorized = False
         self.generation += 1
         self.context = {}
@@ -477,7 +500,17 @@ class Adapter:
         def execute(intent, slots):
             if not self.authorized or self.generation != generation:
                 raise ValueError('Conversation ended')
-            return self.api.intent(intent, slots, context)
+            trace = diagnostics.current()
+            start = time.monotonic()
+            try:
+                return self.api.intent(intent, slots, context)
+            except Exception as exc:
+                if trace:
+                    trace.fields['действие HA'] = diagnostics.code(exc)
+                raise
+            finally:
+                if trace:
+                    trace.add('выполнение HA', time.monotonic()-start)
 
         rows = self.api.snapshot()  # refresh exposure immediately before every write
         if isinstance(name, str) and name.startswith('script__'):
@@ -532,12 +565,25 @@ class Adapter:
         if method == 'resources/read' and params.get('uri') == URI:
             return {'contents': [{'uri': URI, 'mimeType': 'text/plain', 'text': context_text(self.api.snapshot())}]}
         if method == 'tools/call':
+            trace = self.trace
+            start = time.monotonic()
+            outcome = 'OK'
+            kind = 'неизвестно'
             try:
-                value = self.call(params.get('name'), params.get('arguments', {}))
+                name = params.get('name')
+                if isinstance(name, str):
+                    kind = ('чтение' if name == READ else 'сценарий' if name.startswith('script__')
+                            else name if name in TOOLS else 'неизвестно')
+                with diagnostics.bind(trace):
+                    value = self.call(name, params.get('arguments', {}))
                 return {'content': [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False)}], 'isError': False}
-            except Exception:
+            except Exception as exc:
+                outcome = diagnostics.code(exc)
                 # No credentials, device names, input or traceback in logs/external errors.
                 return {'content': [{'type': 'text', 'text': 'Команда недоступна или отклонена Home Assistant.'}], 'isError': True}
+            finally:
+                if trace:
+                    trace.tool(kind, outcome, time.monotonic()-start)
         raise ValueError('Unsupported adapter request')
 
 

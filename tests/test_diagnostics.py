@@ -1,0 +1,157 @@
+"""Fault injection at the real Conversation protocol and telemetry boundaries."""
+import asyncio
+import contextlib
+import io
+import struct
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, AsyncMock, patch
+
+import diagnostics as diag
+import settings
+from agent_startup import AgentBridge
+from conversation import Reply, respond
+from frontend_pipeline import prepare, TIMES, U32, MEASURE
+from gigaedge_conversation import Backend
+from ha_assist import Adapter
+from wyoming.asr import Transcript
+
+SECRET = 'TOKEN_PRIVATE_VALUE'
+PRIVATE = 'private-device'
+
+
+class Diagnostics(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.log = io.StringIO()
+        self.enterContext(contextlib.redirect_stdout(self.log))
+        self.addCleanup(diag.configure, {})
+        diag.configure({})
+
+    async def test_short_reads_and_timeouts(self):
+        for stage, header, count, limit in [
+                ('ожидание статуса LLM', b'', '2/4', 70),
+                ('чтение длины', struct.pack('<I', 1), '2/4', 5),
+                ('чтение ответа', struct.pack('<II', 1, 7), '2/7', 5)]:
+            for eof in (True, False):
+                with self.subTest(stage=stage, eof=eof):
+                    reader = asyncio.StreamReader()
+                    reader.feed_data(header+b'xx')
+                    if eof:
+                        reader.feed_eof()
+                    bridge = AgentBridge('unused', (), 0)
+                    proc = SimpleNamespace(stdout=reader, stdin=Mock(drain=AsyncMock()),
+                                           returncode=None, kill=Mock())
+                    async def wait():
+                        proc.returncode = 74 if eof else -9
+                        return proc.returncode
+                    proc.wait = wait
+                    bridge.process = proc
+                    original = bridge.read_exact
+                    limits = []
+                    async def read(n, timeout):
+                        limits.append(timeout)
+                        return await original(n, .03)
+                    bridge.read_exact = read
+                    backend = Backend('.', 2, api=Mock())
+                    backend.local = Mock()
+                    backend.bridge = bridge
+                    with diag.request('conversation') as trace:
+                        result = await respond(backend, Transcript(text=SECRET).event())
+                    self.assertEqual(result.type, 'not-handled')
+                    self.assertEqual(trace.fields['этап'], stage)
+                    self.assertEqual(limits[-1], limit)
+                    proc.stdin.write.assert_called_once()
+                    self.assertIsNone(bridge.process)
+                    if eof:
+                        self.assertEqual(trace.failure, 'TRUNCATED')
+                        self.assertEqual(trace.fields['байт'], count)
+                        self.assertEqual(trace.fields['движок'], 'TURN_TIMEOUT')
+                    else:
+                        self.assertEqual(trace.failure, 'TIMEOUT')
+                        self.assertEqual(trace.fields['тайм-аут'], f'{limit} с')
+                        self.assertNotIn('сигнал', trace.fields)
+        self.assertNotIn(SECRET, self.log.getvalue())
+
+    async def test_mcp_thread_and_redaction(self):
+        adapter = Adapter(Mock())
+        diag.configure(dict(diagnostics=True))
+        with diag.request('conversation') as trace:
+            adapter.begin({'device_id': PRIVATE})
+            adapter.call = Mock(side_effect=TimeoutError(SECRET))
+            result = await asyncio.to_thread(adapter.dispatch, 'tools/call',
+                                             {'name': 'script__'+PRIVATE, 'arguments': {'name': SECRET}})
+            adapter.end()
+        self.assertTrue(result['isError'])
+        self.assertEqual((trace.tools, trace.errors), (1, 1))
+        self.assertIn('сценарий TIMEOUT', self.log.getvalue())
+        self.assertNotIn(PRIVATE, self.log.getvalue())
+        self.assertNotIn(SECRET, self.log.getvalue())
+
+    async def test_dialogue_is_independent_and_opt_in(self):
+        self.assertFalse(settings.validate({})['diagnostics'])
+        self.assertFalse(settings.validate({})['log_dialogues'])
+        for key in ('diagnostics', 'log_dialogues'):
+            with self.assertRaises(settings.SettingsError):
+                settings.validate({key: 'false'})
+        backend = Mock(ask=AsyncMock(return_value=Reply('Ответ\n'+SECRET, True)))
+        event = Transcript(text='Вопрос '+SECRET, context={'device_id': PRIVATE}).event()
+        for detail in (False, True):
+            diag.configure(dict(diagnostics=detail))
+            with diag.request('conversation'):
+                await respond(backend, event)
+            self.assertNotIn('Вопрос', self.log.getvalue())
+            self.assertNotIn('Ответ', self.log.getvalue())
+        diag.configure(dict(log_dialogues=True, ha_token=SECRET))
+        with diag.request('conversation'):
+            await respond(backend, event)
+        lines = self.log.getvalue().splitlines()
+        self.assertIn('Вопрос [скрыто]', lines[-2])
+        self.assertIn('Ответ [скрыто]', lines[-1])
+        self.assertNotIn(PRIVATE, self.log.getvalue())
+        self.assertNotIn(SECRET, self.log.getvalue())
+
+    async def test_frontend_timing_trailer_is_opt_in(self):
+        for detail in (True, False):
+            diag.configure(dict(diagnostics=detail))
+            stream = asyncio.StreamReader()
+            writer = Mock(drain=AsyncMock())
+            stream.feed_data(U32.pack(3) + b'abc' + (TIMES.pack(.1, .2, .3) if detail else b''))
+            stream.feed_eof()
+            @contextlib.asynccontextmanager
+            async def connection():
+                yield stream, writer
+            with diag.request('tts') as trace:
+                self.assertEqual(await prepare(SimpleNamespace(connection=connection), 'abc'), 'abc')
+            writer.write.assert_called_once_with(U32.pack(3 | (MEASURE if detail else 0))+b'abc')
+            self.assertEqual(trace.times.get('ударения'), .3 if detail else None)
+
+    def test_audio_timing_repeat_and_silence(self):
+        with diag.request('tts') as trace:
+            self.assertIsNone(trace.detector)
+        diag.configure(dict(diagnostics=True))
+        with diag.request('tts') as trace:
+            trace.audio_chunk(bytes(48000))
+            self.assertEqual(trace.detector.longest, 0)
+            pattern = b''.join(struct.pack('<h', i)*240 for i in range(500, 512))
+            trace.audio_chunk(pattern[:100])
+            trace.audio_chunk(pattern[100:]+pattern)
+            self.assertEqual(trace.detector.longest, 120)
+            self.assertLessEqual(len(trace.detector.blocks), 80)
+            self.assertLess(len(trace.detector.tail), 480)
+        self.assertIn('возможный повтор PCM 120 мс', self.log.getvalue())
+
+    def test_normal_request_is_quiet_and_failure_keeps_oom_delta(self):
+        with diag.request('conversation'):
+            pass
+        self.assertFalse(self.log.getvalue())
+        with patch.object(diag.memory, 'container', side_effect=[{'oom_kills': 2}, {'oom_kills': 3}]):
+            with diag.request('conversation'):
+                diag.process_exit(-9)
+                diag.failure(ConnectionError(SECRET))
+        self.assertIn('SIGKILL', self.log.getvalue())
+        self.assertIn('OOM-kill в контейнере за запрос=1', self.log.getvalue())
+        self.assertNotIn(SECRET, self.log.getvalue())
+
+
+if __name__ == '__main__':
+    unittest.main()

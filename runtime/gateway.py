@@ -4,6 +4,8 @@ import asyncio
 import contextlib
 import logging
 import os
+import time
+import diagnostics
 
 from wyoming.error import Error
 from wyoming.event import Event
@@ -203,7 +205,16 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
                    'transcribe': 'transcript', 'transcript': 'handled'}[first.type]
     if frontend is not None:
         from frontend_pipeline import prepare, SentenceBuffer
+    trace = diagnostics.current()
+    if trace:
+        trace.stage = 'подготовка'
+        if first.type == 'synthesize' and isinstance(first.data.get('text'), str):
+            trace.chars = len(first.data['text'])
+            trace.text_ready = time.monotonic()
+        trace.fields['модель'] = 'в памяти' if getattr(worker, 'pid', None) else 'холодный запуск'
     async with prepared_connection(worker, first, frontend) as (reader, writer):
+        if trace:
+            trace.stage = 'обмен с моделью'
         await async_write_event(first, writer)
 
         async def forward_in():
@@ -213,6 +224,9 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
             used_chunks = False
             async def chunk(text, separator=''):
                 if text.strip():
+                    if trace:
+                        trace.text_ready = trace.text_ready or time.monotonic()
+                        trace.chars += len(text)
                     normalized = await prepare(frontend, text)
                     await async_write_event(Event(type='synthesize-chunk', data={'text': normalized + separator}), writer)
             while True:
@@ -238,6 +252,12 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
                         continue
                     if event.type == input_stop:
                         await chunk(buffer.finish())
+                if trace and trace.kind == 'stt':
+                    if event.type == 'audio-chunk':
+                        trace.audio += len(event.payload or b'') / 32000
+                    elif event.type == 'audio-stop':
+                        trace.input_done = time.monotonic()
+                        trace.fields['аудио'] = f'{trace.audio:.2f} с'
                 await async_write_event(event, writer)
                 if event.type == input_stop:
                     return
@@ -247,8 +267,20 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
                 event = await async_read_event(reader)
                 if event is None:
                     raise ConnectionError('model worker disconnected')
+                if trace and trace.kind == 'tts':
+                    if event.type == 'audio-chunk' and event.payload:
+                        rate = (event.data or {}).get('rate')
+                        if rate in (22050, 24000, 48000):
+                            trace.rate = rate
+                        trace.audio_chunk(event.payload)
+                sent = time.monotonic()
                 await write_client(event, client_writer)
+                if trace:
+                    trace.write_wait += time.monotonic() - sent
                 if event.type == 'error':
+                    if trace:
+                        trace.failure = 'WORKER_ERROR'
+                        trace.fields['этап'] = trace.stage
                     worker.failures += 1
                 if event.type in (output_stop, 'error') or (first.type == 'transcript' and event.type == 'not-handled'):
                     return
@@ -284,7 +316,8 @@ class Gateway:
             await self.changed.wait_for(lambda: name not in self.paused)
             self.active[name] += 1
         try:
-            yield
+            with diagnostics.request(name):
+                yield
         finally:
             async with self.changed:
                 self.active[name] -= 1
@@ -332,17 +365,24 @@ class Gateway:
                     return
                 async with self.request(name):
                     if name == "conversation" and not self.authorized(writer):
+                        diagnostics.current().failure = 'CONVERSATION_FORBIDDEN'
                         await write_client(error("conversation_forbidden"), writer)
                         continue
                     worker = self.workers.get(name)
                     if worker is None:
+                        diagnostics.current().failure = 'DISABLED'
                         await write_client(error(name + '_disabled'), writer)
                         continue
+                    selected = worker
                     try:
-                        if isinstance(worker, VoiceRouter):
+                        if name == 'conversation' and hasattr(worker, 'ask'):
+                            from conversation import respond
+                            await write_client(await respond(worker, event), writer)
+                        elif isinstance(worker, VoiceRouter):
                             try:
                                 label = worker.select(event)
                             except ValueError:
+                                diagnostics.current().failure = 'VOICE_NOT_FOUND'
                                 await write_client(error('voice_not_found'), writer)
                                 if event.type == 'synthesize-start':
                                     return
@@ -351,13 +391,20 @@ class Gateway:
                             # cannot infer which of its two speakers was selected.
                             event.data = dict(event.data)
                             event.data['voice'] = dict(event.data.get('voice') or {}, name=VOICES[label][0])
+                            diagnostics.field('голос', label)
+                            start = time.monotonic()
                             async with worker.route(label) as selected:
+                                diagnostics.current().add('очередь', time.monotonic()-start)
                                 await proxy(selected, event, reader, writer, self.workers.get('frontend'))
                         else:
                             await proxy(worker, event, reader, writer)
                     except ClientDisconnected:
+                        diagnostics.current().failure = 'CLIENT_DISCONNECTED'
                         return
-                    except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+                    except (OSError, ValueError, RuntimeError, TimeoutError, asyncio.IncompleteReadError) as exc:
+                        diagnostics.failure(exc)
+                        process = getattr(selected, 'process', None)
+                        diagnostics.process_exit(getattr(process, 'returncode', None))
                         if not isinstance(exc, StartupReported):
                             LOG.error('%s worker: %s', name, type(exc).__name__)
                         await write_client(error(name + '_failed'), writer)
