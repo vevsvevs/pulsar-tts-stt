@@ -33,7 +33,8 @@ LOG = logging.getLogger("pulsar.stt")
 
 
 class Engine:
-    def __init__(self, label, folder, threads, idle, rows=None):
+    def __init__(self, label, folder, threads, idle, rows=None, *, prepack=False):
+        self.prepack = prepack
         self.loading = None
         self.correct = replacements.build(rows or [])
         self.label = label
@@ -127,7 +128,7 @@ class Engine:
     def load(self):
         if self.model is None:
             start = time.monotonic()
-            self.model = gigaam.load(self.key, self.folder, self.threads)
+            self.model = gigaam.load(self.key, self.folder, self.threads, self.prepack)
             print(
                 NAME,
                 "· модель загружена в память ·",
@@ -197,7 +198,8 @@ def configure(settings):
         threads,
         f"· выгрузка через {mins} мин" if mins else "· выгрузка отключена",
     )
-    return Engine(label, folder, threads, mins * 60, settings.get("stt_replacements", []))
+    return Engine(label, folder, threads, mins * 60, settings.get("stt_replacements", []),
+                  prepack=settings.get("stt_prepack", False))
 
 
 def with_stt(base, engine):

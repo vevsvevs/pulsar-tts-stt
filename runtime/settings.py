@@ -19,14 +19,24 @@ MODES = ('Оригинал', 'Пересчёт · 48 000 Гц')
 from frontend_contract import DEFAULTS as FRONTEND_DEFAULTS, PROVIDERS
 DEFAULTS = dict(keep_models=True, tts=True, threads=1, tts_idle=0, tts_model='Alisa', mode=MODES[0],
                 **FRONTEND_DEFAULTS, frontend_threads=1, frontend_unload_with_tts=True,
-                stt=False, stt_threads=2, stt_idle=0,
+                stt=False, stt_threads=2, stt_idle=0, stt_prepack=False,
                 stt_model=STT_DEFAULT, stt_replacements=[], conversation=False,
+                conversation_gender="auto", conversation_pronoun="formal",
+                conversation_area_id="",
                 conversation_threads=2, conversation_idle=1, ha_url='', ha_token='',
                 ha_allowed_ip='')
 
 
 class SettingsError(ValueError):
     pass
+
+
+def agent_persona(cfg):
+    gender = cfg['conversation_gender']
+    if gender == 'auto':
+        # Fallback for unrecognised voices or unavailable Assist diagnostics.
+        gender = 'male' if cfg['tts'] and cfg['tts_model'] == 'GigaEdge · мужской' else 'female'
+    return gender, cfg['conversation_pronoun']
 
 
 def read(path):
@@ -77,19 +87,27 @@ def validate(value, *, legacy=False):
             out['stt_model'] = STT_ALIASES.get(out['stt_model'], out['stt_model'])
         for k in ('ha_url', 'ha_token', 'ha_allowed_ip'):
             if out[k] is None: out[k] = ''
-    for k in ('tts', 'stt', 'conversation', 'frontend_unload_with_tts', 'keep_models'):
+    for k in ('tts', 'stt', 'stt_prepack', 'conversation',
+              'frontend_unload_with_tts', 'keep_models'):
         boolean(out, k, DEFAULTS[k])
     for k in THREAD_FIELDS:
         integer(out, k, DEFAULTS[k], 1, MAX_THREADS)
     for k in ('tts_idle', 'stt_idle', 'conversation_idle'):
         integer(out, k, DEFAULTS[k], 0, 1440)
     for k, options in (('mode', MODES), ('tts_model', VOICES), ('stt_model', STT_MODELS),
-                       *PROVIDERS.items()):
+                       ('conversation_gender', ('auto', 'female', 'male')),
+                       ('conversation_pronoun', ('formal', 'informal')), *PROVIDERS.items()):
         if out[k] not in options:
             raise SettingsError(f'{k}: неизвестный вариант')
     for k in ('ha_url', 'ha_token', 'ha_allowed_ip'):
         if not isinstance(out[k], str) or len(out[k]) > 8192 or any(ord(c) < 32 or ord(c) == 127 for c in out[k]):
             raise SettingsError(f'{k}: недопустимое значение')
+    # Existing installations may start without a binding. Only interactive
+    # saves of an enabled agent require a selection from the live HA registry.
+    area = out['conversation_area_id']
+    if (not isinstance(area, str) or len(area) > 256 or area != area.strip()
+            or any(not c.isprintable() for c in area)):
+        raise SettingsError('Недопустимый идентификатор помещения')
     if out['ha_url']:
         try:
             url = urlsplit(out['ha_url'])
@@ -168,8 +186,8 @@ def load(path=None, *, supervisor_token=None):
     if CONFIG.exists():
         saved = read(CONFIG)
         if isinstance(saved, dict):
-            # Discard retired experimental switches without inferring an accent engine.
-            for field in ('frontend_yo', 'frontend_homographs', 'frontend_dictionary', 'frontend_stress',
+            # Discard retired experimental switches from saved profiles.
+            for field in ('conversation_room_cache', 'frontend_yo', 'frontend_homographs', 'frontend_dictionary', 'frontend_stress',
                           'frontend_homograph_rules', 'frontend_homograph_model', 'frontend_pulsar_rules'):
                 saved.pop(field, None)
         return effective(validate(saved))
@@ -204,6 +222,14 @@ def save(value, path=None):
     finally:
         Path(name).unlink(missing_ok=True)
     return value
+
+
+def forget_area(area_id, profile):
+    """Clear only the deleted binding, preserving the saved thread limits and services."""
+    saved = read(CONFIG)
+    if (saved.get('conversation_area_id') == area_id and
+            all(saved.get(k, '') == profile[k] for k in ('ha_url', 'ha_token'))):
+        save(dict(saved, conversation_area_id=''))
 
 
 def migrate_supervised(value, token):

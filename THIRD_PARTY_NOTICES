@@ -20,7 +20,7 @@ GNU AGPL-3.0-only, см. LICENSE. Это не лицензия на
   Это версия движка из Piper, НЕ установленная ревизия сборки русских таблиц.
 * mitrokun — модифицированные бинарные данные eSpeak NG, правила и форк
   wyoming_piper_accent/2.0+ (включая нормализаторы, омографы и ёфикацию):
-  https://github.com/mitrokun/espeak-ng-data/tree/ab44f0a28bf03191f33c5d25c7d53bf49de686b5
+  https://github.com/mitrokun/espeak-ng-data/tree/83aff7555db439a04ad6adbf807fcc796553ed02
   По сведениям автора проекта получено разрешение mitrokun на распространение
   его доработок. Это не общая лицензия на всё содержимое репозитория.
   Изменения в поставке: собственный user.txt, пустой внешний каталог голосов,
@@ -92,7 +92,10 @@ Pulsar TTS/STT — дополнительные компоненты распо�
   Включены отдельные собственные мосты VITS и function_calling. Рецепт
   нативной сборки приведён в scripts/build-gigaedge.sh. На Linux x86-64
   native/gigaedge/portable_cpu.py согласует проверку процессора в SDK
-  со сборкой ggml для SSE4.2 и POPCNT без AVX, FMA и BMI2.
+  с базовой сборкой ggml для SSE4.2 и POPCNT. Для x86-64-v3 добавлен
+  вариант с AVX2, FMA, F16C и BMI2. На ARM64 включена KleidiAI.
+  Для прогрева добавлено сохранение и восстановление сцены llama.cpp
+  в памяти. Изменения описаны в native/gigaedge/scene_cache.py.
   Уведомления SDK и зависимостей сохраняются в licenses/gigaedge/.
 * GigaEdge-Models и GigaEdge-LLM, оригинальные модели ai-sage.
   https://huggingface.co/ai-sage/GigaEdge-Models/tree/d73a095e41605a0c943b3058d37b63e62c77fb5f

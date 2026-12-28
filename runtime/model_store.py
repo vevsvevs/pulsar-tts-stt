@@ -192,7 +192,7 @@ def cache_size():
         if root.is_symlink():
             continue
         for path in root.rglob('*'):
-            if path.name.startswith('.'):
+            if path.name.startswith('.') or (root == edge.CACHE and path.parent == root / 'scenes'):
                 continue
             try:
                 info = path.lstat()
@@ -245,6 +245,8 @@ def cleanup(cfg, *, startup=False):
             for _, _, kind, opts in edge_options(cfg):
                 allowed[kind].update(edge.resources(kind, **opts)[2])
         if not edge.CACHE.is_symlink():
+            if not cfg['conversation'] and not keep:
+                prune(edge.CACHE / 'scenes', set())
             for kind, names in allowed.items():
                 root = edge.CACHE / kind
                 if startup and keep and root.is_dir() and not root.is_symlink():

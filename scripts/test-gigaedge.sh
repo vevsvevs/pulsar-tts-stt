@@ -35,10 +35,10 @@ rm -f "$state/pulsar-settings.json" "$state/options.json"
 if (( shared_status != 0 )); then
   echo "::error::Shared frontend tests failed (exit $shared_status); continuing independent GigaEdge checks"
 fi
-# Native bridges intentionally reject parent PID 1 (orphan protection).
-# Docker init ensures the directly invoked Python test has a normal PID,
-# just like the independently spawned model workers in the real application.
+# TTS still requires a parent other than PID 1. Conversation also supports
+# the gateway as container init and checks its exact PID.
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_agent_startup.py
+docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_integrated_agent.py
 docker run --rm --network none -v "$PWD/tests:/tests:ro" --entrypoint python "$image" /tests/test_voice_routing.py
 docker run --rm --network none -v "$PWD/tests:/tests:ro" --entrypoint python "$image" /tests/test_tts_stream.py
 docker run --init --rm --network none -e PATCHED=1 -e CHECK_VITS_POOL=1 -v "$PWD/tests:/tests:ro" --entrypoint python "$image" /tests/inspect_gigaedge.py

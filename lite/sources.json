@@ -1,14 +1,14 @@
 {
   "normalizer": {
-    "rev": "ab44f0a28bf03191f33c5d25c7d53bf49de686b5",
-    "sha": "d5e5fc459286db57d70fc7a6872a7dd1e53d8a24b3a6b552556034a21b0be6da"
+    "rev": "83aff7555db439a04ad6adbf807fcc796553ed02",
+    "sha": "71517ba054a209488447b02f075111daede20fcff346608d6afad8afba86de02"
   },
   "previous": {
     "version": "alisa-v1",
     "voice": "b5ffa3ed30a214784771e03abfa62130215eabab067995f2b5ef8dd218bc0a87",
     "normalizer": {
-      "rev": "ee2e19b3cd16cde72cab0e67b7c131adf74e05d5",
-      "sha": "921e00310def000771f57b67b1d2b4d9c0250b848e60b6c25984a60b4530435b"
+      "rev": "ab44f0a28bf03191f33c5d25c7d53bf49de686b5",
+      "sha": "d5e5fc459286db57d70fc7a6872a7dd1e53d8a24b3a6b552556034a21b0be6da"
     }
   },
   "piper": {

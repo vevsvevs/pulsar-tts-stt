@@ -136,6 +136,16 @@ def start(api, port=0):
             try:
                 while (message := recv()) is not None:
                     exposure, entries, devices, areas, states = api.documents()
+                    if message['type'] == 'ping':
+                        send({'id':message['id'],'type':'pong'})
+                        continue
+                    if message['type'] in ('subscribe_events','subscribe_entities','unsubscribe_events'):
+                        send({'id':message['id'],'type':'result','success':True,'result':None})
+                        if message['type'] == 'subscribe_entities':
+                            initial = {s['entity_id']: {'s':s['state'],'a':s['attributes']} for s in states
+                                       if s['entity_id'] in message['entity_ids']}
+                            send({'id':message['id'],'type':'event','event':{'a':initial}})
+                        continue
                     result = {'homeassistant/expose_entity/list': {'exposed_entities': exposure}, 'config/entity_registry/list': entries, 'config/device_registry/list': devices, 'config/area_registry/list': areas, 'get_states': states}[message['type']]
                     send({'id':message['id'],'type':'result','success':True,'result':result})
             except (OSError, KeyError, ValueError):

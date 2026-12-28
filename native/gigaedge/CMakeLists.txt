@@ -24,3 +24,5 @@ target_include_directories(pulsar-gigaedge-tts PRIVATE
 
 add_executable(pulsar-gigaedge-conversation conversation.cpp)
 target_link_libraries(pulsar-gigaedge-conversation PRIVATE giga_edge_runtime model_layout_lib mcp_http_module web_transport_curl_module)
+find_package(OpenSSL REQUIRED)
+target_link_libraries(llm_module PRIVATE OpenSSL::Crypto)

@@ -80,12 +80,21 @@ COPY lite/fix_ipa.py lite/
 RUN --network=none python lite/fix_ipa.py && python -W error::SyntaxWarning -c "import eng_to_ipa"
 ARG APT_FINGERPRINT
 RUN echo "$APT_FINGERPRINT" >/dev/null && apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends libcurl4 libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/* && dpkg-query -W -f='${binary:Package}\t${source:Package}\t${source:Version}\n' > debian-sources.tsv
+# Keep the compute libraries reusable across bridge/runtime-only changes.
+COPY --link build/gigaedge/llm/ /usr/local/lib/pulsar-llm/
+RUN --network=none cd /usr/local/lib/pulsar-llm && sha256sum -c SHA256SUMS
 COPY build/gigaedge/pulsar-gigaedge-tts build/gigaedge/pulsar-gigaedge-conversation /usr/local/bin/
 COPY build/gigaedge/licenses/ /usr/share/doc/pulsar-tts-stt/licenses/gigaedge/
 COPY build/gigaedge/SHA256SUMS /usr/share/doc/pulsar-tts-stt/gigaedge-SHA256SUMS
-RUN --network=none cd /usr/local/bin && sha256sum -c /usr/share/doc/pulsar-tts-stt/gigaedge-SHA256SUMS && \
+RUN --network=none set -eu; notices=/usr/share/doc/pulsar-tts-stt/licenses/gigaedge/share; \
+    test -s "$notices/llama.cpp/LICENSE"; \
+    if [ "$(uname -m)" = aarch64 ]; then \
+        test -s "$notices/kleidiai/LICENSE-Apache-2.0.txt"; \
+        test -s "$notices/kleidiai/LICENSE-BSD-3-Clause.txt"; \
+    fi; \
+    cd /usr/local/bin && sha256sum -c /usr/share/doc/pulsar-tts-stt/gigaedge-SHA256SUMS && \
     for name in pulsar-gigaedge-tts pulsar-gigaedge-conversation; do \
-       ldd "$name" | tee /tmp/gigaedge-ldd; ! grep -F "not found" /tmp/gigaedge-ldd; \
+       ldd "$name" | tee /tmp/gigaedge-ldd; if grep -F "not found" /tmp/gigaedge-ldd; then exit 1; fi; \
     done && rm /tmp/gigaedge-ldd
 COPY LICENSE THIRD_PARTY_NOTICES pulsar/Dockerfile ./
 COPY lite/ lite/

@@ -159,6 +159,52 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(data)['id'], result['id'])
         return result
 
+    async def test_area_list_auth_and_binding_to_address(self):
+        path = '/api/settings/areas'
+        for headers, status in [({}, b'401'), (self.credentials('stale'), b'403'),
+                                ({**self.credentials(), 'Sec-Fetch-Site':'cross-site'}, b'403')]:
+            header, _ = await self.request(path, 'POST', headers=headers, body={})
+            self.assertIn(status, header)
+        with patch.object(self.control.runtime, 'area_choices', create=True,
+                          return_value={'stable':'Кухня'}) as areas:
+            header, _ = await self.request(path,'POST',headers=self.credentials(),
+                                           body={'ha_url':'http://other.local'})
+            self.assertIn(b'400',header)
+            areas.assert_not_called()
+            header, data = await self.request(path,'POST',headers=self.credentials(),body={})
+            self.assertIn(b'200',header)
+            self.assertEqual(json.loads(data)['areas'], {'stable':'Кухня'})
+            self.assertNotIn(b'private-test-token',data)
+            self.assertEqual(areas.call_args.args[0]['ha_token'],'private-test-token')
+            self.assertFalse(self.config.exists())
+
+    async def test_area_required_and_rechecked_after_review(self):
+        body={'settings':{'conversation':True}}
+        for value in ['', None, 2, '  ']:
+            body['settings']['conversation_area_id']=value
+            header,_=await self.request('/api/settings','POST',headers=self.credentials(),body=body)
+            self.assertIn(b'400',header)
+        body['settings']['conversation_area_id']='stable'
+        with patch.object(self.control.runtime,'area_choices',create=True,return_value={}) as areas, \
+                patch.object(model_store,'plan',return_value=([],[dict(field='stt',name='STT')],{})) as plan:
+            result=await self.submit(body)
+            self.assertEqual(result['state'],'error')
+            plan.assert_not_called()
+            areas.return_value={'stable':'Кухня'}
+            result=await self.submit(body)
+            self.assertEqual(result['state'],'review')
+            areas.return_value={'another':'Кухня'}
+            result=await self.submit({'confirm':result['id']})
+            self.assertEqual(result['state'],'error')
+            self.assertFalse(self.config.exists())
+            areas.return_value={'stable':'Столовая'}
+            plan.return_value=([],[],{})
+            self.assertEqual((await self.submit(body))['state'],'done')
+            self.assertEqual(settings.load()['conversation_area_id'],'stable')
+            self.assertNotIn('Столовая',self.config.read_text())
+            areas.return_value={}
+            self.assertEqual((await self.submit(body))['state'],'error')
+
     async def test_unavailable_partial_then_download_failure(self):
         def probe(url, size):
             if 'istupakov' in url:

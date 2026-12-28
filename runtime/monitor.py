@@ -131,7 +131,7 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                     await reply('200 OK', snapshot(workers))
                 elif path in ('/', '/monitor', '/api/status'):
                     await reply('405 Method Not Allowed', {'error': 'Метод не поддерживается'}, allow='GET')
-                elif path in ('/api/settings', '/api/settings/progress') and control is not None:
+                elif path in ('/api/settings', '/api/settings/progress', '/api/settings/areas') and control is not None:
                     if not control.allowed(headers):
                         await reply('401 Unauthorized', {'error': 'Требуется ключ администратора'})
                         return
@@ -140,6 +140,8 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                             await reply('200 OK', control.result)
                         else:
                             await reply('405 Method Not Allowed', {'error': 'Метод не поддерживается'}, allow='GET')
+                    elif path == '/api/settings/areas' and method != 'POST':
+                        await reply('405 Method Not Allowed', {'error': 'Метод не поддерживается'}, allow='POST')
                     elif method == 'GET':
                         await reply('200 OK', control.view())
                     elif method == 'POST':
@@ -151,6 +153,10 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                             n = int(headers.get('content-length', ''))
                             if not 0 < n <= 1024 * 1024: raise ValueError()
                             body = json.loads(await reader.readexactly(n))
+                            if path == '/api/settings/areas':
+                                result = await control.areas(body, headers)
+                                await reply('200 OK', result)
+                                return
                             result = control.submit(body, headers)
                         except PermissionError:
                             await reply('403 Forbidden', {'error': 'Обновите страницу и повторите'})

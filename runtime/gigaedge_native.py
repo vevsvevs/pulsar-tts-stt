@@ -11,7 +11,8 @@ U32 = struct.Struct("<I")
 class Bridge:
     # Native diagnostic logs are suppressed in production. Test fixtures can opt in.
     diagnostics = False
-    def __init__(self, binary, args, ready, env=None):
+    def __init__(self, binary, args, ready, env=None, *, pass_fds=()):
+        self.pass_fds = pass_fds
         self.binary = str(binary)
         self.args = tuple(map(str, args))
         self.expected_ready = ready
@@ -27,7 +28,7 @@ class Bridge:
         self.process = await asyncio.create_subprocess_exec(
             self.binary, *self.args, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=None if self.diagnostics else asyncio.subprocess.DEVNULL,
-            env=self.env,
+            env=self.env, pass_fds=self.pass_fds,
         )
         try:
             await self.handshake()

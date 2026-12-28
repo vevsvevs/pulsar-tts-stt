@@ -61,7 +61,8 @@ async def stt(socket, argv):
             if first and self.model is not None:
                 mark_model_ready(socket)
 
-    engine = MeasuredEngine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []))
+    engine = MeasuredEngine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []),
+                            prepack=cfg.get('stt_prepack', False))
 
     class Base(AsyncEventHandler):
         async def handle_event(self, event):
