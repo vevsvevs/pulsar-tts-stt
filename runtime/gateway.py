@@ -25,6 +25,11 @@ def error(code, text=None):
     return Error(code=code, text=text or code).event()
 
 
+def _voice_log(stage, message):
+    if diagnostics.DETAIL:
+        diagnostics.emit(f'TTS · {stage} · {message}')
+
+
 def information(tts, stt, conversation=None):
     info = Info()
     if tts:
@@ -105,18 +110,22 @@ class VoiceRouter:
 
     async def prefetch(self, voice, *, recording=None):
         """Start the hinted family only. Actual requests retain routing priority."""
+        stage = 'запись' if recording is not None else 'диалог'
         family = next((self._family(k) for k, (name, _) in VOICES.items() if name == voice), None)
         if not family or self.lock.locked():
             # Never initiate a speculative SDK attach between two chunks of
             # an active utterance, even when it uses a different voice.
+            _voice_log(stage, 'синтез занят' if family else 'неизвестный голос')
             return
         worker = self.workers[family]
         if worker.pid or worker.active or worker.stopping or worker.closing:
+            _voice_log(stage, f'модель {family} уже загружена или занята')
             return
         started = time.monotonic()
         text = None
         if family == 'Alisa' and self.frontend:
             if self.starting_text:
+                _voice_log(stage, 'текстовый конвейер уже запускается')
                 return
             self.starting_text = True
             text = asyncio.create_task(self.frontend.warmup())
@@ -126,13 +135,16 @@ class VoiceRouter:
                 # Limit cold startup to two concurrent model loaders on small
                 # CPUs. Real TTS requests never have to wait for this gate.
                 if thread_limit() <= 2:
+                    _voice_log(stage, 'Alisa ждёт загрузки STT или обработки текста')
                     while recording.active and not text.done():
                         recording._capture_model_ready()
                         if recording.model_measured or recording.closing:
                             break
                         await asyncio.sleep(.035)
                     if worker.pid or worker.active or worker.closing or self.lock.locked():
+                        _voice_log(stage, 'Alisa уже загружена или занята')
                         return
+            _voice_log(stage, f'начало загрузки {family}')
             async with worker.connection(count_request=False, prefetch=True) as (reader, writer):
                 if family == 'Alisa':
                     async with asyncio.timeout(120):
@@ -500,12 +512,15 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
 
 
 class Gateway:
+    VOICE_RETRY_DELAY = .15
+
     def __init__(self, workers, info, conversation_peer=None):
         self.workers = workers
         self.info = info
         self.conversation_peer = conversation_peer
         self.clients = set()
         self.pending_voices = {}
+        self.recording = None
         self.voice_session = None
         self.paused = set()
         self.active = dict.fromkeys(('tts', 'stt', 'conversation'), 0)
@@ -517,9 +532,15 @@ class Gateway:
             await self.changed.wait_for(lambda: name not in self.paused)
             self.active[name] += 1
         try:
-            with diagnostics.request(name):
+            with diagnostics.request(name) as trace:
+                if name == 'stt':
+                    # A second transcribe invalidates both hints, even if it
+                    # finishes before the first lookup returns from HA.
+                    self.recording = trace if self.active[name] == 1 else None
                 yield
         finally:
+            if name == 'stt':
+                self.recording = None
             async with self.changed:
                 self.active[name] -= 1
                 self.changed.notify_all()
@@ -542,32 +563,60 @@ class Gateway:
         """None requests an STT lookup. Hints never choose the voice for a request."""
         router = self.workers.get('tts')
         session = self.voice_session
-        if not isinstance(router, VoiceRouter) or session is None or self.paused:
+        if not isinstance(router, VoiceRouter):
+            return
+        is_stt = voice is None and intent is None
+        stage = 'запись' if is_stt else 'диалог'
+        if session is None or self.paused:
+            _voice_log(stage, 'нет соединения с Assist' if session is None else 'смена настроек')
+            return
+        recording = self.recording if is_stt else None
+        if is_stt and recording is None:
+            _voice_log(stage, 'нет записи или одновременно идут несколько')
             return
         if all(w.pid or w.active for w in router.workers.values()):
             return
-        key = 'intent' if intent else voice
+        key = recording if is_stt else ('intent' if intent is not None else voice)
         if key in self.pending_voices:
             return
 
+        def current():
+            if self.paused or self.workers.get('tts') is not router or self.voice_session is not session:
+                _voice_log(stage, 'смена службы или настроек')
+                return False
+            if is_stt and (self.recording is not recording or recording.input_done is not None):
+                _voice_log(stage, 'запись завершена или пересеклась с другой')
+                return False
+            return True
+
+        async def lookup():
+            result = await asyncio.to_thread(session.lookup_voice, intent)
+            if not current():
+                return None
+            if is_stt and result.retry:
+                _voice_log(stage, result.reason + ' · повтор поиска')
+                await asyncio.sleep(self.VOICE_RETRY_DELAY)
+                if not current():
+                    return None
+                result = await asyncio.to_thread(session.lookup_voice)
+                if not current():
+                    return None
+            if not result.voice:
+                _voice_log(stage, 'пропуск · ' + result.reason)
+            return result.voice
+
         async def run():
             async with self.changed:
-                if (self.paused or self.workers.get('tts') is not router or
-                        self.voice_session is not session):
+                if not current():
                     return
                 self.active['tts'] += 1
             try:
-                selected = voice
-                if selected is None:
-                    _, selected = await asyncio.to_thread(session.resolve_voice, intent)
-                    if (self.voice_session is not session or self.paused or
-                            (not intent and self.active['stt'] > 1)):
-                        return
+                selected = voice if voice is not None else await lookup()
                 if selected:
-                    stt = self.workers.get('stt') if voice is None and not intent else None
+                    stt = self.workers.get('stt') if is_stt else None
                     await router.prefetch(selected, recording=stt)
             except Exception as exc:
-                diagnostics.emit('TTS · ранняя загрузка пропущена · ' + diagnostics.code(exc))
+                diagnostics.emit(f'TTS · {stage} · ранняя загрузка пропущена · ' + diagnostics.code(exc))
             finally:
                 async with self.changed:
                     self.active['tts'] -= 1
@@ -615,8 +664,7 @@ class Gateway:
                         diagnostics.current().failure = 'DISABLED'
                         await write_client(error(name + '_disabled'), writer)
                         continue
-                    if (name == 'stt' and self.voice_session is not None and
-                            self.active['stt'] == 1 and self.authorized(writer)):
+                    if name == 'stt' and self.voice_session is not None and self.authorized(writer):
                         self.hint_voice()
                     selected = worker
                     try:

@@ -54,6 +54,10 @@ class PreloadLookup(unittest.TestCase):
         elif req['type'] == SPARSE:
             self.requested = req['entity_ids']
             data = {key: self.entries.get(key) for key in self.requested}
+        elif req['type'] == 'config/entity_registry/list':
+            data = list(self.entries.values())
+        elif req['type'] == 'homeassistant/expose_entity/list':
+            data = {'exposed_entities': {}}
         elif req['type'] == DEBUG+'list':
             data = dict(pipeline_runs=[dict(timestamp=i, pipeline_run_id=k)
                                        for i, (k, (p, _)) in enumerate(self.runs.items())
@@ -228,6 +232,72 @@ class PreloadLookup(unittest.TestCase):
 
         self.api.recv = invalidate
         self.assertEqual(self.api.resolve_voice(), MISS)
+
+    def test_entity_update_refreshes_voice_before_next_intent(self):
+        api = self.api
+        api.registry_ids = {42: 'entity'}
+        api.registries.update(area=[], device=[])
+        self.assertEqual(api.resolve_voice(), ('male', VOICE))
+        self.assertFalse(api._needs_sync())
+        api._event(dict(id=42, event=dict(event_type='entity_registry_updated',
+                                         data=dict(action='update', entity_id='light.desk'))))
+        self.assertTrue(api._needs_sync())
+        api._sync()  # Background pump, before any conversation snapshot.
+        self.assertFalse(api._needs_sync())
+        self.assertEqual(api.registry_reads, 1)
+        self.assertEqual(api.resolve_voice(), ('male', VOICE))
+        self.assertNotIn(SPARSE, self.requests)
+
+    def test_recording_during_registry_refresh_uses_only_assist_entities(self):
+        self.api.registries.clear()
+        self.assertEqual(self.api.resolve_voice(), ('male', VOICE))
+        self.assertEqual(self.requested, [STT, TTS])
+        self.assertEqual(self.requests, [PIPELINES, SPARSE, DEBUG+'list', DEBUG+'get'])
+        self.assertNotIn('entity', self.api.registries)
+        self.entries[TTS]['config_entry_id'] = 'another_app'
+        result = self.api.lookup_voice()
+        self.assertIsNone(result.voice)
+        self.assertFalse(result.retry)
+
+    def test_registry_changes_during_targeted_lookup_discard_voice(self):
+        self.api.registries.clear()
+        self.api.registry_ids = {42: 'entity'}
+
+        def invalidate():
+            response = self.reply()
+            if self.requests[-1] == DEBUG+'get':
+                self.api._event(dict(id=42, event={}))
+            return response
+
+        self.api.recv = invalidate
+        result = self.api.lookup_voice()
+        self.assertIsNone(result.voice)
+        self.assertTrue(result.retry)
+
+    def test_busy_is_transient_but_conflict_and_denial_are_not(self):
+        with self.api.lock:
+            self.assertTrue(self.api.lookup_voice().retry)
+        self.runs['second'] = 'a', self.recording('a')
+        result = self.api.lookup_voice()
+        self.assertIsNone(result.voice)
+        self.assertFalse(result.retry)
+        self.api.recv = lambda: dict(id=self.api.serial, type='result', success=False)
+        result = self.api.lookup_voice()
+        self.assertIsNone(result.voice)
+        self.assertFalse(result.retry)
+
+    def test_two_full_histories_can_be_resolved_on_retry(self):
+        self.pipes['b'] = dict(self.pipes['a'], id='b')
+        self.runs.clear()
+        for index in range(19):
+            pid = 'ab'[index % 2]
+            self.runs[str(index)] = pid, self.recording(pid)+[event('run-end')]
+        self.runs['active'] = 'b', self.recording('b')
+        result = self.api.lookup_voice()
+        self.assertIsNone(result.voice)
+        self.assertTrue(result.retry)
+        self.assertEqual(self.requests.count(DEBUG+'get'), 12)
+        self.assertEqual(self.api.resolve_voice(), ('male', VOICE))
 
     def test_incomplete_search_never_preloads(self):
         # Two pipelines with individually valid, bounded debug histories.

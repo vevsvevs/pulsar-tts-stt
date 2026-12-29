@@ -4,6 +4,8 @@ import json
 import select
 import threading
 import time
+from typing import NamedTuple
+
 import diagnostics
 import ha_discovery
 
@@ -17,9 +19,17 @@ DEBUG = 'assist_pipeline/pipeline_debug/'
 VOICE_GENDER = {name: 'male' if speaker == 2 else 'female' for name, speaker in VOICES.values()}
 
 
+class VoiceLookup(NamedTuple):
+    """Per-attempt result. Reasons never include HA data or user input."""
+    gender: str | None = None
+    voice: str | None = None
+    reason: str = ''
+    retry: bool = False
+
+
 def pipeline_gender(context, agents, request, finished):
     """Compatibility for callers interested only in the live intent's gender."""
-    return _pipeline_voice(context, agents, set(), request, finished)[0]
+    return _pipeline_voice(context, agents, set(), request, finished).gender
 
 
 def _pipeline_voice(context, agents, local, request, finished, *, pipelines=None):
@@ -29,18 +39,20 @@ def _pipeline_voice(context, agents, local, request, finished, *, pipelines=None
     if recording:
         agents = {key for key in local if key.startswith('stt.')}
         if not any(key.startswith('tts.') for key in local):
-            return None, None
+            return VoiceLookup(reason='TTS не привязан к этой записи Wyoming')
     elif not isinstance(cid, str) or not cid:
-        return None, None
+        return VoiceLookup(reason='нет идентификатора диалога')
     if not agents:
-        return None, None
+        return VoiceLookup(reason='STT не привязан к этой записи Wyoming' if recording else 'нет агента')
     engine = 'stt_engine' if recording else 'conversation_engine'
     if pipelines is None:
         pipelines = request(PIPELINES)['pipelines']
     pipelines = {p['id']: p for p in pipelines
                  if p.get(engine) in agents}
-    if not pipelines or len(pipelines) > 16:
-        return None, None
+    if not pipelines:
+        return VoiceLookup(reason='нет подходящего ассистента')
+    if len(pipelines) > 16:
+        return VoiceLookup(reason='слишком много ассистентов')
     runs = []
     for pid in pipelines:
         for run in request(DEBUG+'list', pipeline_id=pid)['pipeline_runs']:
@@ -68,7 +80,7 @@ def _pipeline_voice(context, agents, local, request, finished, *, pipelines=None
                 continue
             if (start.get('pipeline') != pid or
                     (events['stt-start'] or {}).get('engine') != pipelines[pid][engine]):
-                return None, None
+                return VoiceLookup(reason='не совпадает источник записи')
         else:
             intent = events.get('intent-start') or {}
             if (start.get('pipeline') != pid or start.get('conversation_id') != cid or
@@ -77,18 +89,25 @@ def _pipeline_voice(context, agents, local, request, finished, *, pipelines=None
                     any(intent.get(k) != context.get(k) for k in ('device_id', 'satellite_id'))):
                 continue
         if match is not None:
-            return None, None
+            return VoiceLookup(reason='несколько активных запусков')
         match = pipelines[pid], start.get('tts_output')
     if not match:
-        return None, None
+        return VoiceLookup(reason='нет активного запуска' if complete else 'история проверена не полностью',
+                           retry=recording)
     pipe, output = match
     tts = pipe.get('tts_engine')
     voice = pipe.get('tts_voice')
     gender = VOICE_GENDER.get(voice) if tts else None
-    if (complete and gender and isinstance(output, dict) and output and
-            pipe[engine] in local and tts in local and tts.startswith('tts.')):
-        return gender, voice
-    return None if recording else gender, None
+    fallback = None if recording else gender
+    if not isinstance(output, dict) or not output:
+        return VoiceLookup(fallback, reason='нет аудиовыхода Assist')
+    if pipe[engine] not in local or tts not in local or not tts.startswith('tts.'):
+        return VoiceLookup(fallback, reason='разные службы Wyoming')
+    if not gender:
+        return VoiceLookup(reason='голос не задан или неизвестен')
+    if not complete:
+        return VoiceLookup(fallback, reason='история проверена не полностью', retry=recording)
+    return VoiceLookup(gender, voice)
 
 
 def _entry_id():
@@ -196,7 +215,7 @@ class VoiceSession(AssistCore):
 
     def _match_voice(self, context, entry, request):
         if context is not None or not entry:
-            return None, None
+            return VoiceLookup(reason='нет привязки Wyoming')
         pipelines = request(PIPELINES)['pipelines']
         # Only resolve the STT/TTS entities referenced by Assist. A second
         # active pipeline with local STT but external TTS still counts.
@@ -204,10 +223,10 @@ class VoiceSession(AssistCore):
                (('stt_engine', 'stt.'), ('tts_engine', 'tts.'))
                if isinstance(key := p.get(field), str) and key.startswith(prefix)}
         if not ids or len(ids) > 64:
-            return None, None
+            return VoiceLookup(reason='неподходящий список служб Assist')
         rows = request('config/entity_registry/get_entries', entity_ids=sorted(ids))
         if not isinstance(rows, dict) or rows.keys() != ids:
-            return None, None
+            return VoiceLookup(reason='неполный ответ реестра', retry=True)
         local = {key for key, row in rows.items()
                  if row and row.get('entity_id') == key
                  and row.get('platform') == 'wyoming' and not row.get('disabled_by')
@@ -216,14 +235,22 @@ class VoiceSession(AssistCore):
 
     def resolve_voice(self, context=None):
         """Find a preload hint during STT or an exact intent. Never route audio by it."""
+        result = self.lookup_voice(context)
+        if result.reason:
+            diagnostics.field('определение голоса', result.reason)
+        return result.gender, result.voice
+
+    def lookup_voice(self, context=None):
         # Optional admin diagnostics share the event stream and never authorise tools.
         deadline = time.monotonic() + .15
         if not self.lock.acquire(timeout=0 if context is None else .15):
-            return None, None
+            return VoiceLookup(reason='канал HA занят', retry=True)
         try:
             if not self.ws or self.stopped.is_set():
-                return None, None
+                return VoiceLookup(reason='нет соединения с HA', retry=not self.stopped.is_set())
             entry = _entry_id() if self.origin is None else None
+            if context is None and not entry:
+                return VoiceLookup(reason='нет привязки Wyoming')
             timeout = self.ws.gettimeout()
 
             def request(command, **args):
@@ -242,14 +269,17 @@ class VoiceSession(AssistCore):
                     raise
 
             try:
-                gender, voice = self._match_voice(context, entry, request)
-                if voice and (self.stopped.is_set() or entry != _entry_id() or
-                              time.monotonic() >= deadline):
-                    return None if context is None else gender, None
-                return gender, voice
+                result = self._match_voice(context, entry, request)
+                if result.voice:
+                    fallback = None if context is None else result.gender
+                    if self.stopped.is_set() or entry != _entry_id():
+                        return VoiceLookup(fallback, reason='привязка Wyoming изменилась')
+                    if time.monotonic() >= deadline:
+                        return VoiceLookup(fallback, reason='тайм-аут HA', retry=True)
+                return result
             except Exception as exc:
-                diagnostics.field('определение голоса', diagnostics.code(exc))
-                return None, None
+                code = diagnostics.code(exc)
+                return VoiceLookup(reason=code, retry=code in ('HA_TIMEOUT', 'TIMEOUT', 'DISCONNECTED'))
             finally:
                 if self.ws:
                     self.ws.settimeout(timeout)
@@ -374,23 +404,33 @@ class AssistSession(VoiceSession):
         return {k: v for k, v in values.items() if k == 'friendly_name' or k in ATTRIBUTES}
 
     def _needs_sync(self):
-        return not self.ws or 'area' not in self.registries
+        # Voice hints need entity ownership even when the agent is idle.
+        return not self.ws or 'area' not in self.registries or 'entity' not in self.registries
 
     def resolve_gender(self, context):
         return self.resolve_voice(context)[0]
 
     def _match_voice(self, context, entry, request):
         entries = self.registries.get('entity')
+        if context is None and entries is None:
+            # Recording can race the background refresh. Use the same targeted
+            # lookup as a standalone voice session, never a full catalog sync.
+            revision = self.revision['entity']
+            result = super()._match_voice(context, entry, request)
+            if result.voice and self.revision['entity'] != revision:
+                return VoiceLookup(reason='реестр изменился', retry=True)
+            return result
         wyoming = {e['entity_id']: e.get('config_entry_id') for e in entries or ()
                    if e.get('platform') == 'wyoming' and not e.get('disabled_by')
                    and isinstance(e.get('entity_id'), str)}
         agents = {key for key in wyoming if key.startswith('conversation.')}
         local = {key for key, value in wyoming.items() if entry and value == entry}
         cache = self.stt_finished if context is None else self.finished
-        gender, voice = _pipeline_voice(context, agents, local, request, cache)
-        if voice and self.registries.get('entity') is not entries:
-            return None if context is None else gender, None
-        return gender, voice
+        result = _pipeline_voice(context, agents, local, request, cache)
+        if result.voice and self.registries.get('entity') is not entries:
+            return VoiceLookup(None if context is None else result.gender,
+                               reason='реестр изменился', retry=True)
+        return result
 
     def _subscribe(self, ids):
         if self.tracked == ids:

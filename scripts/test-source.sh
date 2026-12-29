@@ -5,6 +5,7 @@ bash tests/dev-promotion.sh
 python3 -m unittest discover -s tests -p test_archive.py
 PYTHONPATH=runtime python3 tests/test_worker.py
 PYTHONPATH=runtime python3 tests/test_ha_assist.py
+PYTHONPATH=runtime python3 tests/test_preload_lookup.py
 PYTHONPATH=runtime python3 tests/test_shared_settings.py
 PYTHONPATH=runtime python3 tests/test_memory.py
 PYTHONPATH=runtime python3 tests/test_monitor_http.py

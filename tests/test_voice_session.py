@@ -9,9 +9,12 @@ from unittest.mock import AsyncMock, Mock, call, patch
 from wyoming.asr import Transcribe
 
 import live
+from assist_session import VoiceLookup
 
 
 VOICE = 'ru_RU-gigaedge-male'
+FOUND = VoiceLookup('male', VOICE)
+BUSY = VoiceLookup(reason='канал HA занят', retry=True)
 
 
 class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
@@ -121,11 +124,11 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         agent = self.gateway.workers['conversation']
         router = self.gateway.workers['tts']
         router.prefetch = AsyncMock()
-        agent.api.resolve_voice.return_value = ('male', VOICE)
+        agent.api.lookup_voice.return_value = FOUND
         intent = {'conversation_id': 'turn-1', 'device_id': 'device-1'}
         agent.hint_voice(intent=intent)
         await self.finish_hints()
-        agent.api.resolve_voice.assert_called_once_with(intent)
+        agent.api.lookup_voice.assert_called_once_with(intent)
         router.prefetch.assert_awaited_once_with(VOICE, recording=None)
         self.assertIsNone(agent.timer)
         self.assertIsNone(agent.pid)
@@ -141,47 +144,134 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('conversation', self.gateway.workers)
         self.full.assert_not_called()
         session = self.runtime.voice_session
-        session.resolve_voice.return_value = ('male', VOICE)
+        session.lookup_voice.return_value = FOUND
         router = self.gateway.workers['tts']
-        router.prefetch = AsyncMock()
         recording = self.gateway.workers['stt']
         event = Transcribe(language='ru').event()
         writer = Mock(wait_closed=AsyncMock())
+        observations = []
+
+        async def connect():
+            models = router.status()['models']
+            observations.append(({m['model_family']: m['state'] for m in models},
+                                 self.gateway.recording.input_done, self.gateway.active['stt']))
+            return None, None
+
+        async def hold_recording(*args):
+            await self.finish_hints()
+
         with patch('gateway.async_read_event', AsyncMock(side_effect=[event, None])), \
-                patch('gateway.proxy', new_callable=AsyncMock) as proxy:
+                patch.object(router.workers['GigaEdge'], '_connect', connect), \
+                patch('gateway.proxy', side_effect=hold_recording) as proxy:
             await self.gateway.handle(None, writer)
-        await self.finish_hints()
+        self.assertEqual(observations, [({'Alisa': 'unloaded', 'GigaEdge': 'loading'}, None, 1)])
         proxy.assert_awaited_once_with(recording, event, None, writer)
-        session.resolve_voice.assert_called_once_with(None)
-        router.prefetch.assert_awaited_once_with(VOICE, recording=recording)
+        session.lookup_voice.assert_called_once_with(None)
         self.assertEqual(self.gateway.active['conversation'], 0)
 
-    async def test_missed_lookup_does_not_guess_or_disable_next_hint(self):
+    async def test_only_transient_miss_retries_once_during_recording(self):
         await self.switch()
         router = self.gateway.workers['tts']
         router.prefetch = AsyncMock()
-        lookup = self.runtime.voice_session.resolve_voice
-        lookup.side_effect = [(None, None), TimeoutError(), ('male', VOICE)]
-        for _ in range(2):
-            self.gateway.hint_voice()
-            await self.finish_hints()
+        lookup = self.runtime.voice_session.lookup_voice
+        self.gateway.VOICE_RETRY_DELAY = 0
+        for results in ([VoiceLookup(reason='нет привязки Wyoming')], [BUSY, BUSY], [BUSY, FOUND]):
+            lookup.reset_mock()
+            lookup.side_effect = results
+            async with self.gateway.request('stt'):
+                self.gateway.hint_voice()
+                await self.finish_hints()
+                self.assertEqual(lookup.call_count, len(results))
+            if results[-1].voice:
+                router.prefetch.assert_awaited_once_with(VOICE, recording=self.gateway.workers['stt'])
+            else:
+                router.prefetch.assert_not_awaited()
+
+    async def test_diagnostics_report_miss_and_retry_without_ha_details(self):
+        await self.switch()
+        lookup = self.runtime.voice_session.lookup_voice
+        lookup.side_effect = [BUSY, VoiceLookup(reason='нет активного запуска'), ValueError('private')]
+        self.gateway.VOICE_RETRY_DELAY = 0
+        with patch('gateway.diagnostics.DETAIL', True), patch('gateway.diagnostics.emit') as log:
+            for _ in range(2):
+                async with self.gateway.request('stt'):
+                    self.gateway.hint_voice()
+                    await self.finish_hints()
+        lines = '\n'.join(c.args[0] for c in log.call_args_list)
+        self.assertIn('запись · канал HA занят · повтор поиска', lines)
+        self.assertIn('пропуск · нет активного запуска', lines)
+        self.assertIn('INVALID', lines)
+        self.assertNotIn('private', lines)
+
+    async def test_no_retry_after_audio_stop_or_overlapping_recording(self):
+        await self.switch()
+        lookup = self.runtime.voice_session.lookup_voice
+        router = self.gateway.workers['tts']
+        router.prefetch = AsyncMock()
+        for overlap in (False, True):
+            lookup.reset_mock()
+            lookup.side_effect = [BUSY, FOUND]
+            waiting, resume = asyncio.Event(), asyncio.Event()
+
+            async def delay(seconds):
+                waiting.set()
+                await resume.wait()
+
+            with patch('gateway.asyncio', wraps=asyncio) as clock:
+                clock.sleep = delay
+                async with self.gateway.request('stt'):
+                    self.gateway.hint_voice()
+                    await asyncio.wait_for(waiting.wait(), 2)
+                    if overlap:
+                        async with self.gateway.request('stt'):
+                            self.gateway.hint_voice()
+                    else:
+                        # The client has sent audio-stop, STT is still decoding.
+                        live.diagnostics.current().input_done = 1.
+                    resume.set()
+                    await self.finish_hints()
+            lookup.assert_called_once_with(None)
             router.prefetch.assert_not_awaited()
-        self.gateway.hint_voice()
-        await self.finish_hints()
-        router.prefetch.assert_awaited_once()
+
+    async def test_finished_lookup_cannot_preload_for_the_next_recording(self):
+        await self.switch()
+        lookup = self.runtime.voice_session.lookup_voice
+        router = self.gateway.workers['tts']
+        router.prefetch = AsyncMock()
+        started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def delayed(intent):
+            loop.call_soon_threadsafe(started.set)
+            release.wait(3)
+            return FOUND
+
+        lookup.side_effect = delayed
+        async with self.gateway.request('stt'):
+            self.gateway.hint_voice()
+            await asyncio.wait_for(started.wait(), 2)
+        async with self.gateway.request('stt'):
+            lookup.side_effect = None
+            lookup.return_value = VoiceLookup(reason='нет привязки Wyoming')
+            self.gateway.hint_voice()
+            release.set()
+            await self.finish_hints()
+        self.assertEqual(lookup.call_count, 2)
+        router.prefetch.assert_not_awaited()
 
     async def test_overlapping_recordings_skip_ambiguous_prefetch(self):
         await self.switch()
         router = self.gateway.workers['tts']
         router.prefetch = AsyncMock()
-        lookup = self.runtime.voice_session.resolve_voice
-        lookup.return_value = ('male', VOICE)
+        lookup = self.runtime.voice_session.lookup_voice
+        lookup.return_value = FOUND
         async with self.gateway.request('stt'):
             self.gateway.hint_voice()
             async with self.gateway.request('stt'):
                 self.gateway.hint_voice()
                 await self.finish_hints()
-        lookup.assert_called_once_with(None)
+        lookup.assert_not_called()
         router.prefetch.assert_not_awaited()
 
     async def test_late_hint_dropped_on_shutdown_or_session_change(self):
@@ -197,20 +287,21 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
             def lookup(intent):
                 loop.call_soon_threadsafe(started.set)
                 release.wait(3)
-                return 'male', VOICE
+                return FOUND
 
-            original.resolve_voice.side_effect = lookup
-            self.gateway.hint_voice()
-            try:
-                await asyncio.wait_for(started.wait(), 2)
-                if shutdown:
-                    await self.runtime.close()
-                    self.runtime = None
-                else:
-                    self.gateway.voice_session = Mock()
-            finally:
-                release.set()
-            await self.finish_hints()
+            original.lookup_voice.side_effect = lookup
+            async with self.gateway.request('stt'):
+                self.gateway.hint_voice()
+                try:
+                    await asyncio.wait_for(started.wait(), 2)
+                    if shutdown:
+                        await self.runtime.close()
+                        self.runtime = None
+                    else:
+                        self.gateway.voice_session = Mock()
+                finally:
+                    release.set()
+                await self.finish_hints()
             router.prefetch.assert_not_awaited()
             if not shutdown:
                 self.gateway.voice_session = original
