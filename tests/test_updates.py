@@ -94,15 +94,35 @@ class Updates(unittest.TestCase):
         current = json.loads(Path("lite/debian-packages.json").read_text())
         self.assertEqual(update_scan.debian_changes(current, current), [])
 
-    def test_debian_details_stay_in_report_across_dev_rebuilds(self):
-        release = "## 1.1.2\n\n- Stable\n"
-        detail = ["Debian · patchelf — нет в плане apt → 1", "Debian · clang-19 (arm64) — 1 → 2"]
-        changes = ["numpy — 2.5.5 → 2.6.0", *detail]
-        notes = update_scan.changelog(release, "1.1.3", changes, stable="1.1.2", pending="- Dev")
-        self.assertEqual(changes[1:], detail)
-        self.assertEqual(notes, "## 1.1.3\n\n- Dev\n- numpy — 2.5.5 → 2.6.0\n"
-                         "- Обновлён список системных пакетов Debian для сборки приложения.\n\n" + release)
-        self.assertEqual(update_scan.changelog(notes, "1.1.3", detail, stable="1.1.2"), notes)
+    def test_debian_only_triggers_build_and_keeps_details_in_report(self):
+        root = Path.cwd()
+        with tempfile.TemporaryDirectory() as work, contextlib.chdir(work), \
+                patch.object(update_scan, "scan", return_value=[]), \
+                patch.dict(os.environ, SCAN_UPSTREAM="true", UPDATE_SCOPE="base", FORCE_PATCH="false",
+                           PREVIOUS_VERSION="1.1.2", TARGET_VERSION="1.1.3",
+                           GITHUB_STEP_SUMMARY="summary", GITHUB_OUTPUT="output"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            Path("lite").mkdir()
+            Path("pulsar").mkdir()
+            for name in ("sources.json", "update_sources.json"):
+                shutil.copyfile(root/"lite"/name, Path("lite")/name)
+            base = json.loads(Path("lite/update_sources.json").read_text())["python_base"]
+            for arch in ("amd64", "arm64"):
+                folder = Path("inventory", arch)
+                folder.mkdir(parents=True)
+                (folder/"base.txt").write_text(base["tag"]+"@"+base["digest"])
+                (folder/"packages.json").write_text(json.dumps([f"Inst libfoo (1.0 Debian [{arch}])"]))
+            Path("pulsar/repository.md").write_text("ghcr.io/vevsvevs/pulsar-tts-stt:1.1.3\n")
+            Path("config.yaml").write_text('version: "1.1.3"\n')
+            log = Path("CHANGELOG.md")
+            current = "## 1.1.3\n\n- Dev\n\n## 1.1.2\n\n- Stable\n"
+            log.write_text(current)
+            runpy.run_path(str(root / "lite/watch.py"))
+            self.assertIn("errors=false", Path("output").read_text())
+            self.assertIn("changed=true", Path("output").read_text())
+            self.assertIn("libfoo", Path("lite/debian-packages.json").read_text())
+            self.assertIn("Debian · libfoo", Path("report.md").read_text())
+            self.assertEqual(log.read_text(), current)
 
     def test_yanked_python_and_universal(self):
         bad=wheel("demo","x86_64",yanked=True)

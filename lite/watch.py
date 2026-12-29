@@ -201,6 +201,8 @@ except Exception as exc:
 # even if the Python base image or model pins are unchanged.
 inventory = Path("inventory")
 apt_path = Path("lite/debian-packages.json")
+# Package changes trigger a build and appear only in the workflow report.
+debian = []
 if os.getenv("SCAN_UPSTREAM", "true") == "true" and inventory.exists() and scope in ("all","base"):
     base = json.loads(Path("lite/update_sources.json").read_text())["python_base"]
     for arch in ("amd64", "arm64"):
@@ -212,25 +214,24 @@ if os.getenv("SCAN_UPSTREAM", "true") == "true" and inventory.exists() and scope
     debian = debian_changes(previous, new)
     if debian:
         apt_path.write_text(json.dumps(new, sort_keys=True, indent=2)+"\n")
-        changes.extend(debian)
     reports.append("- Debian: проверены кандидаты apt на AMD64 и ARM64")
 Path("export-plan.json").write_text(json.dumps(generations)+"\n")
 
 cfg = Path("config.yaml")
 pending = Path("pulsar/next.md")
 draft = pending.read_text().strip() if pending.is_file() else ""
-changed = bool(changes or draft) or os.getenv("FORCE_PATCH") == "true"
+changed = bool(changes or debian or draft) or os.getenv("FORCE_PATCH") == "true"
 if changed:
     pending.unlink(missing_ok=True)
     if bundle["normalizer"] != pins["normalizer"] or any(x.startswith("Alisa ") for x in changes):
         pins["previous"] = bundle
     root.write_text(json.dumps(pins, indent=2) + "\n")
     log = Path("CHANGELOG.md")
-    if changes or draft:
+    if changes or debian or draft:
         reports.append("\n### Изменения в сборке\n")
         if draft:
             reports.append(draft)
-        reports.extend("- " + item for item in changes)
+        reports.extend("- " + item for item in changes + debian)
     version = re.search(r'^version: "([0-9.]+)"', cfg.read_text(), re.MULTILINE)[1]
     nums = version.split(".")
     new = os.getenv("TARGET_VERSION") or ".".join(nums[:2] + [str(1 + int(nums[2] if len(nums) > 2 else 0))])
