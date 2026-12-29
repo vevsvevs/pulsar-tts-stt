@@ -119,6 +119,8 @@ class Engine:
                 async with asyncio.timeout(240):
                     for utterance in utterances:
                         started = time.monotonic()
+                        if isinstance(stats, dict) and not stats.get('first'):
+                            stats['synth_started'] = started
                         before_segment = total
                         sending = 0.
                         stage = "send"

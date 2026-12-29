@@ -99,8 +99,8 @@ function modelView(title,conversation){
     if(conversation){
       text(cache,units(m.scene_bytes));
       const w=m.warmup;
-      text(warm,w?.state==='complete'?seconds(w.seconds):phases[w?.state]);
-      warm.className=['error','partial'].includes(w?.state)?'attention':'';
+      text(warm,w?.seconds!=null?seconds(w.seconds):phases[w?.state]);
+      warm.className=w?.seconds==null && ['error','partial'].includes(w?.state)?'attention':'';
     }
     text(active,m.active);
     text(requests,m.requests==null && m.failures==null?dash:(m.requests??dash)+' / '+(m.failures??dash));

@@ -475,8 +475,12 @@ class Adapter:
         self.generation += 1
         self.context = {}
 
+    def _snapshot(self):
+        with diagnostics.ha_wait(self.api):
+            return self.api.snapshot()
+
     def tools(self):
-        rows = self.api.snapshot()
+        rows = self._snapshot()
         return [schema(READ, TARGET), *(schema(n, {**TARGET, **extra}) for n, (extra, _) in TOOLS.items()),
                 *(schema('script__' + r['id'].split('.')[1], {}, r['name']) for r in rows if r['domain'] == 'script')]
 
@@ -486,7 +490,7 @@ class Adapter:
         if name == READ:
             if set(args) - TARGET.keys():
                 raise ValueError('Unknown read arguments')
-            rows = targets(self.api.snapshot(), args)
+            rows = targets(self._snapshot(), args)
             if args and not rows:
                 raise ValueError('No matching exposed entities')
             return {'result': context_text(rows)}
@@ -504,7 +508,8 @@ class Adapter:
             trace = diagnostics.current()
             start = time.monotonic()
             try:
-                return self.api.intent(intent, slots, context)
+                with diagnostics.ha_wait(self.api):
+                    return self.api.intent(intent, slots, context)
             except Exception as exc:
                 if trace:
                     trace.fields['действие HA'] = diagnostics.code(exc)
@@ -513,7 +518,7 @@ class Adapter:
                 if trace:
                     trace.add('выполнение HA', time.monotonic()-start)
 
-        rows = self.api.snapshot()  # refresh exposure immediately before every write
+        rows = self._snapshot()  # refresh exposure immediately before every write
         if isinstance(name, str) and name.startswith('script__'):
             matches = [r for r in rows if r['domain'] == 'script' and name == 'script__' + r['id'].split('.')[1]]
             if args or len(matches) != 1:
@@ -564,7 +569,7 @@ class Adapter:
         if method == 'resources/templates/list':
             return {'resourceTemplates': []}
         if method == 'resources/read' and params.get('uri') == URI:
-            return {'contents': [{'uri': URI, 'mimeType': 'text/plain', 'text': context_text(self.api.snapshot())}]}
+            return {'contents': [{'uri': URI, 'mimeType': 'text/plain', 'text': context_text(self._snapshot())}]}
         if method == 'tools/call':
             trace = self.trace
             start = time.monotonic()

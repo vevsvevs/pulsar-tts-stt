@@ -36,6 +36,7 @@ class ConversationWorker(Worker):
         self.backend = Backend(model, threads, api=self.api, persona=persona)
         self.preload = None
         self.warmup_status = dict(state='pending', done=0, total=0, seconds=None)
+        self._initial_kv = 0.
         self.room = self.layout = None
         self.hits = self.saves = self.waiting = 0
 
@@ -93,7 +94,15 @@ class ConversationWorker(Worker):
         keys = {(room, gender) for room in allowed for gender in genders}
         if self.last_key not in keys:
             self.last_key = None
-        await self.scenes.index(layout, keys)
+        with diagnostics.model_phase('индекс KV') as phase:
+            await self.scenes.index(layout, keys)
+        # A new plan supersedes any unfinished one. The first completed
+        # measurement belongs to this worker, even after a catalog refresh.
+        if self.warmup_status['seconds'] is None:
+            if self.layout != layout or self.plan != plan:
+                self._initial_kv = 0.
+            if self.scenes.generation:
+                self._initial_kv += phase.seconds
         self.layout, self.plan, self.areas = layout, plan, areas
         self.warmup_status.update(total=len(plan))
         self._progress()
@@ -103,24 +112,38 @@ class ConversationWorker(Worker):
         self.warmup_status['done'] = done
         return done
 
+    def _complete(self):
+        self.warmup_status['state'] = 'complete'
+        if self.warmup_status['seconds'] is None:
+            self.warmup_status['seconds'] = round(self._initial_kv, 2)
+            diagnostics.field('первичный прогрев', diagnostics.duration(self._initial_kv))
+
     async def _open(self):
         self.started = time.monotonic()
-        with diagnostics.phase('загрузка LLM', 180):
+        with diagnostics.model_phase('загрузка LLM', 180, api=self.api) as phase:
             await self.backend.open()
         self.process = self.backend.bridge.process
-        self.last_load = time.monotonic() - self.started
+        self.last_load = phase.seconds
         diagnostics.emit(f'LLM загружена за {self.last_load:.3f} с')
         self.room = self.gender = None
 
-    async def _prepare(self, key, rows):
+    async def _prepare(self, key, rows, *, background=False):
         room, gender = key
         self.backend.persona = (gender, self.pronoun)
         if not self.pid:
             await self._open()
         if (self.room, self.gender) != key and (rows or self.gender is not None):
             indexed = key in self.scenes.sizes
-            with diagnostics.phase('подготовка KV'):
+            with diagnostics.model_phase('подготовка KV', api=self.api) as phase:
                 result = await self.scenes.warm(self.backend, key)
+            if self.warmup_status['seconds'] is None and key in self.plan:
+                # A request can fill a missing snapshot or finish a resident
+                # startup after HA recovers. Exclude ordinary request hits.
+                restored = result == 1 and (background or (
+                    not self.idle and not self.warming and
+                    all(k in self.scenes.sizes for k in self.plan)))
+                if result == 2 or restored:
+                    self._initial_kv += phase.seconds
             state = {0: 'ошибка прогрева', 1: 'с диска', 2: 'пересоздан' if indexed else 'создан',
                      3: 'без сохранения'}[result]
             diagnostics.field('KV', state)
@@ -139,7 +162,7 @@ class ConversationWorker(Worker):
 
     async def _warm_one(self, key, rows):
         try:
-            await self._prepare(key, rows)
+            await self._prepare(key, rows, background=True)
         except BaseException:
             await self._stop()
             raise
@@ -160,9 +183,8 @@ class ConversationWorker(Worker):
                     trace.warnings.append('прогрев не завершён')
 
     async def _prefill(self):
-        started = time.monotonic()
         progress = self.warmup_status
-        progress.update(state='running', seconds=None)
+        progress['state'] = 'running'
         attempted = set()
         try:
             while not self.closing:
@@ -170,7 +192,11 @@ class ConversationWorker(Worker):
                 # dialogue to work on another room, even on a short idle timer.
                 await asyncio.sleep(0)
                 delay = 0
+                queued = time.monotonic()
                 async with self.lock:
+                    trace = diagnostics.current()
+                    if trace:
+                        trace.add('ожидание запроса', time.monotonic() - queued)
                     if self.closing or self.waiting:
                         continue
                     with diagnostics.phase('каталог HA'):
@@ -188,7 +214,7 @@ class ConversationWorker(Worker):
                         if self.idle and not self.requests and not self.waiting:
                             await self._stop('завершён начальный прогрев')
                         if self._progress() == len(self.plan):
-                            progress['state'] = 'complete'
+                            self._complete()
                         else:
                             progress['state'] = 'partial' if progress['done'] else 'error'
                         return
@@ -199,14 +225,14 @@ class ConversationWorker(Worker):
                         await self._warm_one(pending, rows)
                         self._progress()
                 if delay > 0:
-                    await asyncio.sleep(delay)
+                    with diagnostics.phase('окно диалога'):
+                        await asyncio.sleep(delay)
         except Exception as exc:
             progress['state'] = 'partial' if progress['done'] else 'error'
             diagnostics.failure(exc)
             LOG.warning('Pulsar Conversation · прогрев недоступен (%s), повтор при обращении',
                         type(exc).__name__)
         finally:
-            progress['seconds'] = round(time.monotonic() - started, 2)
             self.warming = False
             if not self.closing:
                 self._schedule(preserve=True)
@@ -256,8 +282,8 @@ class ConversationWorker(Worker):
                     if self._progress() < len(self.plan):
                         self._resume()
                     elif not self.warming:
-                        self.warmup_status['state'] = 'complete'
-                    with diagnostics.phase('ответ LLM'):
+                        self._complete()
+                    with diagnostics.model_phase('ответ LLM', api=self.api):
                         return await self.backend.ask(text, context, room=room)
                 except BaseException:
                     self.failures += 1
@@ -275,7 +301,8 @@ class ConversationWorker(Worker):
         self.stopping = True
         self.ready = False
         try:
-            await self.backend.close()
+            with diagnostics.phase('выгрузка LLM'):
+                await self.backend.close()
         finally:
             self.process = self.room = self.gender = None
             self.stopping = False

@@ -9,12 +9,13 @@ def ready_path(socket):
     return Path(str(socket) + ".model-ready")
 
 
-def mark_model_ready(socket):
+def mark_model_ready(socket, started):
+    ready = time.monotonic()
     marker = ready_path(socket)
     temp = marker.with_suffix(".tmp")
     try:
         # PID and monotonic clock prevent an old worker's marker being reused.
-        temp.write_text(f"{os.getpid()} {time.monotonic():.9f}", encoding="ascii")
+        temp.write_text(f"{os.getpid()} {started} {ready}", encoding="ascii")
         temp.replace(marker)
     except OSError:
         # Monitoring must not prevent speech.

@@ -6,6 +6,7 @@ import asyncio
 import re
 import signal
 import sys
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -94,8 +95,9 @@ def main(engine=None, uri="tcp://0.0.0.0:10200", prepared=False):
         def observed_load(*args, **kwargs):
             if cfg.get('frontend_profile') == 'silero':
                 kwargs['espeak_data_dir'] = '/opt/mitrokun/espeak-ng-data'
+            started = time.monotonic()
             result = alisa_voice(piper_handler.PiperVoice, load_voice, *args, **kwargs)
-            mark_model_ready(uri[len("unix://"):])
+            mark_model_ready(uri[len("unix://"):], started)
             return result
         piper_handler.PiperVoice.load = staticmethod(observed_load)
 
@@ -116,6 +118,8 @@ def main(engine=None, uri="tcp://0.0.0.0:10200", prepared=False):
             return await super()._process_and_synthesize(sentence, synthesize_obj)
 
         async def _handle_synthesize(self, synthesize, *args, **kwargs):
+            # A leading pause emits PCM too, but never invokes the voice model.
+            self._pulsar_alisa_speech = kwargs.get("break_type") is None
             # Opt-in and used only with public test phrases in the isolated CI.
             if os.getenv("PULSAR_EXPERIMENT_TRACE") == "1" and kwargs.get("break_type") is None:
                 with open("/tmp/pulsar-frontend-trace.jsonl", "a", encoding="utf-8") as trace:

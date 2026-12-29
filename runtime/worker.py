@@ -40,16 +40,18 @@ class Worker:
         self.ha_env = dict(ha_env or {}) if name == "conversation" else {}
         self.process = None
         self.lock = asyncio.Lock()
+        # All leases prevent unloading. Only public ones count as requests.
         self.active = 0
+        self.background = 0
         self.timer = None
         self.trim_timer = None
         self.last_trim = None
         self.deadline = None
         self.idle_since = None
         self.started = None
+        self.connected_at = None
         self.last_load = None
         self.model_measured = False
-        self.preloading_stt = False
         self.prefetched = False
         self.requests = 0
         self.failures = 0
@@ -126,13 +128,23 @@ class Worker:
         if not self.lazy_model or self.model_measured or not self.started or not self.process:
             return
         try:
-            pid, ready = ready_path(self.socket).read_text(encoding="ascii").split()
-            ready = float(ready)
-            if int(pid) == self.process.pid and self.started <= ready <= time.monotonic():
-                self.last_load = ready - self.started
-                self.model_measured = True
+            pid, start, ready = ready_path(self.socket).read_text(encoding="ascii").split()
+            start, ready = float(start), float(ready)
+            if int(pid) != self.process.pid or not self.started <= start <= ready <= time.monotonic():
+                return
         except (OSError, ValueError):
-            pass
+            return
+        # Lazy workers may sit on an open socket waiting for audio or text.
+        # This is a process event, even when the monitor reads the marker first.
+        self.last_load = ready - start
+        self.model_measured = True
+        if diagnostics.DETAIL:
+            lines = []
+            if self.connected_at is not None:
+                lines.append('От подключения до начала загрузки  ' +
+                             diagnostics.ms(max(0., start - self.connected_at)))
+            lines.append('Загрузка модели  ' + diagnostics.ms(self.last_load))
+            diagnostics.block('STT' if self.name == 'stt' else 'Alisa', lines)
 
     async def _stop(self, reason='простой'):
         self._capture_model_ready()
@@ -157,7 +169,7 @@ class Worker:
         self.socket.unlink(missing_ok=True)
         ready_path(self.socket).unlink(missing_ok=True)
         self.model_measured = False
-        self.started = None
+        self.started = self.connected_at = None
         if proc is not None and self.on_stopped is not None:
             self.on_stopped()
 
@@ -200,9 +212,11 @@ class Worker:
                 await asyncio.sleep(.05)
                 continue
             if not self.ready:
-                diagnostics.field(self.name + ' запуск', f'{time.monotonic()-self.started:.3f} с')
+                self.connected_at = time.monotonic()
+                startup = self.connected_at - self.started
+                diagnostics.field(self.name + ' запуск', f'{startup:.3f} с')
                 if not self.lazy_model:
-                    self.last_load = time.monotonic() - self.started
+                    self.last_load = startup
                     self.model_measured = True
                 self.ready = True
                 if self.name == 'frontend':
@@ -212,10 +226,15 @@ class Worker:
         await self._stop('истекло время запуска')
         raise TimeoutError(f'{self.name}: worker startup timeout')
 
+    def _release(self, count_request):
+        if not count_request:
+            self.background -= 1
+        self.active -= 1
+        self._schedule()
+
     @asynccontextmanager
     async def connection(self, *, count_request=True, prefetch=False):
         writer = None
-        stt_probe = self.name == 'stt' and not count_request
         queued = time.monotonic()
         async with self.lock:
             trace = diagnostics.current()
@@ -223,40 +242,39 @@ class Worker:
                 trace.add(self.name + ' очередь', time.monotonic() - queued)
             self._cancel_timer()
             self.active += 1
-            if stt_probe:
-                self.preloading_stt = True
             if count_request:
                 self.prefetched = False
                 self.requests += 1
-            elif prefetch and not self.pid:
-                self.prefetched = True
+            else:
+                self.background += 1
+                if prefetch and not self.pid:
+                    self.prefetched = True
             try:
                 with diagnostics.phase(self.name + ' подключение', self.startup_timeout):
                     reader, writer = await self._connect()
             except BaseException:
-                if stt_probe:
-                    self.preloading_stt = False
-                self.active -= 1
-                self.failures += 1
-                self._schedule()
+                if count_request:
+                    self.failures += 1
+                self._release(count_request)
                 raise
         try:
             yield reader, writer
         except ClientDisconnected:
             raise
         except Exception:
-            self.failures += 1
+            if count_request:
+                self.failures += 1
             raise
         finally:
-            if writer:
-                writer.close()
-                with contextlib.suppress(OSError):
-                    await writer.wait_closed()
-            async with self.lock:
-                if stt_probe:
-                    self.preloading_stt = False
-                self.active -= 1
-                self._schedule()
+            try:
+                if writer:
+                    writer.close()
+                    with contextlib.suppress(OSError):
+                        await writer.wait_closed()
+            finally:
+                async with self.lock:
+                    self._capture_model_ready()
+                    self._release(count_request)
 
     async def preload_stt(self):
         from wyoming.event import Event, async_read_event, async_write_event
@@ -295,16 +313,17 @@ class Worker:
     def status(self):
         self._capture_model_ready()
         pid = self.pid
+        active = self.active - self.background
         if not pid:
             state = 'unloaded' if not self.active else 'loading'
         elif self.stopping:
             state = 'unloading'
-        elif not self.ready or (self.preloading_stt and not self.model_measured):
+        elif not self.ready or (self.background and not self.model_measured):
             state = 'loading'
         else:
-            state = 'active' if self.active else 'idle'
+            state = 'active' if active else 'idle'
         return dict(name=self.name, label=self.label, state=state, pid=pid,
-                    active=max(0, self.active - int(self.preloading_stt)), requests=self.requests, failures=self.failures,
+                    active=active, requests=self.requests, failures=self.failures,
                     idle_seconds=self.idle,
                     unload_in=max(0, round(self.deadline - time.monotonic())) if self.deadline else None,
                     startup_seconds=round(self.last_load, 2) if self.last_load is not None else None)

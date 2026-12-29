@@ -10,6 +10,40 @@ from worker import Worker
 
 
 class TimerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_background_leases_protect_worker_but_do_not_count_as_requests(self):
+        for name in ('tts', 'stt'):
+            worker = Worker(name, name, '.', 60)
+            worker.process = Mock(pid=42, returncode=None)
+            worker.ready = True
+            worker._connect = AsyncMock(return_value=(object(), Mock(wait_closed=AsyncMock())))
+            async with worker.connection(count_request=False, prefetch=name == 'tts'):
+                self.assertEqual(worker.status()['active'], 0)
+                self.assertEqual(worker.status()['state'], 'loading')
+                self.assertEqual(worker.requests, 0)
+                with self.assertRaises(RuntimeError):
+                    await worker.unload()
+                async with worker.connection():
+                    self.assertEqual(worker.status()['active'], 1)
+                    self.assertEqual(worker.requests, 1)
+                self.assertEqual(worker.status()['active'], 0)
+                self.assertIsNone(worker.timer)
+            self.assertIsNotNone(worker.timer)
+            worker._cancel_timer()
+
+    async def test_only_user_failures_increment_request_errors(self):
+        for name in ('tts', 'stt'):
+            for connect_error in (True, False):
+                worker = Worker(name, name, '.', 0)
+                worker._connect = AsyncMock(return_value=(object(), Mock(wait_closed=AsyncMock())))
+                if connect_error:
+                    worker._connect.side_effect = TimeoutError()
+                for public in (False, True):
+                    with self.assertRaises(TimeoutError):
+                        async with worker.connection(count_request=public):
+                            raise TimeoutError()
+                    self.assertEqual((worker.active, worker.status()['active']), (0, 0))
+                    self.assertEqual((worker.requests, worker.failures), (int(public), int(public)))
+
     async def test_idle_lease_and_cancel(self):
         with tempfile.TemporaryDirectory() as root:
             worker = Worker('tts', 'Alisa', root, .03)

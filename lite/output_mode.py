@@ -97,6 +97,11 @@ def activate(mode, threads=1, *, private=False):
                 if AudioStop.is_type(event.type):
                     event.data = dict(event.data or {}, _pulsar_stats=stats)
         await send(self, event)
+        # Piper opens the audio stream after voice loading and its warm-up,
+        # immediately before processing the first sentence. GigaEdge opens
+        # it before receiving text and timestamps the SDK call separately.
+        if private and AudioStart.is_type(event.type) and getattr(self, '_pulsar_alisa_speech', False):
+            self._pulsar_audio['synth_started'] = time.monotonic()
 
     AsyncEventHandler.write_event = write_event
     print(f"Активный режим звука [{mode}]")

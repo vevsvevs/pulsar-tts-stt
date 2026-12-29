@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from unittest.mock import Mock, patch
 
+import diagnostics
 from ha_assist import (Adapter, AssistCore, LocalAdapter, READ, catalog, context_text, check_private_port, source_room,
                        allowed_peer, connection_settings, default_gateways, endpoint, peer_allowed, ConnectionNotConfigured)
 
@@ -71,6 +72,44 @@ class Permissions(unittest.TestCase):
         self.assertTrue(result['isError'])
         self.assertNotIn('secret token', str(result))
 
+    def test_model_time_excludes_catalog_and_intent_even_when_ha_fails(self):
+        with patch.object(diagnostics, 'time') as clock:
+            clock.monotonic.return_value = 100.
+
+            def snapshot():
+                clock.monotonic.return_value += 3
+                return catalog(*self.data)
+
+            def intent(*args):
+                clock.monotonic.return_value += 5
+                raise TimeoutError()
+
+            self.api.snapshot.side_effect = snapshot
+            self.api.intent.side_effect = intent
+            with diagnostics.model_phase('ответ LLM', api=self.api) as elapsed:
+                clock.monotonic.return_value += .5
+                result = self.adapter.dispatch('tools/call', {
+                    'name': 'intent__HassTurnOn', 'arguments': {'name':'allowed','domain':['light']}})
+                clock.monotonic.return_value += .25
+            self.assertTrue(result['isError'])
+            self.api.intent.assert_called_once()
+            self.assertEqual(elapsed.seconds, .75)
+            self.assertIsNone(self.api.model_timer)
+
+    def test_overlapping_ha_waits_count_once_and_stop_on_timeout(self):
+        with patch.object(diagnostics, 'time') as clock:
+            clock.monotonic.return_value = 10.
+            with self.assertRaises(TimeoutError), diagnostics.model_phase('подготовка KV', api=self.api) as elapsed:
+                clock.monotonic.return_value = 11.
+                with diagnostics.ha_wait(self.api):
+                    clock.monotonic.return_value = 12.
+                    with diagnostics.ha_wait(self.api):
+                        clock.monotonic.return_value = 14.
+                clock.monotonic.return_value = 15.
+                raise TimeoutError()
+            self.assertEqual(elapsed.seconds, 2.)
+            self.assertIsNone(self.api.model_timer)
+
     def test_internal_http(self):
         server = LocalAdapter(self.api)
         try:
@@ -80,8 +119,10 @@ class Permissions(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as err:
                 post('wrong')
             self.assertEqual(err.exception.code, 401)
-            with post(server.secret) as response:
-                self.assertIn('allowed', json.dumps(json.load(response)))
+            with diagnostics.model_phase('подготовка KV', api=self.api) as elapsed:
+                with post(server.secret) as response:
+                    self.assertIn('allowed', json.dumps(json.load(response)))
+            self.assertGreater(elapsed.waited, 0)  # MCP's independent HTTP thread.
             self.assertEqual(server.server.server_address[0], '127.0.0.1')
         finally:
             server.close()

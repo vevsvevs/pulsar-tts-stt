@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from experiment_frontend import Frontend, piper_spelling, sdk_spelling
 from gigaedge_models import prepare
-from model_ready import ready_path
+from model_ready import mark_model_ready, ready_path
 from worker import Worker
 
 
@@ -76,17 +76,26 @@ class FrontendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             for name in ("tts", "stt"):
                 w = Worker(name, name, work, 0)
-                w.process = Mock(pid=42, returncode=None)
-                w.started = time.monotonic() - 3
+                pid = os.getpid()
+                w.process = Mock(pid=pid, returncode=None)
+                w.started = time.monotonic() - 54
+                w.connected_at = w.started + 1
                 w.ready = True
                 self.assertIsNone(w.status()["startup_seconds"])
                 marker = ready_path(w.socket)
-                marker.write_text(f"43 {w.started+2}")
-                self.assertIsNone(w.status()["startup_seconds"])
-                marker.write_text(f"42 {w.started+2}")
-                self.assertEqual(w.status()["startup_seconds"], 2.0)
-                marker.write_text(f"42 {w.started+2.9}")
-                self.assertEqual(w.status()["startup_seconds"], 2.0)
+                for owner, start, end in [(pid+1, 1, 2), (pid, -1, 2), (pid, 2, 1), (pid, 1, 3600)]:
+                    marker.write_text(f"{owner} {w.started+start} {w.started+end}")
+                    self.assertIsNone(w.status()["startup_seconds"])
+                with patch("model_ready.time") as clock:
+                    clock.monotonic.return_value = w.started + 53
+                    mark_model_ready(w.socket, w.started + 51)
+                with patch("diagnostics.DETAIL", True), patch("diagnostics.block") as log:
+                    self.assertEqual(w.status()["startup_seconds"], 2.0)
+                    marker.write_text(f"{pid} {w.started+1} {w.started+52}")
+                    self.assertEqual(w.status()["startup_seconds"], 2.0)
+                    log.assert_called_once()
+                    self.assertIn("50000 мс", log.call_args.args[1][0])
+                    self.assertIn("2000 мс", log.call_args.args[1][1])
 
 
 if __name__ == "__main__":

@@ -140,28 +140,48 @@ class Engine:
     def infer(self, pcm):
         import numpy as np
 
-        self.load()
         audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
         audio *= 1 / 32768
         return self.model.recognize(audio, sample_rate=16000)
 
-    async def recognize(self, pcm):
+    def _timed_infer(self, pcm, queued):
+        # Measure inside the worker thread. Neither executor scheduling nor
+        # returning the result to the event loop is part of inference.
+        started = ready = time.monotonic()
+        if self.model is None:
+            self.load()
+            ready = time.monotonic()
+        text = self.infer(pcm)
+        return text, started - queued, ready - started, time.monotonic() - ready
+
+    async def recognize(self, pcm, *, stats=None):
         if not pcm or not any(pcm):
             return ""
-        start = time.monotonic()
+        start = queued = time.monotonic()
         if self.loading is not None:
             await asyncio.shield(self.loading)
+            queued = time.monotonic()
         try:
             async with self.lock:
                 self.reset_timer()
-                return await self.worker(self.infer, pcm)
+                text, wait, load, seconds = await self.worker(self._timed_infer, pcm, queued)
         finally:
             self.reset_timer()
-            elapsed = time.monotonic() - start
-            duration = len(pcm) / 32000
-            if elapsed > 2 and not getattr(self, 'private_stats', False):
-                diagnostics.emit(f'STT · аудио={duration:.2f} с · обработка фрагмента={elapsed:.3f} с'
-                                 f' · RTF={elapsed/duration:.2f}')
+        # Only the unfinished part of a shared preload delays this fragment.
+        load_wait = queued - start + load
+        if stats is not None:
+            stats['stt_load_wait'] += load_wait
+            stats['stt_queue'] += wait
+            stats['recognition'] += seconds
+            stats['parts'] += 1
+            stats['longest'] = max(stats['longest'], seconds)
+        elapsed = time.monotonic() - start
+        if elapsed > 2 and not getattr(self, 'private_stats', False):
+            duration = len(pcm) / PCM_SECOND
+            diagnostics.emit(f'STT · аудио={duration:.2f} с · обработка фрагмента={elapsed:.3f} с'
+                             f' · ожидание загрузки={load_wait:.3f} с · очередь={wait:.3f} с'
+                             f' · распознавание={seconds:.3f} с · RTF={seconds/duration:.2f}')
+        return text
 
 
 def configure(settings):
@@ -210,16 +230,6 @@ def with_stt(base, engine):
         _stt_context = None
         _stt_parts = None
 
-        async def measured(self, pcm):
-            start = time.monotonic()
-            result = await engine.recognize(pcm)
-            if pcm:
-                seconds = time.monotonic() - start
-                self._stats['recognition'] += seconds
-                self._stats['parts'] += 1
-                self._stats['longest'] = max(self._stats['longest'], seconds)
-            return result
-
         async def feed_audio(self, data):
             view = memoryview(data)
             while view:
@@ -228,7 +238,7 @@ def with_stt(base, engine):
                 view = view[take:]
                 if len(self._stt_pcm) == WINDOW:
                     end = split_point(self._stt_pcm)
-                    part = await self.measured(self._stt_pcm[:end])
+                    part = await engine.recognize(self._stt_pcm[:end], stats=self._stats)
                     del self._stt_pcm[:end]
                     if part:
                         self._stt_parts.append(part.strip())
@@ -262,7 +272,7 @@ def with_stt(base, engine):
                     return await self.reject("unsupported_language")
                 if request.name and request.name != engine.label:
                     return await self.reject("unknown_model")
-                self._stats = dict(recognition=0., parts=0, longest=0.)
+                self._stats = dict(recognition=0., parts=0, longest=0., stt_load_wait=0., stt_queue=0.)
                 self._stt_parts = []
                 self._stt_pcm = bytearray()
                 self._stt_context = request.context
@@ -293,7 +303,7 @@ def with_stt(base, engine):
                 ctx, self._stt_context = self._stt_context, None
                 try:
                     parts, self._stt_parts = self._stt_parts, None
-                    parts.append((await self.measured(pcm)).strip())
+                    parts.append((await engine.recognize(pcm, stats=self._stats)).strip())
                     text = engine.correct(" ".join(filter(None, parts)))
                 except Exception as exc:
                     LOG.error("Ошибка Pulsar STT (%s)", diagnostics.code(exc))

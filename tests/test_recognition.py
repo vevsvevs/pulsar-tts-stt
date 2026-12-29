@@ -91,15 +91,54 @@ class Handler:
 
 
 class ColdStart(unittest.IsolatedAsyncioTestCase):
+    async def test_recognition_excludes_preload_retry_and_queue(self):
+        engine = recognition.Engine(gigaam.DEFAULT, None, 2, 0)
+        engine.private_stats = True
+        client = recognition.with_stt(Handler, engine)()
+        clock = self.enterContext(patch.object(recognition, "time")).monotonic
+        clock.return_value = 10.
+
+        async def unfinished_preload():
+            # A failed speculative load is retried in the inference worker.
+            clock.return_value += 5
+            engine.loading = None
+
+        async def worker(fn, *args):
+            clock.return_value += 3
+            result = fn(*args)
+            clock.return_value += 2
+            return result
+
+        def load():
+            clock.return_value += 4
+            engine.model = object()
+
+        def infer(pcm):
+            clock.return_value += .25
+            return "свет"
+
+        engine.worker, engine.load, engine.infer = worker, load, infer
+        engine.loading = asyncio.create_task(unfinished_preload())
+        for expected_load in (9, 0):
+            await client.handle_event(Transcribe(language="ru").event())
+            await client.handle_event(AudioChunk(rate=16000, width=2, channels=1, audio=b"\1\0").event())
+            self.assertTrue(await client.handle_event(AudioStop().event()))
+            self.assertEqual(client.reply.data["_pulsar_stats"], dict(
+                recognition=.25, longest=.25, parts=1, stt_queue=3, stt_load_wait=expected_load))
+
     async def test_long_stream(self):
         engine = recognition.Engine(
             gigaam.DEFAULT, None, 2, 0, [{"heard": "сяо ми", "replace_with": "Xiaomi"}]
         )
         seen = []
         words = iter(["сяо", "ми", "свет"])
+        engine.private_stats = True
+        clock = self.enterContext(patch.object(recognition, "time")).monotonic
+        clock.return_value = 0.
 
         def infer(pcm):
             seen.append(bytes(pcm))
+            clock.return_value += len(seen) / 8
             return next(words)
 
         engine.model = object()
@@ -121,6 +160,8 @@ class ColdStart(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.text, "Xiaomi свет")
         self.assertEqual(result.context, {"id": 7})
         self.assertEqual(b"".join(seen), data)
+        stats = client.reply.data["_pulsar_stats"]
+        self.assertEqual((stats["parts"], stats["recognition"], stats["longest"]), (3, .75, .375))
 
     async def test_preload(self):
         engine = recognition.Engine(

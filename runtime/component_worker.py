@@ -5,6 +5,7 @@ import ctypes
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 
@@ -69,7 +70,6 @@ def frontend(socket):
     import settings
     from frontend_pipeline import Pipeline, serve
     cfg = settings.load()
-    import time
     import diagnostics
     if cfg['frontend_profile'] == 'gigaedge':
         import shared_speech
@@ -103,19 +103,19 @@ async def stt(socket, argv):
         private_stats = True
         stamp = CONFIG.stat().st_mtime_ns if CONFIG.exists() else None
 
-        async def recognize(self, pcm):
+        async def recognize(self, pcm, *, stats=None):
             # The gateway drains utterances before committing replacement changes.
             current = CONFIG.stat().st_mtime_ns if CONFIG.exists() else None
             if current != self.stamp:
                 self.correct = replacements.build(load()['stt_replacements'])
                 self.stamp = current
-            return await super().recognize(pcm)
+            return await super().recognize(pcm, stats=stats)
 
         def load(self):
-            first = self.model is None
+            started = time.monotonic() if self.model is None else None
             super().load()
-            if first and self.model is not None:
-                mark_model_ready(socket)
+            if started is not None and self.model is not None:
+                mark_model_ready(socket, started)
 
     engine = MeasuredEngine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []),
                             prepack=cfg.get('stt_prepack', False))

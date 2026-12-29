@@ -159,6 +159,55 @@ class Diagnostics(unittest.IsolatedAsyncioTestCase):
             self.assertLess(len(trace.detector.tail), 480)
         self.assertIn('возможный повтор PCM 120 мс', self.log.getvalue())
 
+    def test_recognition_rtf_and_waits_are_independent(self):
+        diag.configure(dict(diagnostics=True))
+        with patch.object(diag, 'time') as clock:
+            clock.monotonic.return_value = 100
+            with diag.request('stt') as trace:
+                trace.audio, trace.input_done = 2., 102.
+                trace.worker_stats(dict(parts=1, recognition=.25, longest=.25,
+                                        stt_queue=3., stt_load_wait=9.))
+                clock.monotonic.return_value = 114.25
+        log = self.log.getvalue()
+        self.assertIn('Распознавание 250 мс   RTF 0.12', log)
+        self.assertIn('Ожидание загрузки STT  9000 мс', log)
+        self.assertIn('Очередь распознавания  3000 мс', log)
+        self.assertIn('После записи  12250 мс', log)
+        self.assertNotIn('медленное распознавание', log)
+
+    def test_first_pcm_excludes_input_queue_and_buffer(self):
+        trace = diag.Trace('tts')
+        trace.started, trace.text_ready, trace.dispatched = 100., 112., 114.
+        trace.first = trace.last = 115.75
+        trace.worker_stats(dict(synth_started=115., first=115.25))
+        lines = trace.speech_lines({}, {})
+        self.assertIn('Синтез до первого PCM  250 мс', lines)
+        self.assertIn('От PCM до выдачи  500 мс', lines)
+        self.assertIn('Первый звук, всего  15750 мс', lines)
+        trace.worker_stats(dict(synth_started=110.))
+        self.assertIn('От отправки до PCM  1250 мс', trace.speech_lines({}, {}))
+
+    async def test_piper_clock_starts_after_warmup_and_ignores_initial_pauses(self):
+        import output_mode
+        from wyoming.audio import AudioStart, AudioChunk, AudioStop
+        from wyoming.server import AsyncEventHandler
+        for speech in (False, True):
+            events = []
+            async def collect(_, event):
+                events.append(event)
+            with (patch.object(AsyncEventHandler, 'write_event', collect),
+                  patch.object(output_mode, 'time') as clock):
+                output_mode.activate(output_mode.ORIGINAL, private=True)
+                handler = SimpleNamespace(_pulsar_alisa_speech=speech)
+                clock.monotonic.return_value = 103.
+                await AsyncEventHandler.write_event(handler, AudioStart(22050, 2, 1).event())
+                clock.monotonic.return_value = 103.25
+                await AsyncEventHandler.write_event(handler, AudioChunk(22050, 2, 1, bytes(220)).event())
+                await AsyncEventHandler.write_event(handler, AudioStop().event())
+            stats = events[-1].data['_pulsar_stats']
+            self.assertEqual(stats['first'], 103.25)
+            self.assertEqual(stats.get('synth_started'), 103. if speech else None)
+
     def test_short_stretch_and_buffer_risk_are_independent(self):
         for seconds, letters, warning in ((4.70, 13, True), (1.94, 13, False),
                                           (4.70, 56, False), (1.5, 5, False)):
@@ -231,6 +280,7 @@ class Diagnostics(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(events[-1].type, 'audio-stop')
             stats = events[-1].data['_pulsar_stats']
             self.assertEqual((stats['samples'], stats['segments']), (9600, 2))
+            self.assertLessEqual(stats['synth_started'], stats['first'])
             self.assertGreater(stats['synth'], 0)
             reader = asyncio.StreamReader()
             wire = Mock(write=reader.feed_data, drain=AsyncMock(),

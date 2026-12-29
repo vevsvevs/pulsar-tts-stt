@@ -8,6 +8,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+import diagnostics
 import gigaam
 import settings
 from assist_session import AssistSession
@@ -340,8 +341,149 @@ class Idle(unittest.IsolatedAsyncioTestCase):
             await w.preload
             report = w.status()['warmup']
             self.assertEqual((report['state'],report['done'],report['total']), (state,done,2))
-            self.assertIsNotNone(report['seconds'])
+            self.assertEqual(report['seconds'] is not None, state == 'complete')
             self.assertIsNone(w.pid)
+
+    async def test_initial_time_only_includes_successful_kv_work(self):
+        w = await self.create(60)
+        clock = Mock()
+        clock.monotonic.return_value = 100.
+
+        def advance(seconds):
+            clock.monotonic.return_value += seconds
+
+        def snapshot():
+            if w.api.snapshot.call_count == 1:
+                advance(50)
+                w.backend.context = ('live',)
+                w.backend.last = clock.monotonic()
+            return w.api.snapshot.return_value
+
+        async def sleep(delay):
+            advance(delay)
+            await asyncio.sleep(0)
+
+        index = w.scenes.index
+
+        async def scan(*args):
+            advance(.25)
+            await index(*args)
+
+        def load():
+            advance(4)
+            with diagnostics.ha_wait(w.api):
+                advance(8)
+
+        async def transfer(*args):
+            advance(1.5)
+            with diagnostics.ha_wait(w.api):
+                advance(5)
+            return await self.transfer(*args)
+
+        w.api.snapshot.side_effect = snapshot
+        w.scenes.index = scan
+        w.backend.open.side_effect = load
+        w.backend.close.side_effect = lambda: advance(3)
+        w.backend.warm.side_effect = transfer
+        # Keep the event loop on its own real clock.
+        with (patch('conversation_worker.time', clock), patch('diagnostics.time', clock),
+              patch('conversation_worker.asyncio', Mock(wraps=asyncio, sleep=sleep)),
+              diagnostics.request('warm') as trace):
+            async with w.lock:
+                task = asyncio.create_task(w._prefill())
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)  # Let the prefill yield and queue behind the request.
+                advance(7)
+            await task
+            self.assertEqual(clock.monotonic() - trace.started, 123.5)
+        self.assertEqual(trace.times['ожидание запроса'], 7)
+        self.assertEqual(trace.times['каталог HA'], 50)
+        self.assertEqual(trace.times['окно диалога'], 44.75)  # Indexing consumed the first 250 ms.
+        self.assertEqual(trace.times['индекс KV'], .25)
+        self.assertEqual(trace.times['ожидание HA · загрузка LLM'], 8)
+        self.assertEqual(trace.times['ожидание HA · подготовка KV'], 5)
+        self.assertEqual(trace.times['выгрузка LLM'], 3)
+        self.assertEqual(w.status()['startup_seconds'], 4)
+        self.assertEqual(w.status()['warmup']['seconds'], 1.75)
+
+    async def test_request_recovers_failed_prefill_and_refresh_keeps_first_measurement(self):
+        w = await self.create(0, rooms=('A',))
+        clock = Mock()
+        clock.monotonic.return_value = 100.
+
+        async def transfer(*args):
+            clock.monotonic.return_value += 2 if w.requests == 1 else 9
+            return await self.transfer(*args)
+
+        def offline():
+            clock.monotonic.return_value += 50
+            raise TimeoutError()
+
+        with patch('diagnostics.time', clock):
+            w.api.snapshot.side_effect = offline
+            w.start()
+            await w.preload
+            self.assertEqual(w.status()['warmup']['state'], 'error')
+            self.assertIsNone(w.status()['warmup']['seconds'])
+            w.api.snapshot.side_effect = None
+            w.backend.warm.side_effect = transfer
+            await w.ask('test', {})
+            self.assertEqual(w.status()['warmup'], dict(state='complete', done=1, total=1, seconds=2.))
+            w.api.warm_rooms = ('B', 'A')
+            w.api.snapshot.return_value[0]['name'] = 'renamed'
+            await w.ask('test', {})
+            await w.preload
+            self.assertEqual(w.status()['warmup'], dict(state='complete', done=2, total=2, seconds=2.))
+
+    async def test_only_successful_work_for_the_current_plan_counts(self):
+        for renamed in (False, True):
+            w = await self.create(60, rooms=('B', 'A'))
+            clock = Mock()
+            clock.monotonic.return_value = 100.
+
+            async def transfer(room, gender, fd):
+                if room == 'A' and not w.requests:
+                    clock.monotonic.return_value += 50
+                    raise TimeoutError()
+                clock.monotonic.return_value += 4 if not w.requests else 1
+                return await self.transfer(room, gender, fd)
+
+            with patch('diagnostics.time', clock):
+                w.backend.warm.side_effect = transfer
+                w.start()
+                await w.preload
+                self.assertEqual(w.status()['warmup']['state'], 'partial')
+                self.assertIsNone(w.status()['warmup']['seconds'])
+                if renamed:
+                    w.api.snapshot.return_value[0]['name'] = 'renamed'
+                else:
+                    # A new room without a satellite does not change the plan.
+                    w.api.area_names = frozenset(('A', 'B', 'C'))
+                await w.ask('test', {})
+                await w.preload
+                # Original B + requested A, or entirely new A + B + newly restored A.
+                self.assertEqual(w.status()['warmup']['seconds'], 3. if renamed else 5.)
+
+    async def test_resident_restore_when_first_catalog_failed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            first = await self.create(60, root=Path(folder))
+            first.start()
+            await first.preload
+            await first.close()
+            w = await self.create(0, root=Path(folder))
+            w.api.snapshot.side_effect = TimeoutError()
+            w.start()
+            await w.preload
+            self.assertIsNone(w.status()['warmup']['seconds'])
+            with patch('diagnostics.time') as clock:
+                clock.monotonic.return_value = 10.
+                async def restore(*args):
+                    clock.monotonic.return_value += .75
+                    return await self.transfer(*args)
+                w.backend.warm.side_effect = restore
+                await w.ask('test', {})
+            self.assertEqual((w.hits, w.saves), (1, 0))
+            self.assertEqual(w.status()['warmup']['seconds'], .75)
 
     async def test_user_interrupt_resumes_and_defers_expired_timer(self):
         w = await self.create(.025, rooms=('A','B','C','D'))

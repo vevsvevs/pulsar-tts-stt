@@ -9,6 +9,7 @@ import textwrap
 import os
 import re
 import signal
+import threading
 import time
 import zlib
 from collections import deque
@@ -200,13 +201,63 @@ def process_exit(status):
         field('движок', NATIVE[status])
 
 
+class _ModelTime:
+    """Exclude the union of HA calls made by the SDK's HTTP threads."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.active = 0
+        self.waited = self.seconds = 0.
+
+    @contextlib.contextmanager
+    def waiting(self):
+        with self.lock:
+            if not self.active:
+                self.since = time.monotonic()
+            self.active += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.active -= 1
+                if not self.active:
+                    self.waited += time.monotonic() - self.since
+
+    def finish(self, start):
+        with self.lock:
+            end = time.monotonic()
+            wait = self.waited + (end - self.since if self.active else 0.)
+            self.seconds = max(0., end - start - wait)
+            return wait
+
+
+def ha_wait(api):
+    timer = getattr(api, 'model_timer', None)
+    return timer.waiting() if isinstance(timer, _ModelTime) else contextlib.nullcontext()
+
+
 @contextlib.contextmanager
-def phase(name, limit=None):
+def model_phase(name, limit=None, *, api=None):
+    # One worker owns this session and serializes model operations. The
+    # adapter has separate HTTP threads, including before a dialogue exists.
+    timer = _ModelTime()
+    with phase(name, limit, timer=timer):
+        if api is not None:
+            api.model_timer = timer
+        try:
+            yield timer
+        finally:
+            if api is not None:
+                api.model_timer = None
+
+
+@contextlib.contextmanager
+def phase(name, limit=None, *, timer=None):
     trace = current()
-    if trace is None:
+    if trace is None and timer is None:
         yield
         return
-    previous, trace.stage = trace.stage, name
+    if trace:
+        previous, trace.stage = trace.stage, name
     start = time.monotonic()
     try:
         yield
@@ -216,8 +267,13 @@ def phase(name, limit=None):
             field('тайм-аут', f'{limit} с')
         raise
     finally:
-        trace.add(name, time.monotonic() - start)
-        trace.stage = previous
+        if timer is not None:
+            wait = timer.finish(start)
+            if trace and wait:
+                trace.add('ожидание HA · ' + name, wait)
+        if trace:
+            trace.add(name, timer.seconds if timer is not None else time.monotonic() - start)
+            trace.stage = previous
 
 
 class Repeats:
@@ -333,9 +389,9 @@ class Trace:
     def worker_stats(self, values):
         if not isinstance(values, dict):
             return
-        for key in ('rate', 'samples', 'convert', 'raw_gap', 'first', 'synth', 'segments',
+        for key in ('rate', 'samples', 'convert', 'raw_gap', 'first', 'synth_started', 'synth', 'segments',
                     'slowest', 'slowest_id', 'stretch', 'stretch_id', 'raw_seconds',
-                    'recognition', 'parts', 'longest'):
+                    'recognition', 'parts', 'longest', 'stt_load_wait', 'stt_queue'):
             value = values.get(key)
             if type(value) in (float, int) and 0 <= value < 1e12 and math.isfinite(value):
                 self.stats[key] = value
@@ -388,10 +444,15 @@ class Trace:
                 self.warnings.append('нет звука')
             return lines
         if self.dispatched and self.dispatched <= data.get('first', 0) <= self.first:
-            lines.append('От отправки до PCM  ' + ms(data['first']-self.dispatched))
+            start = data.get('synth_started', 0)
+            if self.dispatched <= start <= data['first']:
+                lines.append('До начала синтеза после отправки  ' + ms(start-self.dispatched))
+                lines.append('Синтез до первого PCM  ' + ms(data['first']-start))
+            else:
+                lines.append('От отправки до PCM  ' + ms(data['first']-self.dispatched))
             if self.first-data['first'] > .01:
                 lines.append('От PCM до выдачи  ' + ms(self.first-data['first']))
-        lines.append('Первый звук  ' + ms(self.first-self.started))
+        lines.append('Первый звук, всего  ' + ms(self.first-self.started))
         if self.first - (self.text_ready or self.started) > 2:
             self.warnings.append('задержка первого звука')
         if data.get('samples') and data.get('rate'):
@@ -455,8 +516,14 @@ class Trace:
                 self.warnings.append('долгий ответ')
         if self.kind == 'stt' and self.input_done:
             times['после записи'] = end-self.input_done
-            if end-self.input_done > 2 or self.stats.get('longest', 0) > 2:
+            if self.stats.get('longest', 0) > 2:
                 self.warnings.append('медленное распознавание')
+            elif end-self.input_done > 2:
+                self.warnings.append('долгое ожидание после записи')
+            for key, label in (('stt_load_wait', 'ожидание загрузки STT'),
+                               ('stt_queue', 'очередь распознавания')):
+                if key in self.stats:
+                    times[label] = self.stats[key]
             if self.stats.get('parts') and self.audio:
                 seconds = self.stats['recognition']
                 lines.append(f'Распознавание {ms(seconds)}   RTF {seconds/self.audio:.2f}')

@@ -99,7 +99,20 @@ async function checkMonitor(){
   assert.equal(ids.get('summary').children[0],summary);
   assert(cards[0].words().includes('45.0 МиБ Память · RSS'));
   assert(cards[2].words().includes('Последняя загрузка моделей 2,43 с'));
+  // Later refreshes cannot replace the first successful result, even if they fail.
+  assert(cards[3].words().includes('Первичный прогрев 10,1 с Активные запросы'));
+  agent.warmup.state='partial';
+  await poll();
+  assert(cards[3].words().includes('Первичный прогрев 10,1 с Активные запросы'));
+  agent.warmup.seconds=null;
+  await poll();
+  assert(cards[3].words().includes('Первичный прогрев Частично Активные запросы'));
+  agent.warmup.state='running';
+  await poll();
   assert(cards[3].words().includes('Первичный прогрев Выполняется Активные запросы'));
+  agent.warmup={state:'complete',done:1,total:1,seconds:0};
+  await poll();
+  assert(cards[3].words().includes('Первичный прогрев 0 с Активные запросы'));
   assert.equal(cards[3].facts().at(-1),'—');
   mode='pending';
   await poll();

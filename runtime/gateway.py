@@ -381,7 +381,12 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
                     await async_write_event(Event(type='synthesize-chunk', data={'text': normalized + separator}), writer)
             while True:
                 try:
+                    waiting_text = trace and synthesis and trace.text_ready is None
+                    if waiting_text:
+                        started = time.monotonic()
                     event = await async_read_event(client_reader)
+                    if waiting_text:
+                        trace.add('ожидание текста', time.monotonic() - started)
                 except (OSError, asyncio.IncompleteReadError):
                     raise ClientDisconnected() from None
                 if event is None:
