@@ -24,6 +24,7 @@ backup_exclude:
   - gigaam
   - gigaedge
   - ruaccent
+  - graph-cache
 
 environment:
   PULSAR_CHANNEL: beta

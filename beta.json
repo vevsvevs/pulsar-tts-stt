@@ -2,11 +2,11 @@
   "beta": "1.1.4",
   "app_version": "1.1.2",
   "channel": "diagnostic",
-  "revision": "518658bb9e7f73a50a7fb35d227b82412a362f3a",
-  "image": "ghcr.io/vevsvevs/pulsar-tts-stt@sha256:95ab69bba04f565cb5444cf2812c84b6600881860fa413642aa2db92550e6510",
-  "diagnostic_tag": "ghcr.io/vevsvevs/pulsar-tts-stt:diagnostics-1.1.2-518658bb9e7f-52368220758-1",
+  "revision": "bb1ac646b000e89d92f1265f07d653507aff76d1",
+  "image": "ghcr.io/vevsvevs/pulsar-tts-stt@sha256:6a5d77c0e259f8cd38c8e584520730632e58afa0cbcf8eb5dab2bd7cbbaa1c81",
+  "diagnostic_tag": "ghcr.io/vevsvevs/pulsar-tts-stt:diagnostics-1.1.2-bb1ac646b000-52471797424-1",
   "base": "5b6a6ff44dd7bc8edef8cb8768e1f5c5bf434efa",
-  "run": "52368220758",
+  "run": "52471797424",
   "attempt": "1",
-  "run_head": "7599bea1f7f7f726440a611fc95bef2844da3a29"
+  "run_head": "23c5bed79d9435b7ee2f36636520b8a41d4f00b4"
 }

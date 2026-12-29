@@ -1,4 +1,6 @@
-# Pulsar TTS/STT
+# Pulsar TTS/STT Beta
+
+**Сборка 1.1.2 · bb1ac646**
 
 Локальная русская речь для Home Assistant. Выберите голос Alisa или один из двух голосов GigaEdge. Для распознавания доступен GigaAM, для управления домом через Assist — разговорный агент GigaEdge.
 
