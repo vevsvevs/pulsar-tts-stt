@@ -1,7 +1,9 @@
 #!/bin/bash
 # Pure release-policy checks. No network, GitHub credentials or mutable refs.
+# Supervisor discovers build.yaml and build.yml recursively in Dev.
 set -euo pipefail
 source scripts/release-state.sh
+test -z "$(find . -type f \( -name build.yaml -o -name build.yml -o -name build.json \) -print -quit)"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"

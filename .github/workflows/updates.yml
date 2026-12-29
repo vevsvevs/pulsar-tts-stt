@@ -24,7 +24,7 @@ concurrency:
 jobs:
   dev:
     if: github.repository == 'vevsvevs/pulsar-tts-stt' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.actor == github.repository_owner || github.actor == 'github-actions[bot]')
-    uses: vevsvevs/pulsar-tts-stt/.github/workflows/build.yml@dev
+    uses: vevsvevs/pulsar-tts-stt/.github/workflows/compile.yml@dev
     with:
       scope: ${{ github.event_name == 'schedule' && 'all' || inputs.scope }}
       queue: ${{ inputs.queue || '' }}
