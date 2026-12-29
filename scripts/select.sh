@@ -7,9 +7,9 @@ catalog=$(git rev-parse refs/remotes/origin/beta)
 git show "$catalog:beta.json" > beta.json
 model_image=$(jq -er '.image | select(test("^ghcr[.]io/vevsvevs/pulsar-tts-stt@sha256:[0-9a-f]{64}$"))' beta.json)
 beta=$(jq -er .revision beta.json)
-beta_version=$(jq -er .beta beta.json)
-[[ $beta =~ ^[0-9a-f]{40}$ && $beta_version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
 source scripts/release-state.sh
+beta_version=$(catalog_counter beta.json "$catalog")
+[[ $beta =~ ^[0-9a-f]{40}$ && $beta_version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
 app_version=$(catalog_version beta.json)
 previous=$(stable_image "$stable" "$IMAGE")
 pending=false
@@ -18,7 +18,7 @@ if [[ -f .github/approved-1.1.2 ]]; then
   # Do not replace the catalog under their feet or fork from old 1.1.1.
   [[ $catalog == "$catalog112" && $stable == 1.1.1 ]]
   pending=true
-  source=$(git rev-parse refs/remotes/origin/candidates/promote-1.1.2)
+  source=$(git rev-parse refs/remotes/origin/candidates/promote-1.1.2-final)
   approved_112 "$base" "$source" approved.json
   scan=true; force=false
   if [[ $GITHUB_EVENT_NAME == push || ${PATCH:-false} == true ]]; then

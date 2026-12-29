@@ -48,9 +48,12 @@ git -C seed add .
 git -C seed commit -qm 'Only release notes changed'
 git -C seed push -q "file://$REMOTE" beta
 
+# Bind the migration to the local equivalent of the exact approved catalog.
+catalog112=$(git -C seed rev-parse HEAD)
+sed -i "s/^catalog112=.*/catalog112=$catalog112/" scripts/release-state.sh
 stable=$(catalog_version seed/beta.json)
-VERSION=$(next_beta_version "$stable" "$(jq -r .beta seed/beta.json)" "$stable")
-[[ $stable == 1.1.2 && $VERSION == 1.1.5 ]]
+VERSION=$(next_beta_version "$stable" "$(catalog_counter seed/beta.json "$catalog112")" "$stable")
+[[ $stable == 1.1.2 && $VERSION == 1.1.3 ]]
 git switch -qc candidate
 sed -i "s/^version:.*/version: \"$VERSION\"/" pulsar/config.yaml
 echo "image: $IMAGE" >> pulsar/config.yaml
@@ -130,7 +133,7 @@ export GITHUB_REPOSITORY_OWNER=test GITHUB_REF=refs/heads/main GITHUB_EVENT_NAME
 export REQUESTED_BETA="$VERSION" GITHUB_OUTPUT="$tmp/output" CHECK_ONLY=false
 bash scripts/select.sh
 grep -Fxq "source=$REV" output
-grep -Fxq 'version=1.1.6' output
+grep -Fxq 'version=1.1.4' output
 CHECK_ONLY=true bash scripts/publish.sh > check.log
 test "$(git --git-dir="$REMOTE" rev-parse main)" = "$BASE"
 test -z "$(git --git-dir="$REMOTE" tag)"

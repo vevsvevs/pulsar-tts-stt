@@ -27,7 +27,7 @@ if [[ -f channel/beta.json && $(jq -r .revision channel/beta.json) == "$REV" ]];
 else
   beta=$VERSION
   if [[ -s channel/beta.json ]]; then
-    previous=$(jq -er .beta channel/beta.json)
+    previous=$(catalog_counter channel/beta.json "$EXPECTED_CATALOG")
     stable=$(gh api "$api/contents/pulsar/config.yaml?ref=$BASE" --jq .content | base64 -d | awk '/^version:/ {print $2}' | tr -d '"')
     test "$(next_beta_version "$stable" "$previous" "$VERSION")" = "$VERSION"
   fi

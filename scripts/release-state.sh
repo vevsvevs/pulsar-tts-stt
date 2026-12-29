@@ -1,5 +1,5 @@
 #!/bin/bash
-# A beta consumes a real version, even when it is superseded before Publish.
+# A numbered beta reserves its version until that build is explicitly retired.
 # Accept the previous rc catalog only as a migration input.
 next_beta_version() {
   python3 - "$@" <<'PY'
@@ -25,6 +25,11 @@ find_manifest() {
   [[ $beta =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
   entry=$(git log --first-parent --format='%H' --fixed-strings --grep="Pulsar TTS/STT Beta $beta" refs/remotes/origin/beta |
     while read -r sha; do
+      # Retired, unpublished 1.1.3 and 1.1.4. Keep their history but never
+      # select them or confuse them with a later build with the same number.
+      case "$sha" in
+        bf708df42833632532a7a59743c1884f3833d808|769600461edf88034285de6a6d6bf51465f929eb) continue ;;
+      esac
       if [[ $(git show -s --format=%s "$sha") == "Pulsar TTS/STT Beta $beta" ]]; then echo "$sha"; fi
     done) || return 1
   [[ $entry =~ ^[0-9a-f]{40}$ ]] || return 1
@@ -109,14 +114,24 @@ retire_workflow_refs() {
   done <<< "$refs"
 }
 
-# The public 1.1.2 tag belongs to an earlier beta. Only the exact catalog
-# used to test the diagnostic image is eligible for this stable release.
+# The previous numeric 1.1.2 beta is retired. Keep this release pinned
+# to the diagnostic image actually tested by the owner.
 catalog112=b319277e201e65df3a3ec1bb0bde59b818eee852
 source112=aa623803cf653452b5d3e33179af0e0285ee777e
 image112=ghcr.io/vevsvevs/pulsar-tts-stt@sha256:d6888c875ce00d55bdf741888dfd4de502c417099f07b2fc0a63c481b33db1da
 
 catalog_version() {
   jq -er '(.app_version // .beta) | select(test("^[0-9]+[.][0-9]+[.][0-9]+(-rc[.][1-9][0-9]*)?$"))' "$1"
+}
+
+# This catalog predates retirement of the 1.1.3 and 1.1.4 images. Use the
+# installed version exactly once, retaining the high-water mark elsewhere.
+catalog_counter() {
+  if [[ $2 == "$catalog112" ]]; then
+    catalog_version "$1"
+  else
+    jq -er .beta "$1"
+  fi
 }
 
 stable_image() {
@@ -140,7 +155,8 @@ approved_112() {
   local parent
   parent=$(git show -s --format=%P "$target") || return 1
   [[ $parent =~ ^[0-9a-f]{40}$ && ( $main == "$parent" || $main == "$target" ) ]] || return 1
-  [[ $(git show -s --format=%P "$parent") == "$(jq -r .base "$manifest")" ]] || return 1
+  [[ $(git show -s --format=%P "$parent") == 8c3c662a759d50e52740181da44acd0f665b004d ]] || return 1
+  [[ $(git show -s --format=%P "$parent^") == "$(jq -r .base "$manifest")" ]] || return 1
   [[ $(git show "$parent:.github/approved-1.1.2") == "$(git rev-parse "$target^{tree}")" ]] || return 1
   git diff --quiet "$parent" "$target" -- .github/workflows || return 1
   git diff --quiet "$source112" "$target" -- runtime native voices requirements tools licenses || return 1

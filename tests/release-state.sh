@@ -41,6 +41,9 @@ test "$(stable_image 1.1.2 registry)" = "$image112"
 test "$(stable_image 1.1.5 registry)" = registry:1.1.5
 jq '.channel="diagnostic" | .beta="1.1.4" | .app_version="1.1.2"' selected > diagnostic
 test "$(catalog_version diagnostic)" = 1.1.2
+test "$(catalog_counter diagnostic "$catalog112")" = 1.1.2
+test "$(catalog_counter diagnostic "$base")" = 1.1.4
+test "$(next_beta_version 1.1.2 "$(catalog_counter diagnostic "$catalog112")" 1.1.2)" = 1.1.3
 test "$(catalog_version selected)" = 1.1.5
 if verify_run diagnostic run; then exit 1; fi
 jq '.event="push" | .head_branch="validation/speech-beta-1.1.2" | .path=".github/workflows/test-speech-beta.yml"' run > validated

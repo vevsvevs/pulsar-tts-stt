@@ -18,7 +18,7 @@ test "$(gh api "$api/commits/main" --jq .sha)" = "$current"
 config=pulsar/config.yaml
 if [[ $version == 1.1.2 ]]; then
   if [[ -f .github/approved-1.1.2 ]]; then
-    rev=$(git rev-parse --verify refs/remotes/origin/candidates/promote-1.1.2)
+    rev=$(git rev-parse --verify refs/remotes/origin/candidates/promote-1.1.2-final)
   else
     rev=$current  # allow an idempotent retry of the same promoted tree
   fi
