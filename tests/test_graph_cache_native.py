@@ -84,6 +84,25 @@ def assert_native_path(pid, folder, expected):
     assert graph.is_file() and graph.is_relative_to(folder) == expected, graph
 
 
+async def check_standalone_suspend(worker, folder):
+    """The native pool survives unload while both sets of ONNX sessions expire."""
+    pid = worker.pid
+    children = child_pids(pid)
+    assert len(children) == 1
+    baseline = tree(pid)['pss_bytes']
+    for _ in range(2):
+        async with asyncio.timeout(90):
+            await worker._model_command(False)
+            assert worker.pid == pid and child_pids(pid) == children
+            idle = tree(pid)['pss_bytes']
+            assert 0 < idle < baseline - 32 * 2**20, (baseline, idle)
+            await worker._model_command(True)
+            await synth(worker)
+            assert worker.pid == pid and child_pids(pid) == children
+            assert_native_path(pid, folder, True)
+            print('GIGAEDGE_STANDALONE_RELOAD', baseline, idle, tree(pid)['pss_bytes'], flush=True)
+
+
 async def run(root, task, worker, mode, i):
     path = root / 'cache' / task.lower()
     index = path / 'index.json'
@@ -115,6 +134,8 @@ async def run(root, task, worker, mode, i):
     print('GRAPH_TEST', json.dumps(row,separators=(',',':')), flush=True)
     with Path('/out/graph-test.jsonl').open('a') as f:
         print(json.dumps(row),file=f)
+    if task == 'GigaEdge' and mode == 'cached' and i == 0:
+        await check_standalone_suspend(worker, path)
     await worker.unload()
     return row
 

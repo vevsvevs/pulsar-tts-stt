@@ -23,6 +23,13 @@ class FakeWorker:
         self.stopping = False
         self.on_stopped = None
 
+    @property
+    def resident(self):
+        return self.pid is not None
+
+    async def release_unused(self):
+        await self.unload()
+
     async def unload(self):
         self.unloads += 1
         self.pid = None

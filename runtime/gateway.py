@@ -77,7 +77,7 @@ class VoiceRouter:
                 w.on_stopped = self.frontend_changed.set
 
     async def reconcile_frontend(self):
-        """Last-model exit wakes us; the periodic check also catches crashes.
+        """Last-model release wakes us; the periodic check also catches crashes.
 
         The route lock covers text preparation before acoustic startup and
         every streaming chunk. Never stop a frontend reserved by a TTS request.
@@ -92,10 +92,10 @@ class VoiceRouter:
                 pass
             self.frontend_changed.clear()
             async with self.lock:
-                if (self.frontend.pid is not None and not self.frontend.active and not self.starting_text
-                        and not any(w.pid is not None or w.active or w.stopping
+                if (self.frontend.resident and not self.frontend.active and not self.starting_text
+                        and not any(w.resident or w.active or w.stopping
                                     for w in self.frontend.users.values())):
-                    await self.frontend.unload()
+                    await self.frontend.release_unused()
 
     @staticmethod
     def _family(label):
@@ -118,7 +118,7 @@ class VoiceRouter:
             _voice_log(stage, 'синтез занят' if family else 'неизвестный голос')
             return
         worker = self.workers[family]
-        if worker.pid or worker.active or worker.stopping or worker.closing:
+        if worker.resident or worker.active or worker.stopping or worker.closing:
             _voice_log(stage, f'модель {family} уже загружена или занята')
             return
         started = time.monotonic()
@@ -130,7 +130,7 @@ class VoiceRouter:
             self.starting_text = True
             text = asyncio.create_task(self.frontend.warmup())
         try:
-            if text and recording and not self.frontend.pid:
+            if text and recording and not self.frontend.resident:
                 from cpu_limits import thread_limit
                 # Limit cold startup to two concurrent model loaders on small
                 # CPUs. Real TTS requests never have to wait for this gate.
@@ -141,7 +141,7 @@ class VoiceRouter:
                         if recording.model_measured or recording.closing:
                             break
                         await asyncio.sleep(.035)
-                    if worker.pid or worker.active or worker.closing or self.lock.locked():
+                    if worker.resident or worker.active or worker.closing or self.lock.locked():
                         _voice_log(stage, 'Alisa уже загружена или занята')
                         return
             _voice_log(stage, f'начало загрузки {family}')
@@ -194,7 +194,7 @@ class VoiceRouter:
             for family, worker in self.workers.items()
         }
         row = dict(models[self.family])
-        loaded = [m for m in models.values() if m['pid'] is not None]
+        loaded = [m for m in models.values() if m['pid'] is not None and m['state'] != 'unloaded']
         if len(loaded) > 1:
             row['label'] = 'Alisa + GigaEdge'
         row.update(models=list(models.values()),
@@ -223,11 +223,22 @@ class FrontendWorker(Worker):
         self.shared = profile == 'gigaedge'
         self.threads = threads
         self.users = {}
+        self.hosted_voice = False
+
+    async def _stop(self, reason='простой'):
+        await super()._stop(reason)
+        self.hosted_voice = False
+
+    async def release_unused(self):
+        async with self.lock:
+            if not self.active and self.resident:
+                await self._release_models()
 
     def status(self):
-        consumers = [key for key, w in self.users.items() if w.pid or w.active or w.stopping]
+        consumers = [key for key, w in self.users.items() if w.resident or w.active or w.stopping]
         return dict(super().status(), threads=self.threads, profile=self.profile,
-                    shared=self.shared, consumers=consumers if self.pid else [])
+                    shared=self.shared, consumers=consumers if self.pid else [],
+                    retained_gigaedge=self.suspended and self.hosted_voice)
 
 
 class SharedVoice(Worker):
@@ -236,6 +247,11 @@ class SharedVoice(Worker):
         super().__init__('tts', 'GigaEdge', directory, idle, ('GigaEdge',),
                          startup_timeout=600, socket_id='tts-gigaedge')
         self.owner = owner
+
+    async def _release_models(self):
+        # This is a logical attachment, not an independent process. Its owner
+        # handles text weights and process retention after the last user.
+        await self._stop()
 
     @staticmethod
     async def _command(reader, writer, attach):
@@ -258,6 +274,7 @@ class SharedVoice(Worker):
             try:
                 # The transition is idempotent, including after a child restart.
                 await self._command(reader, writer, True)
+                self.owner.hosted_voice = True
                 link = await asyncio.open_unix_connection(str(self.owner.socket) + '.tts')
             except BaseException:
                 await self._stop('ошибка подключения')
@@ -364,7 +381,7 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
             trace.text_ready = time.monotonic()
             if frontend is None:
                 trace.prepared(first.data['text'], '', first.data['text'])
-        trace.fields['модель'] = 'в памяти' if getattr(worker, 'pid', None) else 'холодный запуск'
+        trace.fields['модель'] = 'в памяти' if worker.resident else 'холодный запуск'
     async with prepared_connection(worker, first, frontend, giga=giga) as (reader, writer):
         if trace:
             trace.stage = 'обмен с моделью'
@@ -403,7 +420,7 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
                     raise ClientDisconnected() from None
                 if event is None:
                     raise ClientDisconnected()
-                if event.type == 'pulsar-preload':
+                if event.type.startswith('pulsar-'):
                     raise ValueError('Private worker event')
                 if trace and trace.kind == 'tts' and event.type in ('synthesize', 'synthesize-chunk'):
                     raw = event.data.get('text', '')
@@ -574,7 +591,7 @@ class Gateway:
         if is_stt and recording is None:
             _voice_log(stage, 'нет записи или одновременно идут несколько')
             return
-        if all(w.pid or w.active for w in router.workers.values()):
+        if all(w.resident or w.active for w in router.workers.values()):
             return
         key = recording if is_stt else ('intent' if intent is not None else voice)
         if key in self.pending_voices:

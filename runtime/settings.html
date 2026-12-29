@@ -30,6 +30,7 @@ dialog::backdrop{background:#07141cb3}dialog p{white-space:pre-line;overflow-wra
 <div class="row"><label for="tts_model"><strong>Голос по умолчанию</strong><span class="muted">Если Wyoming явно не запросил голос.</span></label><select name="tts_model" id="tts_model"></select></div>
 <div class="row"><label for="threads"><strong>Потоки CPU для синтеза</strong></label><select name="threads" id="threads" required></select></div>
 <div class="row"><label for="tts_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать. У Alisa и GigaEdge отдельные таймеры. Общий конвейер выгружается вместе с последним использующим его движком.</span></label><input name="tts_idle" id="tts_idle" type="number" min="0" max="1440" required></div>
+<div class="row"><label for="tts_keep_processes"><strong>Не выгружать рабочие процессы</strong><span class="muted">Ускоряет повторную загрузку модели, но требует больше памяти.</span></label><input name="tts_keep_processes" id="tts_keep_processes" type="checkbox" disabled></div>
 <div class="row"><label for="mode"><strong>Частота звука</strong></label><select name="mode" id="mode"></select></div>
 <div class="row"><label for="frontend_profile"><strong>Текстовый конвейер Alisa</strong><span class="muted" id="profileHint" aria-live="polite"></span></label><select name="frontend_profile" id="frontend_profile" required><option value="gigaedge">GigaEdge</option><option value="ruaccent">Mitrokun · RUAccent Small</option><option value="silero">Mitrokun · Silero Stress</option></select></div>
 <div class="row"><label for="frontend_threads"><strong>Потоки CPU для обработки текста</strong><span class="muted" id="textThreadsHint"></span></label><select name="frontend_threads" id="frontend_threads" required></select></div></section>
@@ -37,6 +38,7 @@ dialog::backdrop{background:#07141cb3}dialog p{white-space:pre-line;overflow-wra
 <div class="row"><label for="stt_model"><strong>Модель GigaAM</strong></label><select name="stt_model" id="stt_model"></select></div>
 <div class="row"><label for="stt_threads"><strong>Потоки CPU</strong></label><select name="stt_threads" id="stt_threads" required></select></div>
 <div class="row"><label for="stt_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="stt_idle" id="stt_idle" type="number" min="0" max="1440" required></div>
+<div class="row"><label for="stt_keep_processes"><strong>Не выгружать рабочие процессы</strong><span class="muted">Ускоряет повторную загрузку модели, но требует больше памяти.</span></label><input name="stt_keep_processes" id="stt_keep_processes" type="checkbox" disabled></div>
 <div class="row"><label for="stt_prepack"><strong>Разрешить упаковку весов</strong><span class="muted">Может несколько ускорить распознавание речи, но увеличивает потребление оперативной памяти.</span></label><input name="stt_prepack" id="stt_prepack" type="checkbox"></div>
 <div class="row"><label for="keep_models"><strong>Сохранять модели на диске</strong><span class="muted">Сохранять скачанные модели распознавания при переключении между ними и отключении распознавания речи.</span></label><input id="keep_models" name="keep_models" type="checkbox" checked></div>
 <p class="muted" id="cacheSize"></p>
@@ -172,6 +174,12 @@ function updateProfileHint(){
     : 'Только для обработчика Mitrokun в Alisa.';
 }
 profileField.onchange=updateProfileHint;
+function updateProcessOptions(){
+  for(const name of ['tts','stt']){
+    byId(name+'_keep_processes').disabled=!(Number(byId(name+'_idle').value)>0);
+  }
+}
+byId('tts_idle').oninput=byId('stt_idle').oninput=updateProcessOptions;
 function show(data){original=data;
 for(const name of threadFields){
   options(name,data.choices.threads);
@@ -181,6 +189,7 @@ byId('cacheSize').textContent=data.cache_size==null?'':'Модели распо�
 for(const [k,v] of Object.entries(data.settings)){const el=form.elements.namedItem(k);if(!el)continue;if(el.type==='checkbox')el.checked=v;else el.value=v;}
 rows.replaceChildren();data.settings.stt_replacements.forEach(row);tokenField.value=data.settings.ha_token_set?tokenMask:'';
 updateProfileHint();
+updateProcessOptions();
 initAreas(data);
 byId('haHint').textContent=data.supervised?'Оставьте адрес и токен пустыми для автоматического подключения через Supervisor.':'Укажите адрес и токен Home Assistant. Wyoming не должен быть открыт недоверенным клиентам.';
 byId('login').hidden=true;form.hidden=false;byId('bootError').hidden=!data.error;byId('bootError').textContent=data.error||'';message('Настройки загружены');}

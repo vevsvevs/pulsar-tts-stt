@@ -157,7 +157,11 @@ int main(int argc,char** argv) {
     // this worker instead of a separate set of runnable threads per session.
     // The pool must outlive the interpreter and every attached session.
     std::map<std::string, giga_edge::EnvironmentPtr> pools;
-    giga_edge::VitsTtsInterpreter tts;
+    auto tts=std::make_unique<giga_edge::VitsTtsInterpreter>();
+    auto open_text=[&]() {
+      if(!tts->PulsarOpenText(params,reader,nullptr) || tts->IsReady())
+        throw std::runtime_error("VITS text load failed");
+    };
     std::unique_ptr<giga_edge::vits::AcousticModel> acoustic;
     if(shared) {
       // The first Ort::Env fixes the global pool for the entire process.
@@ -166,39 +170,65 @@ int main(int argc,char** argv) {
       pools.emplace("pulsar_vits",
                     std::make_shared<giga_edge::OnnxEnvironment>(giga_edge::OnnxEnvironmentParams{threads,1}));
       params.stress.pulsar_threads=argc==5 ? thread_count(argv[4]) : 1;
-      if(!tts.PulsarOpenText(params,reader,nullptr) || tts.IsReady())
-        throw std::runtime_error("VITS text load failed");
+      open_text();
     } else if(acoustic_only) {
       params.acoustic.onnx_environment="pulsar_vits";
       pools.emplace(params.acoustic.onnx_environment,
                     std::make_shared<giga_edge::OnnxEnvironment>(giga_edge::OnnxEnvironmentParams{threads,1}));
       acoustic=std::make_unique<giga_edge::vits::AcousticModel>(params.acoustic,reader,&pools);
-    } else if(!tts.Initialize(params,reader,nullptr) || !tts.IsReady()) throw std::runtime_error("VITS load failed");
+    } else if(!tts->Initialize(params,reader,nullptr) || !tts->IsReady()) throw std::runtime_error("VITS load failed");
     startup=0;
-    Finish(static_cast<uint32_t>(config.sample_rate));
+    // Older Dev overlays use a bridge supporting only attach and detach.
+    // Announce the extended control protocol only to a requesting parent.
+    uint32_t ready=static_cast<uint32_t>(config.sample_rate);
+    if(shared && std::getenv("PULSAR_SDK_IDLE")) ready |= (1u<<30);
+    Finish(ready);
     uint32_t size=0, voice=0;
     while(ReadU32(size)) {
-      if(size>kMaxTextBytes || !ReadU32(voice) || (shared ? voice>4 : (voice<1 || voice>2)))
+      if(size>kMaxTextBytes || !ReadU32(voice) || (shared ? voice>6 : (voice<1 || voice>2)))
         throw std::runtime_error("invalid request");
       std::string text(size,'\0'); if(fread(text.data(),1,size,stdin)!=size) throw std::runtime_error("truncated text");
       // The private parent sends commands between requests, never in the
       // middle of PCM. Only ids 1 and 2 can originate from a voice request.
+      if(shared && voice==5) {
+        startup=kReset;
+        if(size) throw std::runtime_error("invalid suspend");
+        // Destroy the complete interpreter, including text and dictionaries.
+        // Only the SDK process, reader and common thread pool survive.
+        tts.reset();
+        malloc_trim(0);
+        startup=0;
+        Finish(0);
+        continue;
+      }
+      if(shared && voice==6) {
+        startup=kModel;
+        if(size) throw std::runtime_error("invalid resume");
+        if(!tts) {
+          tts=std::make_unique<giga_edge::VitsTtsInterpreter>();
+          open_text();
+        }
+        startup=0;
+        Finish(0);
+        continue;
+      }
+      if(!tts) throw std::runtime_error("suspended VITS interpreter");
       if(shared && voice==0) {
         startup=kSymbols;
-        auto output=tts.PulsarText(text);
+        auto output=tts->PulsarText(text);
         startup=0;
         WriteText(output);
         continue;
       }
       if(shared && voice==3) {
         startup=kModel;
-        if(!tts.IsReady()) {
+        if(!tts->IsReady()) {
           if(!text.empty() && (text.find('\0')!=std::string::npos || !std::filesystem::path(text).is_absolute()))
             throw std::runtime_error("invalid acoustic path");
           auto folder=text.empty() ? root : std::filesystem::canonical(text);
           auto selected=giga_edge::ParseConfig<giga_edge::VitsTtsInterpreterParams>(Params(folder,threads));
           selected.acoustic.onnx_environment="pulsar_vits";
-          tts.PulsarAttach(selected.acoustic,giga_edge::CreateDataReader(folder.string()),&pools);
+          tts->PulsarAttach(selected.acoustic,giga_edge::CreateDataReader(folder.string()),&pools);
         }
         startup=0;
         Finish(0);
@@ -207,7 +237,7 @@ int main(int argc,char** argv) {
       if(shared && voice==4) {
         startup=kReset;
         if(size) throw std::runtime_error("invalid detach");
-        tts.PulsarDetach();
+        tts->PulsarDetach();
         malloc_trim(0);
         startup=0;
         Finish(0);
@@ -223,19 +253,19 @@ int main(int argc,char** argv) {
           acoustic->Start(prepared,params.voices.at(voice==1?"voice_1":"voice_2"));
         } else {
           stage=kStart;
-          if(!tts.SetVoice(voice==1?"voice_1":"voice_2") || !tts.StartSynthesis(text))
+          if(!tts->SetVoice(voice==1?"voice_1":"voice_2") || !tts->StartSynthesis(text))
             throw std::runtime_error("VITS start failed");
         }
         stage=kInference;
-        for(unsigned n=0;!(acoustic ? acoustic->Finished() : tts.IsFinished());++n) {
+        for(unsigned n=0;!(acoustic ? acoustic->Finished() : tts->IsFinished());++n) {
           if(n>200000) { Finish(kStepLimit); return 1; }
-          const auto chunk=acoustic ? acoustic->NextChunk() : tts.GetAudioChunk();
+          const auto chunk=acoustic ? acoustic->NextChunk() : tts->GetAudioChunk();
           stage=kPcm;
           Audio(chunk,dynamics);
           stage=kInference;
         }
         stage=kReset;
-        if(acoustic) acoustic->Reset(); else tts.StopSynthesis();
+        if(acoustic) acoustic->Reset(); else tts->StopSynthesis();
         Finish(0);
       } catch(const std::bad_alloc&) {
         Finish(kMemory);

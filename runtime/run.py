@@ -165,7 +165,17 @@ def main(engine=None, uri="tcp://0.0.0.0:10200", prepared=False):
 
     from recognition import with_stt
 
-    server.PiperEventHandler = with_stt(LocalHandler, engine)
+    handler = with_stt(LocalHandler, engine)
+    if uri.startswith("unix://"):
+        from worker_memory import release, with_unload
+
+        async def unload():
+            async with piper_handler._VOICE_LOCK:
+                piper_handler._VOICES_CACHE.clear()
+                release()
+
+        handler = with_unload(handler, uri[len("unix://"):], unload)
+    server.PiperEventHandler = handler
     sys.argv[1:] = [
         "--uri",
         uri,

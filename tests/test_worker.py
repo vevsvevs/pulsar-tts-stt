@@ -4,7 +4,7 @@ import asyncio
 import tempfile
 import signal
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from worker import Worker
 
@@ -190,6 +190,85 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(worker.timer)
             await asyncio.sleep(.05)
             self.assertEqual(worker._stop.await_count, int(not confirmed))
+
+    async def test_unloaded_worker_reuses_pid_and_refreshes_model_timer(self):
+        from model_ready import ready_path
+        with tempfile.TemporaryDirectory() as root:
+            w = Worker('stt', 'GigaAM', root, 60)
+            w.process = Mock(pid=42, returncode=None, wait=AsyncMock())
+            w.ready = w.model_measured = True
+            w.last_load = 12.5
+            w._model_command = AsyncMock()
+            await w.set_retention(True)
+            marker = ready_path(w.socket)
+            marker.touch()
+            await w._unload_if_idle()
+            w._model_command.assert_awaited_once_with(False)
+            self.assertFalse(marker.exists())
+            self.assertEqual((w.pid, w.status()['state'], w.status()['unload_in']), (42,'unloaded',None))
+            self.assertFalse(w.resident or w.model_measured)
+            w.set_idle(10)
+            self.assertIsNone(w.timer)
+            with patch('asyncio.open_unix_connection', return_value=(None,Mock(wait_closed=AsyncMock()))), \
+                    patch('asyncio.create_subprocess_exec') as spawn:
+                async with w.connection():
+                    self.assertTrue(w.resident)
+                    marker.write_text(f'42 {w.started} {w.started}')
+                spawn.assert_not_called()
+            self.assertTrue(w.model_measured)
+            self.assertEqual(w.last_load, 0)
+            self.assertIsNotNone(w.timer)
+            w._cancel_timer()
+            await w._unload_if_idle()
+            await w.set_retention(False)
+            self.assertIsNone(w.pid)
+
+    async def test_release_serializes_with_next_request_and_rearms_prefetch(self):
+        with tempfile.TemporaryDirectory() as root:
+            w = Worker('tts', 'GigaEdge', root, 60, ('GigaEdge',))
+            w.process = Mock(pid=44, returncode=None, wait=AsyncMock())
+            w.ready = w.model_measured = True
+            await w.set_retention(True)
+            entered, finish = asyncio.Event(), asyncio.Event()
+            commands = []
+
+            async def command(resume):
+                commands.append(resume)
+                entered.set()
+                await finish.wait()
+
+            async def prefetch():
+                async with w.connection(count_request=False, prefetch=True):
+                    self.assertTrue(w.ready and w.resident and w.model_measured)
+                    self.assertEqual(commands, [False, True])
+
+            w._model_command = command
+            task = asyncio.create_task(w._unload_if_idle())
+            await entered.wait()
+            self.assertEqual(w.status()['state'], 'unloading')
+            with patch('asyncio.open_unix_connection', return_value=(None,Mock(wait_closed=AsyncMock()))):
+                waiting = asyncio.create_task(prefetch())
+                await asyncio.sleep(.01)
+                self.assertFalse(waiting.done())
+                finish.set()
+                await asyncio.gather(task,waiting)
+            self.assertTrue(w.prefetched)
+            self.assertEqual(w.status()['unload_in'], w.PREFETCH_TTL)
+            self.assertEqual(w.requests,0)
+            await w.close()
+            self.assertIsNone(w.pid)
+
+    async def test_missing_ack_falls_back_to_full_stop(self):
+        with tempfile.TemporaryDirectory() as root:
+            w = Worker('stt','GigaAM',root,60)
+            process = w.process = Mock(pid=99,returncode=None,wait=AsyncMock())
+            w.ready = True
+            await w.set_retention(True)
+            w._model_command = AsyncMock(side_effect=EOFError())
+            await w._unload_if_idle()
+            process.terminate.assert_called_once()
+            self.assertFalse(w.suspended)
+            self.assertIsNone(w.pid)
 
     async def test_native_workers_are_not_trimmed(self):
         with tempfile.TemporaryDirectory() as root:

@@ -58,6 +58,7 @@ def _silero(threads):
 
 class Mitrokun:
     def __init__(self, profile, threads):
+        self.profile = profile
         self.handler = _handler(profile)
         if profile == "silero":
             self.accentor = _silero(threads)
@@ -89,3 +90,8 @@ class Mitrokun:
 
     def close(self):
         self.english = self.russian = self.accentor = None
+        if self.profile == "silero":
+            # The method cache keys include each Lookup instance and thus
+            # its SQLite connection. Never carry old handles across reloads.
+            import silero_stress
+            silero_stress.Lookup.get.cache_clear()

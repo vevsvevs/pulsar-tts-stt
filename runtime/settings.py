@@ -17,9 +17,10 @@ STT_MODELS = tuple(MODELS)
 THREAD_FIELDS = ('threads', 'frontend_threads', 'stt_threads', 'conversation_threads')
 MODES = ('Оригинал', 'Пересчёт · 48 000 Гц')
 FRONTEND_PROFILES = ('gigaedge', 'ruaccent', 'silero')
-DEFAULTS = dict(diagnostics=False, log_dialogues=False, log_tts_text=False, keep_models=True, tts=True, threads=1, tts_idle=0, tts_model='Alisa', mode=MODES[0],
+DEFAULTS = dict(diagnostics=False, log_dialogues=False, log_tts_text=False, keep_models=True,
+                tts=True, threads=1, tts_idle=0, tts_keep_processes=False, tts_model='Alisa', mode=MODES[0],
                 frontend_profile='gigaedge', frontend_threads=1,
-                stt=False, stt_threads=2, stt_idle=0, stt_prepack=False,
+                stt=False, stt_threads=2, stt_idle=0, stt_keep_processes=False, stt_prepack=False,
                 stt_model=STT_DEFAULT, stt_replacements=[], conversation=False,
                 conversation_gender="auto", conversation_pronoun="formal",
                 conversation_area_id="",
@@ -118,7 +119,7 @@ def validate(value, *, legacy=False):
             out['stt_model'] = STT_ALIASES.get(out['stt_model'], out['stt_model'])
         for k in ('ha_url', 'ha_token', 'ha_allowed_ip'):
             if out[k] is None: out[k] = ''
-    for k in ('tts', 'stt', 'stt_prepack', 'conversation',
+    for k in ('tts', 'tts_keep_processes', 'stt', 'stt_keep_processes', 'stt_prepack', 'conversation',
               'keep_models', 'diagnostics', 'log_dialogues', 'log_tts_text'):
         boolean(out, k, DEFAULTS[k])
     for k in THREAD_FIELDS:

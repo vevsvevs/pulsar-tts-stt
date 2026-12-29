@@ -124,6 +124,19 @@ class SamplerTests(unittest.IsolatedAsyncioTestCase):
             await sampler.get()
             self.assertEqual(scan.call_count, 3)
 
+    async def test_retained_pid_does_not_cache_previous_weights(self):
+        row = dict(name='stt', pid=7, state='idle')
+        worker = Mock(args=())
+        worker.status.return_value = row
+        sampler = monitor.StatusSampler({'stt': worker})
+        with patch.object(memory,'tree', side_effect=[
+                dict(pss_bytes=size, rss_bytes=size, process_count=1) for size in (300, 70, 301)]):
+            for state, expected in [('idle',300),('unloaded',70),('active',301)]:
+                row['state'] = state
+                data = await sampler.get()
+                self.assertEqual(data['engines']['pss_bytes'],expected)
+                self.assertEqual(data['components'][1]['pss_bytes'],expected)
+
     async def test_one_client_aborts_while_pid_changes_during_io(self):
         worker = Mock(args=())
         worker.status.return_value = dict(name='stt', pid=7, state='idle')

@@ -56,6 +56,9 @@ class Worker:
         self.requests = 0
         self.failures = 0
         self.ready = False
+        # A retained process still owns its socket and memory but no model.
+        self.keep_process = False
+        self.suspended = False
         self.closing = False
         self.stopping = False
         self.on_stopped = None
@@ -79,9 +82,21 @@ class Worker:
         self.idle = seconds
         self._schedule(preserve=True)
 
+    async def set_retention(self, enabled):
+        if self.keep_process == enabled:
+            return
+        async with self.lock:
+            self.keep_process = enabled
+            if self.suspended and not enabled:
+                await self._stop('изменение настроек')
+
+    @property
+    def resident(self):
+        return bool(self.pid) and not self.suspended
+
     def _schedule(self, preserve=False):
         self._cancel_timer()
-        if self.closing or self.stopping or self.active or not self.pid:
+        if self.closing or self.stopping or self.active or not self.resident:
             return
         loop = asyncio.get_running_loop()
         if not preserve or self.idle_since is None:
@@ -118,7 +133,78 @@ class Worker:
             # A real request can confirm a speculative voice (or settings
             # can disable idle unloading) after expiry but before this task.
             if not self.active and self.timer is None and (self.idle or self.prefetched):
-                await self._stop()
+                await self._release_models()
+
+    async def _model_command(self, resume):
+        """One private command per connection. Never send it over a client stream."""
+        reader, writer = await asyncio.open_unix_connection(self.socket)
+        try:
+            if self.name == 'frontend':
+                from frontend_pipeline import RESUME, SUSPEND, U32
+                writer.write(U32.pack(RESUME if resume else SUSPEND))
+                await writer.drain()
+                if U32.unpack(await reader.readexactly(U32.size))[0] != 0:
+                    raise RuntimeError('Text model transition failed')
+            else:
+                from wyoming.event import Event, async_read_event, async_write_event
+                op = 'pulsar-resume' if resume else 'pulsar-unload'
+                expected = 'pulsar-ready' if resume else 'pulsar-unloaded'
+                await async_write_event(Event(type=op), writer)
+                reply = await async_read_event(reader)
+                if not reply or reply.type != expected:
+                    raise RuntimeError('Speech model transition failed')
+        finally:
+            writer.close()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
+
+    async def _release_models(self):
+        """Only for an idle lease. The caller holds self.lock across the ACK."""
+        if not self.keep_process or self.closing or not self.pid:
+            await self._stop()
+            return
+        if self.suspended:
+            return
+        self._capture_model_ready()
+        self._cancel_timer()
+        self.stopping = True
+        try:
+            async with asyncio.timeout(30):
+                await self._model_command(False)
+            ready_path(self.socket).unlink(missing_ok=True)
+        except asyncio.CancelledError:
+            await self._stop('отмена выгрузки')
+            raise
+        except Exception as exc:
+            # A broken channel must never advertise a healthy, reusable process.
+            diagnostics.emit(f'{self.name} · ошибка выгрузки весов · {diagnostics.code(exc)}')
+            await self._stop('сбой выгрузки')
+            return
+        finally:
+            self.stopping = False
+        self.suspended = True
+        self.ready = self.model_measured = self.prefetched = False
+        self.started = self.connected_at = self.last_trim = None
+        if self.on_stopped is not None:
+            self.on_stopped()
+        print(f'{self.name} · модель выгружена из памяти · процесс сохранён', flush=True)
+
+    async def _resume(self):
+        # STT and Alisa load on the next audio/text event or private preload.
+        self.started = time.monotonic()
+        self.suspended = False
+        if self.lazy_model:
+            return
+        try:
+            async with asyncio.timeout(self.startup_timeout):
+                await self._model_command(True)
+        except asyncio.CancelledError:
+            await self._stop('отмена загрузки')
+            raise
+        except Exception as exc:
+            # No client payload has been sent yet. Reopen in a fresh worker.
+            diagnostics.emit(f'{self.name} · ошибка повторной загрузки · {diagnostics.code(exc)}')
+            await self._stop('сбой повторной загрузки')
 
     @property
     def lazy_model(self):
@@ -165,6 +251,7 @@ class Worker:
             cause = 'остановка' if self.closing else reason
             print(f'{self.name} · модель выгружена из памяти · {cause} · exit={proc.returncode}', flush=True)
         self.process = None
+        self.suspended = False
         self.stopping = False
         self.socket.unlink(missing_ok=True)
         ready_path(self.socket).unlink(missing_ok=True)
@@ -176,6 +263,8 @@ class Worker:
     async def _connect(self):
         if self.closing:
             raise RuntimeError('Worker is shutting down')
+        if self.suspended and self.pid:
+            await self._resume()
         if not self.pid:
             if self.process is not None and self.process.returncode is not None:
                 diagnostics.process_exit(self.process.returncode)
@@ -247,7 +336,7 @@ class Worker:
                 self.requests += 1
             else:
                 self.background += 1
-                if prefetch and not self.pid:
+                if prefetch and not self.resident:
                     self.prefetched = True
             try:
                 with diagnostics.phase(self.name + ' подключение', self.startup_timeout):
@@ -279,7 +368,7 @@ class Worker:
     async def preload_stt(self):
         from wyoming.event import Event, async_read_event, async_write_event
         self._capture_model_ready()
-        if self.pid and self.model_measured:
+        if self.resident and self.model_measured:
             return
         async with self.connection(count_request=False) as (reader, writer):
             async with asyncio.timeout(self.startup_timeout):
@@ -314,7 +403,7 @@ class Worker:
         self._capture_model_ready()
         pid = self.pid
         active = self.active - self.background
-        if not pid:
+        if not pid or self.suspended:
             state = 'unloaded' if not self.active else 'loading'
         elif self.stopping:
             state = 'unloading'

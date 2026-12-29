@@ -1,7 +1,6 @@
 """Per-connection Wyoming input, shared lazy CPU recognizer."""
 
 import asyncio
-import gc
 import logging
 import os
 import time
@@ -78,18 +77,20 @@ class Engine:
         return info.event()
 
     def unload(self):
+        from worker_memory import release
+        if self.timer:
+            self.timer.cancel()
         self.timer = None
         self.model = None
-        gc.collect()
-        # ONNX releases native weights, but glibc can retain ~250 MiB in
-        # fragmented arenas. Trim only on idle, never in the request path.
-        import ctypes
-
-        trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
-        if trim is not None:
-            trim.argtypes = [ctypes.c_size_t]
-            trim(0)
+        release()
         print(NAME, "· модель выгружена из памяти после простоя")
+
+    async def suspend(self):
+        # A dropped recording can leave a preload task without a client.
+        if self.loading is not None:
+            await asyncio.shield(self.loading)
+        async with self.lock:
+            self.unload()
 
     def reset_timer(self):
         if self.timer:

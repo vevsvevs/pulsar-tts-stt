@@ -22,6 +22,9 @@ assert(!settings.includes('frontend_pulsar_rules'));
 assert(!settings.includes('clearToken'));
 assert(!settings.includes('tokenHint'));
 assert.equal([...settings.matchAll(/Выгрузка при простое, мин/g)].length,3);
+assert.equal([...settings.matchAll(/Не выгружать рабочие процессы/g)].length,2);
+assert.equal([...settings.matchAll(/Ускоряет повторную загрузку модели, но требует больше памяти\./g)].length,2);
+assert(!settings.includes('conversation_keep_processes'));
 for (const name of ['tts','stt','conversation']) assert(settings.includes('name="'+name+'" aria-label='));
 assert(settings.includes('name="frontend_threads"'));
 assert(!settings.includes('frontend_unload_with_tts'));
@@ -59,8 +62,18 @@ async function checkToken() {
   });
   const enabled=Object.assign(ids.get('conversation'),{name:'conversation',type:'checkbox',checked:false});
   const profile=Object.assign(ids.get('frontend_profile'),{name:'frontend_profile',type:'select-one'});
-  form.elements=[token,url,enabled,profile,...controls];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
+  const idleControls=[];
+  for (const service of ['tts','stt']){
+    const timer=service+'_idle', keep=service+'_keep_processes';
+    const next=settings.split('id="'+timer+'"')[1].split('\n')[1];
+    assert(next.includes('for="'+keep+'"') && next.includes('name="'+keep+'" id="'+keep+'" type="checkbox" disabled'));
+    ids.set(timer,Object.assign(new Element('input'),{name:timer,type:'number'}));
+    ids.set(keep,Object.assign(new Element('input'),{name:keep,type:'checkbox'}));
+    idleControls.push(ids.get(timer),ids.get(keep));
+  }
+  form.elements=[token,url,enabled,profile,...controls,...idleControls];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
   const responses=[],view={csrf:'test',choices:{voices:[],stt_models:[],modes:[],threads:[1,2]},settings:{...Object.fromEntries(keys.map(name=>[name,2])),frontend_profile:'gigaedge',ha_token_set:true,ha_url:'https://ha.example',stt_replacements:[]},supervised:true};
+  Object.assign(view.settings,{tts_idle:0,stt_idle:2,tts_keep_processes:true,stt_keep_processes:false});
   const context={
     document:{createElement:tag=>new Element(tag),getElementById:id=>ids.get(id)},
     fetch:async(path,init)=>init.method==='POST'?(responses.push(JSON.parse(init.body)),{ok:true,json:async()=>({state:'unchanged'})}):{ok:true,json:async()=>view},
@@ -87,6 +100,22 @@ async function checkToken() {
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(token.value,'••••••••');
   async function submit(){await form.onsubmit({preventDefault(){}});return responses.at(-1).settings}
+  const [ttsTimer,ttsKeep,sttTimer,sttKeep]=idleControls;
+  assert(ttsKeep.disabled && ttsKeep.checked);
+  assert(!sttKeep.disabled && !sttKeep.checked);
+  ttsTimer.value='3';ttsTimer.oninput();
+  assert(!ttsKeep.disabled && ttsKeep.checked);
+  ttsKeep.checked=false;
+  sttKeep.checked=true;
+  sttTimer.value='0';sttTimer.oninput();
+  assert(sttKeep.disabled && sttKeep.checked && !ttsKeep.disabled);
+  const values=await submit();
+  assert.equal(values.stt_idle,0);
+  assert.equal(values.stt_keep_processes,true);
+  assert.equal(values.tts_keep_processes,false);
+  ids.get('reset').onclick();
+  assert(ttsKeep.disabled && ttsKeep.checked);
+  assert(!sttKeep.disabled && !sttKeep.checked);
   for(const field of controls){
     assert.deepEqual(field.children.map(o=>o.value),[1,2]);
     assert.equal(field.disabled,false);

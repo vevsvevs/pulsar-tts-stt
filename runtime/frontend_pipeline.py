@@ -16,6 +16,8 @@ TIMES = struct.Struct('<3d')
 # Outside the allowed request size, independent of the measurement flags.
 ATTACH = 1 << 28
 DETACH = ATTACH + 1
+SUSPEND = ATTACH + 2
+RESUME = ATTACH + 3
 
 
 def resolve(profile, giga):
@@ -30,11 +32,24 @@ class Pipeline:
         if route not in (None, 'structured', 'full'):
             raise ValueError('Unknown synthesis route')
         self.native = self.external = None
+        self._load()
+
+    def _load(self):
         if self.profile == 'gigaedge':
             self._open_native(False)
-        else:
+        elif self.external is None:
             from mitrokun_profiles import Mitrokun
-            self.external = Mitrokun(resolve(self.profile, False), self.threads)
+            self.external = Mitrokun(self.profile, self.threads)
+
+    async def control(self, op):
+        if op == SUSPEND:
+            from worker_memory import release
+            self.close()
+            release()
+        elif op == RESUME:
+            self._load()
+        else:
+            raise ValueError('Invalid text worker command')
 
     def _open_native(self, normalize_only):
         if self.native is None:
@@ -82,8 +97,10 @@ class Pipeline:
     def close(self):
         if self.native is not None:
             self.native.close()
+            self.native = None
         if self.external is not None:
             self.external.close()
+            self.external = None
 
 
 async def serve(socket, pipeline):
@@ -96,9 +113,10 @@ async def serve(socket, pipeline):
                 except asyncio.IncompleteReadError as exc:
                     if not exc.partial: return  # readiness probe, no request
                     raise
-                if n in (ATTACH, DETACH) and hasattr(pipeline, 'control'):
+                if n in (ATTACH, DETACH, SUSPEND, RESUME) and hasattr(pipeline, 'control'):
                     timeout.reschedule(asyncio.get_running_loop().time() + 480)
-                    await pipeline.control(n)
+                    async with lock:
+                        await pipeline.control(n)
                     writer.write(U32.pack(0))
                     await writer.drain()
                     return
@@ -112,11 +130,17 @@ async def serve(socket, pipeline):
                     if hasattr(pipeline, 'prepare_async'):
                         timings = [0., 0., 0.]
                         result = await pipeline.prepare_async(text, timings)
-                    elif measure or preview is not None:
-                        timings = [0., 0., 0.]
-                        result = await asyncio.to_thread(pipeline.prepare, text, timings, preview, giga)
                     else:
-                        result = await asyncio.to_thread(pipeline.prepare, text, None, None, giga)
+                        timings = [0., 0., 0.] if measure or preview is not None else None
+                        pending = asyncio.create_task(asyncio.to_thread(
+                            pipeline.prepare, text, timings, preview, giga))
+                        try:
+                            result = await asyncio.shield(pending)
+                        except asyncio.CancelledError:
+                            # A timeout cannot stop native inference. Don't let
+                            # SUSPEND release the normalizer while it is in use.
+                            await pending
+                            raise
                 out = result.encode('utf-8')
                 if len(out) > LIMIT * 4: raise ValueError('prepared size')
                 writer.write(U32.pack(len(out)) + out + (TIMES.pack(*timings) if measure else b''))

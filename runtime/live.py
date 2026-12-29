@@ -196,9 +196,9 @@ class Runtime:
                                 'conversation_area_id', *ACCESS) or
                         settings.agent_persona(cfg) != settings.agent_persona(old))
         affected = set()
-        if update_tts or update_frontend or changed('tts_model', 'log_tts_text'):
+        if update_tts or update_frontend or changed('tts_model', 'log_tts_text', 'tts_keep_processes'):
             affected.add('tts')
-        if update_stt or changed('stt_replacements'):
+        if update_stt or changed('stt_replacements', 'stt_keep_processes'):
             affected.add('stt')
         if update_agent or changed('log_dialogues'):
             affected.add('conversation')
@@ -269,13 +269,19 @@ class Runtime:
                 router.default = cfg['tts_model']
                 router.idle = cfg['tts_idle'] * 60
                 router.bind(new.get('frontend'))
+                retain = cfg['tts_keep_processes'] and router.idle > 0
+                if router.frontend:
+                    await router.frontend.set_retention(retain)
                 for family, worker in router.workers.items():
                     worker.set_idle(router.idle)
+                    await worker.set_retention(retain)
                 if update_tts:
                     print(f"Активный режим звука [{cfg['mode']}] · потоков {cfg['threads']}", flush=True)
             for name in ('stt', 'conversation'):
                 if name in new:
                     new[name].set_idle(cfg[name + '_idle'] * 60)
+            if 'stt' in new:
+                await new['stt'].set_retention(cfg['stt_keep_processes'] and cfg['stt_idle'] > 0)
             workers.clear()
             workers.update(new)
             await self._bind_voice_session()

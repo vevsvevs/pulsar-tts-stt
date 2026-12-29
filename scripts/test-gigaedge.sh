@@ -24,7 +24,7 @@ trap cleanup EXIT
 mkdir -p "$state/assets-v1"
 cp -a assets/. "$state/assets-v1/"
 PYTHONPATH=runtime:lite python3 tests/test_bundled_conversation.py
-for suite in graph_cache modular_frontend playback; do
+for suite in graph_cache modular_frontend playback retained_children; do
   docker run --init --rm --network none -v "$PWD/tests:/tests:ro" --entrypoint python "$image" "/tests/test_${suite}.py"
 done
 docker run --init --rm --network none --memory=3g --tmpfs /out \

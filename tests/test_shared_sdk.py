@@ -122,6 +122,64 @@ class TestVoiceStartup(unittest.IsolatedAsyncioTestCase):
         self.audio.assert_not_called()
         self.assertTrue(self.sdk.attached)
 
+    async def test_suspend_releases_text_and_reloads_without_respawning(self):
+        self.sdk.bridge.supports_suspend = True
+        with patch.object(shared, 'edge_view', side_effect=self.graphs), \
+                patch.object(shared, 'release') as trim:
+            await self.sdk.open(voice_first=True)
+            await self.sdk.control(shared.ATTACH)
+            await self.sdk.control(shared.DETACH)
+            await self.sdk.control(shared.SUSPEND)
+            await self.sdk.control(shared.SUSPEND)
+            self.assertTrue(self.sdk.suspended)
+            self.assertEqual(self.released, [True])
+            self.assertEqual(trim.call_count, 2)
+            with self.assertRaises(RuntimeError):
+                await self.sdk.prepare_async('test', [0., 0., 0.])
+            await self.sdk.control(shared.RESUME)
+            await self.sdk.control(shared.RESUME)
+            self.assertFalse(self.sdk.suspended or self.sdk.attached)
+            await self.sdk.control(shared.ATTACH)
+            self.assertTrue(self.sdk.attached)
+            attach = call(3, b'/cache-PRIVATE-PATH')
+            self.assertEqual(self.sdk._exchange.await_args_list, [attach, call(4), call(5), call(6), attach])
+            self.audio.assert_called_once()
+            self.sdk.bridge.open.assert_awaited_once()
+            self.sdk.bridge.close.assert_not_awaited()
+
+    async def test_standalone_suspend_releases_both_then_reopens_before_ack(self):
+        self.sdk.standalone = True
+        self.sdk.bridge.supports_suspend = True
+        with patch.object(shared, 'edge_view', side_effect=self.graphs):
+            await self.sdk.open(voice_first=True)
+            await self.sdk.control(shared.ATTACH)
+            await self.sdk.control(shared.SUSPEND)
+            self.assertFalse(self.sdk.attached)
+            self.assertTrue(self.sdk.suspended)
+            self.assertEqual(self.released, [True])
+            await self.sdk.control(shared.RESUME)
+            self.assertTrue(self.sdk.attached)
+            self.assertFalse(self.sdk.suspended)
+            attach = call(3, b'/cache-PRIVATE-PATH')
+            self.assertEqual(self.sdk._exchange.await_args_list, [attach, call(5), call(6), attach])
+            self.sdk.bridge.open.assert_awaited_once()
+            self.sdk.bridge.close.assert_not_awaited()
+
+    async def test_bridge_negotiates_retention_with_previous_dev_binary(self):
+        self.sdk.bridge.read_u32 = AsyncMock(side_effect=[24000 | (1 << 30), 24000])
+        await self.sdk.bridge.handshake()
+        self.assertTrue(self.sdk.bridge.supports_suspend)
+        await self.sdk.bridge.handshake()
+        self.assertFalse(self.sdk.bridge.supports_suspend)
+        self.sdk.watch = asyncio.create_task(asyncio.sleep(100))
+        await self.sdk.control(shared.SUSPEND)
+        self.assertIsNone(self.sdk.watch)
+        self.sdk.bridge.close.assert_awaited_once()
+        await self.sdk.control(shared.RESUME)
+        self.sdk.bridge.open.assert_awaited_once()
+        self.sdk._watch.assert_called_once()
+        self.sdk._exchange.assert_not_awaited()
+
     async def test_initialization_failure_never_listens_or_logs_private_data(self):
         from worker import StartupReported
         self.sdk.bridge.open.side_effect = RuntimeError('PRIVATE')
@@ -144,7 +202,7 @@ class TestVoiceStartup(unittest.IsolatedAsyncioTestCase):
 
         async def listen(handler):
             self.assertTrue(self.sdk.attached)
-            self.assertIs(handler, self.sdk.handler)
+            self.assertTrue(issubclass(handler, self.sdk.handler))
 
         server.run = AsyncMock(side_effect=listen)
         with patch.object(shared, 'SharedSDK', return_value=self.sdk), \

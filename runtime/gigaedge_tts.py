@@ -54,10 +54,15 @@ def check_status(value):
 
 
 class SpeechBridge(Bridge):
+    supports_suspend = False
+
     async def handshake(self):
         value = await self.read_u32(180)
         check_status(value)
-        if value != self.expected_ready:
+        # A pre-upgrade native bridge returns only the sample rate.
+        self.supports_suspend = (self.args[:1] == ('--shared',)
+                                 and value == (self.expected_ready | (1 << 30)))
+        if not self.supports_suspend and value != self.expected_ready:
             raise SynthesisFailure("HANDSHAKE")
 
 

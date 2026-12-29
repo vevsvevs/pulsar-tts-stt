@@ -175,3 +175,8 @@ docker stop -t 10 "$cid" >/dev/null
 test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
 docker rm "$cid"
 trap - EXIT
+
+# Use the last verified model offline. Disposable settings and fast idle timers.
+docker run --init --rm --cpus=2 --memory=3g --network none \
+  -v "$state/gigaam:/data/gigaam:ro" -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" \
+  -e "CHECK_MODEL=$label" --entrypoint python "$image" /tests/test_process_retention_native.py

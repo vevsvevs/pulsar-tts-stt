@@ -14,6 +14,27 @@ class TestSettings(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(settings, 'thread_limit', return_value=4))
 
+    def test_speech_process_options_round_trip_independently(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(settings, 'CONFIG', Path(d)/'app.json'):
+            settings.CONFIG.write_text('{"tts_idle":1,"stt_idle":2}')
+            control = SettingsControl(settings.load(), True, None)
+            for name in ('tts_keep_processes', 'stt_keep_processes'):
+                self.assertIs(control.value[name], False)
+                self.assertIs(settings.validate({}, legacy=True)[name], False)
+                for bad in (0, 1, None, 'true', [], {}):
+                    with self.assertRaises(settings.SettingsError):
+                        control.validate({'settings': {name: bad}})
+            with self.assertRaises(settings.SettingsError):
+                control.validate({'settings': {'conversation_keep_processes': True}})
+            for tts, stt in ((True, False), (False, True), (True, True)):
+                patch_value = dict(tts_keep_processes=tts, stt_keep_processes=stt)
+                settings.save(control.validate({'settings': patch_value}))
+                control = SettingsControl(settings.load(), True, None)
+                settings.save(control.validate({'settings': {'tts_idle': 0, 'stt_idle': 0}}))
+                saved = settings.public(settings.load())
+                for name, enabled in patch_value.items():
+                    self.assertIs(saved[name], enabled)
+
     def test_frontend_lifecycle_defaults_validation_and_migration(self):
         for cfg in ({}, {'threads': 5}, {'frontend_accent':'gigaedge'}, {'frontend_profile':'auto'}):
             value = settings.validate(cfg, legacy=True)

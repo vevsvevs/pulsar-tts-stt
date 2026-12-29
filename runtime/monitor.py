@@ -71,7 +71,8 @@ def _capture(workers):
             row['models'] = [dict(m) for m in row['models']]
         for entry in row.get('models', [row]):
             entries.append(entry)
-            sources.append((entry['pid'], _weight_source(worker, entry)))
+            # A weight release or reload can change PSS without changing the PID.
+            sources.append((entry['pid'], _weight_source(worker, entry), entry.get('state') == 'unloaded'))
         components.append(row)
     return components, entries, tuple(sources)
 
@@ -80,7 +81,7 @@ def _measure(sources, weight_cache):
     index = memory.process_index()
     sizes, processes = {}, {}
     readings = []
-    for pid, source in sources:
+    for pid, source, _unloaded in sources:
         if pid not in processes:
             processes[pid] = memory.tree(pid, index)
         # Image contents are fixed. STT installs switch directory atomically.
@@ -122,7 +123,8 @@ def _voice_cards(models, frontend):
     # its actual footprint visible until the last process exits.
     voices = {m['model_family']: m for m in models}
     alisa = voices.get('Alisa')
-    if shared and not (alisa and alisa['pid']) and 'Alisa' not in frontend.get('consumers', ()):
+    if shared and (frontend.get('retained_gigaedge') or
+                   (not (alisa and alisa['pid']) and 'Alisa' not in frontend.get('consumers', ()))):
         owner = voices.get('GigaEdge')
     else:
         owner = alisa
@@ -130,7 +132,7 @@ def _voice_cards(models, frontend):
         display = owner['display']
         for field in memory.PROCESS_FIELDS:
             display[field] = _total((owner, frontend), field)
-        if not owner['pid']:
+        if not owner['pid'] and frontend.get('state') != 'unloaded':
             display['frontend_only'] = True
 
 

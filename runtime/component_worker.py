@@ -1,7 +1,6 @@
 """Private Unix-socket workers. Keep inference imports out of the gateway."""
 
 import asyncio
-import ctypes
 import os
 import signal
 import sys
@@ -91,6 +90,7 @@ def frontend(socket):
 
 async def stt(socket, argv):
     from recognition import Engine, with_stt
+    from worker_memory import with_unload
     from settings import CONFIG, load
     import replacements
     from wyoming.server import AsyncEventHandler, AsyncServer
@@ -124,7 +124,8 @@ async def stt(socket, argv):
         async def handle_event(self, event):
             return False
 
-    await AsyncServer.from_uri('unix://' + socket).run(with_stt(Base, engine))
+    handler = with_unload(with_stt(Base, engine), socket, engine.suspend)
+    await AsyncServer.from_uri('unix://' + socket).run(handler)
 
 
 def install_idle_trim():
@@ -132,14 +133,8 @@ def install_idle_trim():
     # Python executes this handler on the main thread, not in libc's
     # asynchronous signal context. malloc_trim releases only free heap pages;
     # inference sessions and live buffers remain allocated.
-    trim = getattr(ctypes.CDLL(None), 'malloc_trim', None)
-    if trim is not None:
-        trim.argtypes = [ctypes.c_size_t]
-        trim.restype = ctypes.c_int
-    def release(_signal, _frame):
-        if trim is not None:
-            trim(0)
-    signal.signal(signal.SIGUSR1, release)
+    from worker_memory import trim
+    signal.signal(signal.SIGUSR1, lambda _signal, _frame: trim())
 
 
 if __name__ == '__main__':

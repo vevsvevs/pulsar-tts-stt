@@ -11,10 +11,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import diagnostics
 from experiment_frontend import piper_spelling, sdk_spelling
-from frontend_pipeline import ATTACH, DETACH, LIMIT, serve as serve_text
+from frontend_pipeline import ATTACH, DETACH, LIMIT, RESUME, SUSPEND, serve as serve_text
 from gigaedge_models import prepare
 from gigaedge_tts import Engine, SpeechBridge, check_status, classify, handler_factory
 from graph_cache import NATIVE, edge_view
+from worker_memory import release, with_unload
 
 LOG = logging.getLogger('pulsar.shared_speech')
 
@@ -51,12 +52,15 @@ class LoadTimes:
 
 
 class SharedSDK:
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, standalone=False):
         self.cfg = cfg
+        self.standalone = standalone
+        self.suspended = False
         self.source = prepare('tts') / 'model'
         self.engine = Engine(self.source, cfg['threads'], 'GigaEdge · женский', segmented=True)
         args = ('--shared', self.source, cfg['threads'], cfg['frontend_threads'])
-        self.bridge = self.engine.bridge = SpeechBridge(NATIVE, args, 24000)
+        self.bridge = self.engine.bridge = SpeechBridge(
+            NATIVE, args, 24000, env=dict(os.environ, PULSAR_SDK_IDLE='1'))
         self.view = contextlib.ExitStack()
         self.attached = False
         self.audio_ready = False
@@ -123,6 +127,8 @@ class SharedSDK:
 
     async def prepare_async(self, raw, timings):
         async with self.bridge.lock:
+            if self.suspended:
+                raise RuntimeError('SDK text model is unloaded')
             started = time.monotonic()
             data = sdk_spelling(raw.replace('\0', '')).encode('utf-8')
             try:
@@ -133,15 +139,57 @@ class SharedSDK:
             timings[0] = time.monotonic() - started
             return piper_spelling(result)
 
+    async def _stop_native(self):
+        self.watch.cancel()
+        await asyncio.gather(self.watch, return_exceptions=True)
+        self.watch = None
+        await self.bridge.close()
+
+    async def _suspend(self):
+        if self.bridge.supports_suspend:
+            await self._exchange(5)
+        else:
+            # A Dev overlay may temporarily run atop the previous binary.
+            # Never keep its text weights resident after the last lease.
+            await self._stop_native()
+        self.attached = False
+        self.suspended = True
+        self.staged = None
+        self.view.close()
+        release()
+
+    async def _resume(self):
+        if self.bridge.supports_suspend:
+            await self._exchange(6)
+        else:
+            await self.bridge.open()
+            self._watch()
+        self.suspended = False
+
     async def control(self, op):
         async with self.bridge.lock:
-            if (op == ATTACH) == self.attached:
-                return
+            if op == SUSPEND and self.attached and not self.standalone:
+                raise RuntimeError('Shared SDK still has an acoustic lease')
             try:
+                if op == SUSPEND:
+                    if not self.suspended:
+                        await self._suspend()
+                    return
+                if op == RESUME:
+                    if self.suspended:
+                        await self._resume()
+                    if not self.standalone:
+                        return
+                    op = ATTACH
+                if op not in (ATTACH, DETACH) or self.suspended:
+                    raise RuntimeError('Unexpected SDK transition')
+                if (op == ATTACH) == self.attached:
+                    return
                 if op == DETACH:
                     await self._exchange(4)
                     self.view.close()
                     self.attached = False
+                    release()
                     return
                 if self.staged:
                     times, path = self.staged
@@ -174,9 +222,7 @@ class SharedSDK:
             # A rejected optimized graph is safe to retry before synthesis.
             LOG.warning('GigaEdge · ошибка кэша (%s), использую штатные графы', classify(exc))
             self.view.close()
-            self.watch.cancel()
-            await asyncio.gather(self.watch, return_exceptions=True)
-            await self.bridge.close()
+            await self._stop_native()
             with times.measure('Повторный запуск SDK'):
                 try:
                     await self.bridge.open()
@@ -194,7 +240,7 @@ class SharedSDK:
 async def serve(socket, cfg, *, standalone=False):
     task = asyncio.current_task()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
-    sdk = SharedSDK(cfg)
+    sdk = SharedSDK(cfg, standalone=standalone)
     server = None
     try:
         try:
@@ -207,9 +253,11 @@ async def serve(socket, cfg, *, standalone=False):
             raise SystemExit(StartupReported.exit_code) from None
         from wyoming.server import AsyncServer
         if standalone:
-            # Alisa has a separate text profile. Only expose Giga's PCM
-            # socket and release the entire SDK when this worker stops.
-            await AsyncServer.from_uri('unix://' + socket).run(sdk.handler)
+            # With a separate Alisa normalizer, one private Wyoming socket
+            # owns both text and acoustic sessions.
+            handler = with_unload(sdk.handler, socket, lambda: sdk.control(SUSPEND),
+                                  resume=lambda: sdk.control(RESUME))
+            await AsyncServer.from_uri('unix://' + socket).run(handler)
         else:
             server = AsyncServer.from_uri('unix://' + socket + '.tts')
             await server.start(sdk.handler)
