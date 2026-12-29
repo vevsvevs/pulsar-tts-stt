@@ -239,7 +239,7 @@ def prepare(key, enabled, root=CACHE, *, retain=False):
     return folder
 
 
-def load(key, folder, threads):
+def load(key, folder, threads, prepack=False):
     import onnx_asr
     import onnxruntime as ort
 
@@ -250,7 +250,8 @@ def load(key, folder, threads):
     opts.enable_cpu_mem_arena = False
     if not getattr(opts, "_lite", False):
         opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
-    opts.add_session_config_entry("session.disable_prepacking", "1")
+    if not prepack:
+        opts.add_session_config_entry("session.disable_prepacking", "1")
     return onnx_asr.load_model(
         "gigaam-" + key.replace("_", "-"),
         path=folder,

@@ -1,7 +1,10 @@
 """Wyoming client following Home Assistant's 16 kHz PCM protocol."""
 
 import asyncio
+import json
 import os
+import time
+import urllib.request
 import wave
 from pathlib import Path
 
@@ -11,6 +14,29 @@ from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.client import AsyncTcpClient
 from wyoming.error import Error
 from wyoming.info import Describe, Info
+
+
+def stt_status():
+    with urllib.request.urlopen("http://127.0.0.1:8099/api/status", timeout=5) as r:
+        return next(c for c in json.load(r)["components"] if c["name"] == "stt")
+
+
+def wait_preloaded(label):
+    """Wait for actual model readiness, not just the Wyoming listener."""
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        try:
+            row = stt_status()
+        except OSError:
+            time.sleep(.2)
+            continue
+        assert row["label"] == label and row["idle_seconds"] == 0, row
+        assert row["requests"] == row["failures"] == 0, row
+        if row["state"] == "idle" and row["startup_seconds"] is not None:
+            assert row["pid"] and row["weights_bytes"] > 0 and row["rss_bytes"] > 0, row
+            return row
+        time.sleep(.2)
+    raise TimeoutError("STT was not ready before the first recording")
 
 
 def read_pcm(path):
@@ -72,7 +98,8 @@ async def run():
     assert info.tts[0].name == "Pulsar TTS" + suffix
     assert len(info.asr) == 1 and info.asr[0].name == "Pulsar STT" + suffix, info
     (model,) = info.asr[0].models
-    assert model.name == label and model.languages == ["ru"] and model.installed and model.version == key[1]
+    generation = key.partition("_")[0].removeprefix("v")
+    assert model.name == label and model.languages == ["ru"] and model.installed and model.version == generation
     # test-stt.sh visits the catalog in order, repeating each generation's
     # last model offline. Wyoming must advertise only the selected variant.
     keys = list(gigaam.MODELS.values())

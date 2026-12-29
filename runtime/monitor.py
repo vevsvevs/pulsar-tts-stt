@@ -14,12 +14,19 @@ HTML = Path(__file__).with_name('monitor.html')
 SETTINGS_HTML = Path(__file__).with_name('settings.html')
 
 
-def weights_bytes(worker, row):
-    """Actual bytes of main model files present on disk, not a RAM estimate."""
+def _weight_source(worker, row):
+    """Describe the configured model without doing any filesystem I/O."""
     name = row['name']
+    exclude = None
+    suffixes = ('.onnx', '.onnx.data', '.gguf')
     if name == 'tts':
         if row.get('model_family') == 'GigaEdge':
             root = Path('/opt/gigaedge/tts/model')
+            # GigaEdge text includes homographs.data as an external tensor.
+            suffixes = ('.onnx', '.data', '.npy')
+            if getattr(getattr(worker, 'frontend', None), 'profile', None) == 'gigaedge':
+                # Raw API measurements account for shared text weights separately.
+                exclude = root / 'text'
         else:
             root = Path('/voice')
     elif name == 'stt' and len(getattr(worker, 'args', ())) >= 2:
@@ -27,64 +34,158 @@ def weights_bytes(worker, row):
     elif name == 'conversation' and getattr(worker, 'args', ()):
         root = Path(worker.args[0]) / 'model'
     elif name == 'frontend':
-        # Text ONNX files, external tensors and Silero's embeddings on disk.
-        # Include cached resources regardless of whether a worker is loaded.
-        try:
-            paths = [p for root in (Path('/opt/stress'), Path('/data/gigaedge/tts/model/text'))
-                     for p in root.rglob('*') if p.is_file()
-                     and p.name.endswith(('.onnx', '.data', '.npy'))]
-            return sum(p.stat().st_size for p in paths) if paths else None
-        except OSError:
-            return None
+        profile = getattr(worker, 'profile', 'gigaedge')
+        root = {'silero': Path('/opt/stress'), 'gigaedge': Path('/opt/gigaedge/tts/model/text')}.get(
+            profile, Path('/opt/ruaccent/small'))
+        suffixes = ('.onnx', '.data', '.npy')
     else:
         return None
+    return root, suffixes, exclude
+
+
+def weights_bytes(source):
+    """Actual bytes of weights and external tensors, read on the sampling thread."""
+    if source is None:
+        return None
+    root, suffixes, exclude = source
     try:
-        # GigaEdge includes separate .onnx.data tensors; use only model files.
-        paths = [p for p in root.rglob('*') if p.name.endswith(('.onnx', '.onnx.data', '.gguf')) and p.is_file()
-                 and not (name == 'tts' and row.get('model_family') == 'GigaEdge' and p.is_relative_to(root / 'text'))]
-        return sum(p.stat().st_size for p in paths) if paths else None
+        sizes = [p.stat().st_size for p in root.rglob('*') if p.name.endswith(suffixes)
+                 and (exclude is None or exclude not in p.parents) and p.is_file()]
+        return sum(sizes) if sizes else None
     except OSError:
         return None
 
 
-def snapshot(workers):
-    components = []
-    index = memory.process_index()
-    for name in ('tts',) + (('frontend',) if 'frontend' in workers else ()) + ('stt', 'conversation'):
+def _capture(workers):
+    """Worker state belongs to the event loop. Only immutable keys go to the thread."""
+    components, entries, sources = [], [], []
+    for name in ('tts', 'frontend', 'stt', 'conversation'):
         worker = workers.get(name)
         if worker is None:
-            components.append(dict(name=name, state='disabled', pid=None,
-                                   **memory.process(None), process_count=0, weights_bytes=None))
+            if name != 'frontend':
+                components.append(dict(name=name, state='disabled', pid=None,
+                                       **memory.process(None), process_count=0, weights_bytes=None))
             continue
-        row = worker.status()
-        if name == 'tts' and 'models' in row:
-            for model in row['models']:
-                model.update(memory.tree(model['pid'], index))
-                model['weights_bytes'] = weights_bytes(worker, model)
-            # PSS adds across process trees without double-counting shared
-            # pages. If any PSS is unavailable expose RSS as fallback.
-            for field in (*memory.PROCESS_FIELDS, 'process_count'):
-                values = [m.get(field) for m in row['models']]
-                row[field] = sum(values) if all(v is not None for v in values) else None
-            sizes = [m['weights_bytes'] for m in row['models'] if m['weights_bytes'] is not None]
-            row['weights_bytes'] = sum(sizes) if sizes else None
-        else:
-            row.update(memory.tree(row['pid'], index))
-            row['weights_bytes'] = weights_bytes(worker, row)
+        row = dict(worker.status())
+        if 'models' in row:
+            row['models'] = [dict(m) for m in row['models']]
+        for entry in row.get('models', [row]):
+            entries.append(entry)
+            sources.append((entry['pid'], _weight_source(worker, entry)))
         components.append(row)
-    gateway = memory.process(os.getpid())
+    return components, entries, tuple(sources)
+
+
+def _measure(sources, weight_cache):
+    index = memory.process_index()
+    sizes, processes = {}, {}
+    readings = []
+    for pid, source in sources:
+        if pid not in processes:
+            processes[pid] = memory.tree(pid, index)
+        # Image contents are fixed. STT installs switch directory atomically.
+        # Discard removed profiles and retry missing files on the next sample.
+        key = None
+        if source is not None:
+            try:
+                st = source[0].stat()
+                key = source, st.st_dev, st.st_ino, st.st_mtime_ns
+            except OSError:
+                pass
+        size = weight_cache.get(key)
+        if size is None:
+            size = weights_bytes(source)
+        if key is not None and size is not None:
+            sizes[key] = size
+        readings.append(dict(processes[pid], weights_bytes=size))
+    return readings, memory.process(os.getpid()), memory.container(), sizes
+
+
+def _total(rows, field):
+    values = [row.get(field) for row in rows]
+    return sum(values) if all(v is not None for v in values) else None
+
+
+def _voice_cards(models, frontend):
+    """Preserve raw process metrics for API clients, fold text into voice cards."""
+    if frontend is None:
+        return
+    for model in models:
+        family = model['model_family']
+        if family == 'Alisa' or frontend.get('shared'):
+            # Both voices need the same files on disk. They exist only once.
+            model['display'] = {'weights_bytes': _total((model, frontend), 'weights_bytes')}
+        if family == 'Alisa' and model['pid'] and frontend['pid'] and not frontend.get('memory_accounted_in'):
+            # A running shared SDK is already entirely in GigaEdge when attached.
+            for field in memory.PROCESS_FIELDS:
+                model['display'][field] = _total((model, frontend), field)
+
+
+def _assemble(components, entries, readings, gateway, container):
+    for entry, metrics in zip(entries, readings):
+        entry.update(metrics)
+    tts = components[0]
+    models = tts.get('models', [])
+    if models:
+        for field in (*memory.PROCESS_FIELDS, 'process_count'):
+            tts[field] = _total(models, field)
+        sizes = [m['weights_bytes'] for m in models if m['weights_bytes'] is not None]
+        tts['weights_bytes'] = sum(sizes) if sizes else None
+        frontend = next((c for c in components if c['name'] == 'frontend'), None)
+        if frontend and frontend.get('shared') and frontend['pid'] and any(
+                m['model_family'] == 'GigaEdge' and m['pid'] == frontend['pid'] for m in models):
+            frontend.update(dict.fromkeys(memory.PROCESS_FIELDS))
+            frontend.update(memory_accounted_in='GigaEdge', process_count=0)
+        _voice_cards(models, frontend)
     # The TTS row already aggregates both worker trees. Never sum them again.
-    engines = {field: sum(row[field] for row in components)
-               if all(row[field] is not None for row in components) else None
+    counted = [row for row in components if not row.get('memory_accounted_in')]
+    engines = {field: sum(row[field] for row in counted)
+               if all(row[field] is not None for row in counted) else None
                for field in ('pss_bytes', 'rss_bytes')}
     model_rows = [row for row in components if row['name'] != 'frontend']
     model_engines = {field: sum(row[field] for row in model_rows)
                      if all(row[field] is not None for row in model_rows) else None
                      for field in ('pss_bytes', 'rss_bytes')}
     return dict(timestamp=int(time.time()), uptime_seconds=round(time.monotonic() - START),
-                container=memory.container(), gateway=gateway, engines=engines,
+                container=container, gateway=gateway, engines=engines,
                 model_engines=model_engines,
                 components=components)
+
+
+def snapshot(workers):
+    components, entries, sources = _capture(workers)
+    return _assemble(components, entries, *_measure(sources, {})[:3])
+
+
+class StatusSampler:
+    """One demand-driven /proc sample per second for all monitor clients."""
+    def __init__(self, workers):
+        self.workers = workers
+        self.sources = self.task = None
+        self.weights = {}
+        self.until = 0
+
+    async def get(self):
+        while True:
+            components, entries, sources = _capture(self.workers)
+            if self.sources == sources and time.monotonic() < self.until:
+                return _assemble(components, entries, *self.metrics)
+            if self.task is None:
+                self.task = asyncio.create_task(self._sample(sources))
+            # A client timeout must not cancel another client's measurement.
+            await asyncio.shield(self.task)
+            # Recapture timers, requests and PIDs after disk I/O. A changed PID
+            # or profile must never inherit the previous process's memory.
+
+    async def _sample(self, sources):
+        try:
+            readings, gateway, container, self.weights = await asyncio.to_thread(
+                _measure, sources, self.weights)
+            self.metrics = readings, gateway, container
+            self.sources = sources
+            self.until = time.monotonic() + 1
+        finally:
+            self.task = None
 
 
 async def respond(writer, status, content_type, body, allow=None):
@@ -98,6 +199,8 @@ async def respond(writer, status, content_type, body, allow=None):
 
 
 async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=None):
+    sampler = StatusSampler(workers)
+
     async def handle(reader, writer):
         try:
             peer = writer.get_extra_info('peername')
@@ -128,10 +231,10 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                     page = SETTINGS_HTML if path == '/' and control is not None else HTML
                     await respond(writer, '200 OK', 'text/html; charset=utf-8', page.read_bytes())
                 elif method == 'GET' and path == '/api/status':
-                    await reply('200 OK', snapshot(workers))
+                    await reply('200 OK', await sampler.get())
                 elif path in ('/', '/monitor', '/api/status'):
                     await reply('405 Method Not Allowed', {'error': 'Метод не поддерживается'}, allow='GET')
-                elif path in ('/api/settings', '/api/settings/progress') and control is not None:
+                elif path in ('/api/settings', '/api/settings/progress', '/api/settings/areas') and control is not None:
                     if not control.allowed(headers):
                         await reply('401 Unauthorized', {'error': 'Требуется ключ администратора'})
                         return
@@ -140,6 +243,8 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                             await reply('200 OK', control.result)
                         else:
                             await reply('405 Method Not Allowed', {'error': 'Метод не поддерживается'}, allow='GET')
+                    elif path == '/api/settings/areas' and method != 'POST':
+                        await reply('405 Method Not Allowed', {'error': 'Метод не поддерживается'}, allow='POST')
                     elif method == 'GET':
                         await reply('200 OK', control.view())
                     elif method == 'POST':
@@ -151,6 +256,10 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                             n = int(headers.get('content-length', ''))
                             if not 0 < n <= 1024 * 1024: raise ValueError()
                             body = json.loads(await reader.readexactly(n))
+                            if path == '/api/settings/areas':
+                                result = await control.areas(body, headers)
+                                await reply('200 OK', result)
+                                return
                             result = control.submit(body, headers)
                         except PermissionError:
                             await reply('403 Forbidden', {'error': 'Обновите страницу и повторите'})

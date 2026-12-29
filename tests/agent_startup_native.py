@@ -1,12 +1,13 @@
-"""Run in the image with no network, after the verified conversation model is cached."""
+"""Run in the image with no network or model volume."""
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from gigaedge_models import CONVERSATION as MODEL
+
 PRIVATE = "never-log-the-credential"
-MODEL = Path("/data/gigaedge/function_calling")
 
 
 def failure(folder, *expected):

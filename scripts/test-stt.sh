@@ -5,7 +5,9 @@ state=$(mktemp -d)
 # Reuse TTS archives only. The recognizer begins with an empty store.
 cp -r assets "$state/assets-v1"
 mkdir "$state/config"
-echo '[{"heard":"дома","replace_with":"низкий приоритет"},{"heard":"закрой двери","replace_with":"ДвериФайл"}]' > "$state/config/stt-replacements.json"
+# Check file/option precedence on stable nouns. Different ASR models hear
+# the preceding verb differently. Multiword matching is covered by test_recognition.
+echo '[{"heard":"дома","replace_with":"низкий приоритет"},{"heard":"двери","replace_with":"ДвериФайл"}]' > "$state/config/stt-replacements.json"
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_cpu_limits.py
 # Verify actual Docker affinity and quota handling without accessing a live HA.
 first_cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
@@ -29,7 +31,9 @@ for managed in (True,False):
     else: raise AssertionError("excess threads accepted")
 print("CPU_LIMIT_AND_STT_DEFAULT_OK",case,n)'
 done
-docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_recognition.py
+for t in recognition stt_preload voice_session preload_lookup; do
+  docker run --init --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" "/tests/test_$t.py"
+done
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_gateway.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_disconnect.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_voice_routing.py
@@ -37,7 +41,7 @@ docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$i
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_conversation.py
 # The runtime catalogue is the test matrix; new generations automatically
 # get all four variants and a repeated offline/cache-unload run.
-mapfile -t cases < <(PYTHONPATH=runtime python3 -c '
+catalog=$(PYTHONPATH=runtime python3 -c '
 import gigaam
 entries=list(gigaam.MODELS.items())
 for i,(label,key) in enumerate(entries):
@@ -45,6 +49,8 @@ for i,(label,key) in enumerate(entries):
     if i+1==len(entries) or entries[i+1][1].split("_",1)[0]!=key.split("_",1)[0]:
         print(key+"|"+label+"|beta")
 ')
+test -n "$catalog"
+mapfile -t cases <<< "$catalog"
 for entry in "${cases[@]}"; do
   IFS="|" read -r code label channel <<< "$entry"
   net=bridge
@@ -143,3 +149,29 @@ PY
   docker rm "$cid"
   trap - EXIT
 done
+
+# The live switch above left exactly the selected model on disk. A persistent
+# recognizer must warm that model offline without counting a synthetic request.
+[[ $channel == beta ]]
+printf '{"tts":false,"stt":true,"stt_model":"%s","stt_idle":0,"stt_prepack":true,"keep_models":false}\n' "$code" > "$state/options.json"
+cid=$(docker run -d --memory=1500m --network none -v "$state:/data" \
+  -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" -e "CHECK_MODEL=$label" "$image")
+trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
+docker exec -i "$cid" python - <<'PY'
+import asyncio, os, sys
+from pathlib import Path
+sys.path.insert(0, '/tests')
+from stt import read_pcm, request, wait_preloaded, stt_status
+row = wait_preloaded(os.environ['CHECK_MODEL'])
+pcm = read_pcm(Path('/samples/lite-0.wav'))
+text = asyncio.run(asyncio.wait_for(request(pcm), 60)).lower()
+assert 'дом' in text and 'двер' in text, text
+used = stt_status()
+assert used['pid'] == row['pid'] and used['startup_seconds'] == row['startup_seconds'], used
+assert used['requests'] == 1 and used['failures'] == 0, used
+print('STT_OFFLINE_PRELOAD_OK', row['label'], row['startup_seconds'])
+PY
+docker stop -t 10 "$cid" >/dev/null
+test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+docker rm "$cid"
+trap - EXIT

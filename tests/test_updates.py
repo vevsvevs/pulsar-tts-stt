@@ -1,8 +1,12 @@
 """Offline regression tests for the updater; no live downloads or git writes."""
+import contextlib
 import hashlib
 import io
 import tarfile
 import json
+import os
+import runpy
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +30,69 @@ class Updates(unittest.TestCase):
         vers=list(update_scan.version_candidates(info,"1.0"))
         self.assertEqual([v for v,_ in vers],["1.5"])
         self.assertEqual(set(vers[0][1]),{"x86_64","aarch64"})
+
+    def test_notes_use_applied_versions_only(self):
+        info = {"info": {"version": "2.0"}, "releases": {
+            "2.0": [wheel("demo", "x86_64")],
+            "1.5": [wheel("demo", cpu, "1.5") for cpu in update_scan.CPUS]}}
+        notes, reports = [], []
+        with tempfile.TemporaryDirectory() as work:
+            pin = Path(work)/"test.lock"
+            pin.write_text("demo==1.0 --hash=sha256:" + "0"*64 + "\n")
+            with patch.object(update_scan, "LOCKS", [pin]):
+                update_scan.update_locks({}, {}, reports, notes, {"demo": info})
+                self.assertIn("demo==1.5", pin.read_text())
+                self.assertFalse(any("2.0" in line for line in reports))
+                self.assertEqual(notes, ["demo — 1.0 → 1.5"])
+                update_scan.update_locks({}, {}, reports, notes, {"demo": info})
+                self.assertEqual(len(notes), 1)
+        old = "## 1.1.3\n\n- Previous\n"
+        new = update_scan.changelog(old, "1.1.4", notes)
+        self.assertEqual(new, "## 1.1.4\n\n- demo — 1.0 → 1.5\n\n" + old)
+        self.assertEqual(update_scan.changelog(new, "1.1.4", []), new)
+
+    def test_unpublished_notes_and_component_chains(self):
+        release = "## 1.1.2\n\n- Stable\n"
+        draft = "## 1.1.3\n\n### После обновления\n\nСохраните настройки.\n\n- regex — 1 → 2\n\n"
+        actual = update_scan.changelog(draft + release, "1.1.4",
+                                       ["regex — 2 → 3", "CMake — 1 → 2", "CMake — 1 → 2"],
+                                       stable="1.1.2")
+        self.assertEqual(actual, "## 1.1.4\n\n### После обновления\n\nСохраните настройки.\n\n"
+                                 "- regex — 1 → 3\n- CMake — 1 → 2\n\n" + release)
+        self.assertEqual(update_scan.changelog(actual, "1.1.4", [], stable="1.1.2"), actual)
+
+    def test_manual_candidate_without_network(self):
+        root = Path.cwd()
+        with tempfile.TemporaryDirectory() as work, contextlib.chdir(work), \
+                patch("urllib.request.urlopen", side_effect=AssertionError("network")), \
+                patch.dict(os.environ, SCAN_UPSTREAM="false", FORCE_PATCH="true",
+                           PREVIOUS_VERSION="1.1.2", TARGET_VERSION="1.1.4",
+                           GITHUB_STEP_SUMMARY="summary", GITHUB_OUTPUT="output"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            Path("lite").mkdir()
+            Path("pulsar").mkdir()
+            shutil.copyfile(root/"lite/sources.json", "lite/sources.json")
+            Path("README.md").write_text("ghcr.io/vevsvevs/pulsar-tts-stt:1.1.3\n")
+            Path("pulsar/config.yaml").write_text('version: "1.1.3"\n')
+            Path("pulsar/next.md").write_text("- New\n- Also new\n")
+            log = Path("pulsar/CHANGELOG.md")
+            log.write_text("## 1.1.3\n\n- Beta\n\n## 1.1.2\n\n- Stable\n")
+            runpy.run_path(str(root / "lite/watch.py"))
+            self.assertIn("errors=false", Path("output").read_text())
+            self.assertIn("changed=true", Path("output").read_text())
+            self.assertFalse(Path("pulsar/next.md").exists())
+            self.assertEqual(log.read_text(), "## 1.1.4\n\n- New\n- Also new\n\n- Beta\n\n## 1.1.2\n\n- Stable\n")
+            self.assertEqual(Path("pulsar/config.yaml").read_text(), 'version: "1.1.4"\n')
+            self.assertTrue(Path("README.md").read_text().endswith(":1.1.4\n"))
+
+    def test_apt_target_versions_and_architecture(self):
+        old = dict.fromkeys(('amd64', 'arm64'), ["Inst libfoo [0.8] (1.0 Debian [all])"])
+        new = {arch: ["Inst libfoo (1.1 Debian [all])"] for arch in old}
+        new["arm64"].append("Inst bar (1:2.0+deb12u1 Debian [arm64])")
+        self.assertEqual(update_scan.debian_changes(old, new),
+                         ["Debian · libfoo — 1.0 → 1.1", "Debian · bar (arm64) — нет в плане apt → 1:2.0+deb12u1"])
+        current = json.loads(Path("lite/debian-packages.json").read_text())
+        self.assertEqual(update_scan.debian_changes(current, current), [])
 
     def test_yanked_python_and_universal(self):
         bad=wheel("demo","x86_64",yanked=True)
@@ -68,6 +135,8 @@ class Updates(unittest.TestCase):
                         source='class '+cls+':\n'+''.join(
                             '    async def '+m+'(self): pass\n' for m in sorted(methods)
                             if (name,m)!=missing)
+                        if name == "handler.py" and missing != (name, "preprocess_text_for_stress"):
+                            source += "def preprocess_text_for_stress(text, model): pass\n"
                         data=source.encode()
                         member=tarfile.TarInfo('espeak-ng-data-'+rev+'/wyoming_piper_accent/2.0+/'+name)
                         member.size=len(data)
@@ -77,6 +146,49 @@ class Updates(unittest.TestCase):
             write(('handler.py','_flush_buffer'))
             with self.assertRaisesRegex(ValueError,'_flush_buffer'):
                 validate_fork(archive,rev)
+            write(("handler.py", "preprocess_text_for_stress"))
+            with self.assertRaisesRegex(ValueError, "preprocess_text_for_stress"):
+                validate_fork(archive,rev)
+
+    def test_profiles_include_upstream_dictionary_and_baked_llm(self):
+        from check_frontend_inputs import profile_files, catalog_report
+        from install_profiles import FOLDER, SILERO, SILERO_REV
+        files = profile_files()
+        self.assertTrue({FOLDER + name for name in SILERO if name != "ru_dict"} <= files.keys())
+        self.assertIn("espeak-ng-data/ru_dict", files)
+        report = catalog_report()
+        self.assertIn(SILERO_REV[:12], report)
+        self.assertIn("Conversation", report)
+
+    def test_edge_ignores_unrelated_changes_and_checks_baked_manifest(self):
+        registry = json.loads(update_scan.REGISTRY.read_text())
+        path = Path("runtime/gigaedge_models.json")
+        data = json.loads(path.read_text())
+        notice = Path("THIRD_PARTY_NOTICES")
+        text = notice.read_text()
+        repo = "ai-sage/GigaEdge-LLM"
+        files = {name: {"lfs": meta.copy()} for name,meta in data[repo]["files"].items()}
+        files["README.md"] = {}
+        tip = "b"*40
+        with tempfile.TemporaryDirectory() as work, contextlib.chdir(work), \
+                patch.object(update_scan, "hub_info", side_effect=lambda r:
+                             (tip, files) if r == repo else (data[r]["revision"], {})):
+            path.parent.mkdir()
+            path.write_text(json.dumps(data))
+            notice.write_text(text)
+            changes = []
+            update_scan.update_hub(registry, [], changes, asr=False)
+            self.assertFalse(changes)
+            files["function_calling/model/new.gguf"] = {}
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                update_scan.update_hub(registry, [], changes, asr=False)
+            self.assertEqual(json.loads(path.read_text()), data)
+            del files["function_calling/model/new.gguf"]
+            files["function_calling/model/function_calling.gguf"]["lfs"]["sha256"] = "a"*64
+            update_scan.update_hub(registry, [], changes, asr=False)
+            self.assertEqual(changes, [f"GigaEdge Conversation — {data[repo]['revision'][:12]} → {tip[:12]}"])
+            self.assertEqual(json.loads(path.read_text())[repo]["revision"], tip)
+            self.assertIn(f"/{repo}/tree/{tip}", notice.read_text())
 
     def test_small_inventory_and_cache(self):
         import ruaccent_models as small
@@ -128,7 +240,12 @@ class Updates(unittest.TestCase):
                 patch.object(update_scan, "hub_info", return_value=("b"*40,entries)):
             path = Path(work)/"catalog"
             path.write_text(data)
-            update_scan.update_gigaam([], [], path)
+            changes = []
+            update_scan.update_gigaam([], changes, path)
+            self.assertFalse(changes)
+            current["files"]["v4_ctc.int8.onnx"]["sha256"] = "a"*64
+            update_scan.update_gigaam([], changes, path)
+            self.assertIn("GigaAM v4 INT8 — " + current["revision"][:12] + " → " + "b"*12, changes)
             expected = dict(current, revision="b"*40)
             self.assertEqual(json.loads(path.read_text())["models"]["4"],expected)
             path.write_text(data)

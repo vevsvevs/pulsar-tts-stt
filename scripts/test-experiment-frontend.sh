@@ -59,17 +59,15 @@ cid=$(docker run --init -d --memory=2g -v "$state:/data" \
     -v "$PWD/tests:/tests:ro" -v "$out:/results:ro" "$image")
 wait_ready
 docker exec "$cid" python -c '
-import asyncio,json,sys,urllib.request
+import asyncio,sys
 from pathlib import Path
 sys.path.insert(0,"/tests")
-from stt import read_pcm,request
-def status():
-    with urllib.request.urlopen("http://127.0.0.1:8099/api/status",timeout=5) as f:
-        return next(x for x in json.load(f)["components"] if x["name"]=="stt")
-assert status()["startup_seconds"] is None
+from stt import read_pcm,request,wait_preloaded,stt_status
+ready=wait_preloaded("GigaAM v3 CTC")
 text=asyncio.run(asyncio.wait_for(request(read_pcm(Path("/results/trial-0-legacy/home.wav")), paced=True),120))
-row=status()
-assert text and row["startup_seconds"] is not None,(text,row)
+row=stt_status()
+assert text and row["startup_seconds"] == ready["startup_seconds"],(text,row)
+assert row["pid"] == ready["pid"] and row["requests"] == 1 and not row["failures"],row
 print("STT_READY",row["startup_seconds"],text)
 ' | tee "$out/stt-readiness.txt"
 docker stop -t 10 "$cid" >/dev/null

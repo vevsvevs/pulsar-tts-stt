@@ -5,12 +5,99 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import monitor
 import model_store
 import settings
 from web_settings import SettingsControl
+
+
+class SharedProcessMemory(unittest.TestCase):
+    def snapshot(self, giga_pid, text_pid, *, shared=True, alisa_pid=1):
+        tts, frontend = Mock(), Mock()
+        tts.status.return_value = dict(name='tts', models=[
+            dict(name='tts', model_family='Alisa', pid=alisa_pid),
+            dict(name='tts', model_family='GigaEdge', pid=giga_pid)])
+        frontend.status.return_value = dict(name='frontend', pid=text_pid, shared=shared)
+        frontend.profile = tts.frontend.profile = 'gigaedge' if shared else 'silero'
+
+        def tree(pid, index):
+            size = 10 * (pid or 0)
+            return dict(pss_bytes=size, rss_bytes=2 * size, process_count=int(pid is not None))
+
+        with patch.object(monitor.memory, 'tree', side_effect=tree), patch.object(monitor, 'weights_bytes', side_effect=[11, 21 if shared else 31, 10]):
+            return monitor.snapshot(dict(tts=tts, frontend=frontend))
+
+    def test_combined_sdk_counted_only_once(self):
+        data = self.snapshot(2, 2)
+        self.assertEqual(data['engines'], dict(pss_bytes=30, rss_bytes=60))
+        self.assertEqual(data['model_engines'], data['engines'])
+        tts, frontend = data['components'][:2]
+        self.assertEqual(tts['models'][1]['pss_bytes'], 20)
+        alisa, giga = tts['models']
+        self.assertEqual(alisa['display'], dict(weights_bytes=21))
+        self.assertEqual(giga['display'], dict(weights_bytes=31))
+        self.assertEqual(tts['weights_bytes'] + frontend['weights_bytes'], 42)
+        self.assertEqual(frontend['memory_accounted_in'], 'GigaEdge')
+        self.assertEqual(frontend['process_count'], 0)
+        self.assertIsNone(frontend['pss_bytes'])
+        self.assertIsNone(frontend['rss_bytes'])
+
+    def test_alisas_sdk_stays_counted_when_giga_voice_unloads(self):
+        data = self.snapshot(None, 2)
+        self.assertEqual(data['engines'], dict(pss_bytes=30, rss_bytes=60))
+        self.assertEqual(data['model_engines'], dict(pss_bytes=10, rss_bytes=20))
+        self.assertEqual(data['components'][1]['pss_bytes'], 20)
+        alisa, giga = data['components'][0]['models']
+        self.assertEqual(alisa['display']['pss_bytes'], 30)
+        self.assertEqual(alisa['display']['rss_bytes'], 60)
+        self.assertEqual(giga['pss_bytes'], 0)
+
+    def test_idle_sdk_not_attributed_to_unloaded_alisa(self):
+        for giga_pid in (None, 2):
+            data = self.snapshot(giga_pid, 2, alisa_pid=None)
+            self.assertEqual(data['engines'], dict(pss_bytes=20, rss_bytes=40))
+            alisa = data['components'][0]['models'][0]
+            self.assertNotIn('pss_bytes', alisa['display'])
+
+    def test_mitrokun_has_own_process(self):
+        data = self.snapshot(2, 3, shared=False)
+        self.assertEqual(data['engines'], dict(pss_bytes=60, rss_bytes=120))
+        self.assertEqual(data['model_engines'], dict(pss_bytes=30, rss_bytes=60))
+        self.assertEqual(data['components'][1]['pss_bytes'], 30)
+        alisa, giga = data['components'][0]['models']
+        self.assertEqual(alisa['display']['pss_bytes'], 40)
+        self.assertEqual(alisa['display']['weights_bytes'], 21)
+        self.assertEqual(giga['weights_bytes'], 31)
+        self.assertEqual(giga['pss_bytes'], 20)
+
+    def test_shared_text_weights_listed_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'text').mkdir()
+            (root / 'voice.onnx').write_bytes(b'123')
+            (root / 'text' / 'text.onnx').write_bytes(b'45')
+            (root / 'text' / 'text.onnx.data').write_bytes(b'6789')
+            (root / 'text' / 'homographs.data').write_bytes(b'AB')
+            tts = Mock()
+            tts.frontend.profile = 'gigaedge'
+            voice = dict(name='tts', model_family='GigaEdge')
+            text = dict(name='frontend')
+
+            def file_path(path):
+                return root / path.removeprefix('/opt/gigaedge/tts/model').lstrip('/')
+
+            with patch.object(monitor, 'Path', side_effect=file_path):
+                self.assertEqual(monitor.weights_bytes(monitor._weight_source(tts, voice)), 3)
+                self.assertEqual(monitor.weights_bytes(monitor._weight_source(tts.frontend, text)), 8)
+                tts.frontend.profile = 'silero'
+                self.assertEqual(monitor.weights_bytes(monitor._weight_source(tts, voice)), 11)
+
+    def test_no_memory_alias_for_unloaded_models(self):
+        row = self.snapshot(None, None)['components'][1]
+        self.assertNotIn('memory_accounted_in', row)
+        self.assertEqual(row['rss_bytes'], 0)
 
 
 class SaveRuntime:
@@ -159,61 +246,128 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(data)['id'], result['id'])
         return result
 
-    async def test_unavailable_partial_then_download_failure(self):
-        def probe(url, size):
-            if 'istupakov' in url:
-                raise OSError()
-            return size
-        with patch.object(model_store, 'probe', side_effect=probe), patch.object(model_store.ru, 'prepare', side_effect=OSError()) as download:
-            result = await self.submit({'settings': dict(stt=True, stt_model='GigaAM v4 CTC',
-                                                        frontend_accent='ruaccent', threads=3)})
+    async def test_area_list_auth_and_binding_to_address(self):
+        path = '/api/settings/areas'
+        for headers, status in [({}, b'401'), (self.credentials('stale'), b'403'),
+                                ({**self.credentials(), 'Sec-Fetch-Site':'cross-site'}, b'403')]:
+            header, _ = await self.request(path, 'POST', headers=headers, body={})
+            self.assertIn(status, header)
+        with patch.object(self.control.runtime, 'area_choices', create=True,
+                          return_value={'stable':'Кухня'}) as areas:
+            header, _ = await self.request(path,'POST',headers=self.credentials(),
+                                           body={'ha_url':'http://other.local'})
+            self.assertIn(b'400',header)
+            areas.assert_not_called()
+            header, data = await self.request(path,'POST',headers=self.credentials(),body={})
+            self.assertIn(b'200',header)
+            self.assertEqual(json.loads(data)['areas'], {'stable':'Кухня'})
+            self.assertNotIn(b'private-test-token',data)
+            self.assertEqual(areas.call_args.args[0]['ha_token'],'private-test-token')
+            self.assertFalse(self.config.exists())
+
+    async def test_area_required_and_rechecked_after_review(self):
+        body={'settings':{'conversation':True}}
+        for value in ['', None, 2, '  ']:
+            body['settings']['conversation_area_id']=value
+            header,_=await self.request('/api/settings','POST',headers=self.credentials(),body=body)
+            self.assertIn(b'400',header)
+        body['settings']['conversation_area_id']='stable'
+        with patch.object(self.control.runtime,'area_choices',create=True,return_value={}) as areas, \
+                patch.object(model_store,'plan',return_value=([],[dict(field='stt',name='STT')],{})) as plan:
+            result=await self.submit(body)
+            self.assertEqual(result['state'],'error')
+            plan.assert_not_called()
+            areas.return_value={'stable':'Кухня'}
+            result=await self.submit(body)
+            self.assertEqual(result['state'],'review')
+            areas.return_value={'another':'Кухня'}
+            result=await self.submit({'confirm':result['id']})
+            self.assertEqual(result['state'],'error')
+            self.assertFalse(self.config.exists())
+            areas.return_value={'stable':'Столовая'}
+            plan.return_value=([],[],{})
+            self.assertEqual((await self.submit(body))['state'],'done')
+            self.assertEqual(settings.load()['conversation_area_id'],'stable')
+            self.assertNotIn('Столовая',self.config.read_text())
+            areas.return_value={}
+            self.assertEqual((await self.submit(body))['state'],'error')
+
+    async def test_unavailable_or_interrupted_stt_keeps_bundled_conversation(self):
+        with patch.object(model_store, 'probe', side_effect=OSError()) as probe, \
+                patch.object(self.control.runtime, 'area_choices', create=True, return_value={'stable':'Кухня'}), \
+                patch.object(model_store.gigaam, 'prepare', side_effect=OSError()) as download:
+            change = dict(stt=True, stt_model='GigaAM v4 CTC', conversation=True,
+                          conversation_area_id='stable', threads=3)
+            result = await self.submit({'settings':change})
             self.assertEqual(result['state'], 'review', result)
             self.assertNotIn('source', result['warnings'][0])
-            self.assertEqual(set(result['downloads'][0]), {'name', 'size'})
-            self.assertEqual(result['restored']['stt'], False)
+            self.assertFalse(result['restored']['stt'])
             self.assertEqual(result['restored']['stt_model'], settings.DEFAULTS['stt_model'])
-            self.assertEqual([x['name'] for x in result['downloads']], ['RUAccent Small'])
+            self.assertEqual(result['downloads'], [])
+            self.assertNotIn('conversation', result['restored'])
+            probe.side_effect = lambda url, size: size
+            result = await self.submit({'settings':change})
+            self.assertEqual([x['name'] for x in result['downloads']], ['GigaAM v4 CTC'])
+            self.assertEqual(set(result['downloads'][0]), {'name', 'size'})
             self.assertGreater(result['downloads'][0]['size'], 0)
             download.assert_not_called()
             self.assertFalse(self.config.exists())
             result = await self.submit({'confirm':result['id']})
             self.assertTrue(result['warnings'][0]['interrupted'])
             self.assertNotIn('source', result['warnings'][0])
-            self.assertEqual(result['restored'], dict(frontend_accent='silero'))
+            self.assertFalse(result['restored']['stt'])
+            self.assertNotIn('conversation', result['restored'])
             self.assertEqual(result['downloads'], [])
             self.assertFalse(self.config.exists())
             result = await self.submit({'confirm':result['id']})
             self.assertEqual(result['state'], 'done')
             self.assertEqual(settings.load()['threads'], 3)
             self.assertFalse(settings.load()['stt'])
+            self.assertTrue(settings.load()['conversation'])
 
     async def test_deduplicate_and_one_time_confirmation(self):
         _, data = await self.request('/api/settings/progress')
         self.assertNotIn(b'private-test-token', data)
         with patch.object(model_store, 'probe', side_effect=lambda url, size: size):
-            change = dict(tts_model=settings.VOICES[1], frontend_normalizer='gigaedge',
-                          frontend_accent='gigaedge', frontend_foreign='gigaedge')
+            change = dict(stt=True, stt_model='GigaAM v4 CTC', frontend_profile='ruaccent')
             result = await self.submit({'settings':change})
-            self.assertEqual(result['state'], 'review')
-            files = model_store.edge.resources('tts', text_only=True, text_stages='nfs')[2]
-            self.assertEqual(sum(r['size'] for r in result['downloads']), sum(v['size'] for v in files.values()))
+            self.assertEqual(result['state'], 'review', result)
+            groups = list(model_store.groups(dict(settings.DEFAULTS, **change)))
+            self.assertEqual(len(groups), 1)
+            self.assertEqual(result['downloads'], model_store.describe(groups * 2))
+            self.assertEqual(result['downloads'][0]['name'], 'GigaAM v4 CTC')
             self.assertFalse(self.config.exists())
-            with patch.object(model_store.edge, 'prepare') as download:
+            with patch.object(model_store.gigaam, 'prepare') as download:
                 self.assertEqual((await self.submit({'confirm':result['id']}))['state'], 'done')
-                self.assertTrue(download.called)
+                download.assert_called_once()
             header, _ = await self.request('/api/settings','POST',headers=self.credentials(),body={'confirm':result['id']})
             self.assertIn(b'400 Bad Request', header)
 
-    async def test_all_voices_are_local(self):
+    async def test_all_voices_and_profiles_are_local(self):
         with patch.object(model_store, 'probe') as probe:
             for voice in (*settings.VOICES[1:], settings.VOICES[0]):
-                self.assertEqual((await self.submit({'settings': dict(tts_model=voice)}))['state'], 'done')
+                for profile in settings.FRONTEND_PROFILES:
+                    result = await self.submit({'settings': dict(tts_model=voice, frontend_profile=profile)})
+                    self.assertEqual(result['state'], 'done', result)
+                    _, data = await self.request('/api/settings', headers=self.credentials())
+                    saved = json.loads(data)['settings']
+                    self.assertEqual(saved['frontend_profile'], profile)
+                    self.assertEqual(saved['tts_model'], voice)
+                    self.assertTrue({'frontend_normalizer','frontend_accent','frontend_foreign'}.isdisjoint(saved))
             probe.assert_not_called()
+
+    async def test_reject_retired_profile_options(self):
+        for change in (dict(frontend_normalizer='pulsar'), dict(frontend_accent='gigaedge'),
+                       dict(frontend_foreign='gigaedge'), dict(frontend_profile='pulsar'),
+                       dict(frontend_profile='auto'), dict(frontend_unload_with_tts=True)):
+            header, _ = await self.request('/api/settings', 'POST', headers=self.credentials(), body={'settings':change})
+            self.assertIn(b'400 Bad Request', header)
+        self.assertFalse(self.config.exists())
 
     async def test_disk_shortage_does_not_change_config(self):
         with patch.object(model_store, 'probe', side_effect=lambda url, size: size), patch('shutil.disk_usage') as usage:
             usage.return_value.free = 1
-            result = await self.submit({'settings':dict(frontend_accent='ruaccent')})
+            result = await self.submit({'settings':dict(stt=True, stt_model='GigaAM v4 CTC')})
             self.assertEqual(result['state'], 'error')
             self.assertIn('места', result['message'])
             self.assertFalse(self.config.exists())

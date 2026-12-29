@@ -1,17 +1,15 @@
 """Plan missing files from the same pinned catalogs used by the installers."""
 import concurrent.futures
 import contextvars
-import json
 import re
 import shutil
 import stat
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
 
-import frontend_contract as frontend
 import gigaam
+import graph_cache
 import gigaedge_models as edge
 import ruaccent_models as ru
 from settings import SettingsError
@@ -39,22 +37,6 @@ class Group:
     extra: int = 0
 
 
-def hf_files(folder, base, files):
-    if folder.is_symlink() or folder.parent.is_symlink():
-        raise ValueError('Invalid cache')
-    return {base + quote(name): meta['size'] for name, meta in files.items()
-            if not edge.check(folder, {name: meta})}
-
-
-def edge_options(cfg):
-    if cfg['tts']:
-        for (field, code), title in zip(frontend.STAGES, ('нормализация', 'иностранные слова', 'ударения')):
-            if cfg[field] == 'gigaedge':
-                yield field, 'GigaEdge · ' + title, 'tts', dict(text_only=True, text_stages=code)
-    if cfg['conversation']:
-        yield 'conversation', 'GigaEdge Conversation', 'function_calling', {}
-
-
 def groups(cfg):
     if cfg['stt']:
         label = cfg['stt_model']
@@ -74,20 +56,6 @@ def groups(cfg):
                 extra = sum(p.stat().st_size for p in folder.glob('*') if p.is_file() and not p.is_symlink())
             yield Group('stt_model', 'stt', label, source, urls,
                         lambda: gigaam.prepare(key, True, gigaam.CACHE, retain=True), extra)
-    if cfg['tts'] and cfg['frontend_accent'] == 'ruaccent':
-        rev, files = ru.validate(json.loads(ru.LOCK.read_text()))
-        folder = ru.CACHE / 'small'
-        urls = hf_files(folder, f'https://huggingface.co/{ru.REPO}/resolve/{rev}/', files)
-        if urls or not ru.clean(folder):
-            yield Group('frontend_accent', 'tts', 'RUAccent Small', HF, urls,
-                        lambda: ru.prepare(ru.CACHE), sum(v['size'] for v in files.values()) - sum(urls.values()))
-    for field, label, kind, opts in edge_options(cfg):
-        repo, rev, files = edge.resources(kind, **opts)
-        urls = hf_files(edge.CACHE / kind, f'https://huggingface.co/{repo}/resolve/{rev}/{kind}/', files)
-        if urls:
-            extra = sum(v['size'] for v in files.values()) - sum(urls.values()) if kind != 'tts' else 0
-            yield Group(field, 'tts' if kind == 'tts' else 'conversation', label, HF, urls,
-                        lambda k=kind, o=opts: edge.prepare(k, edge.CACHE, **o), extra)
 
 
 def probe(url, expected):
@@ -184,15 +152,23 @@ def install(pending, notify):
 
 
 def cache_size():
+    return _cache_size((gigaam.CACHE, edge.CACHE, ru.CACHE, graph_cache.ROOT))
+
+
+def stt_cache_size():
+    return _cache_size((gigaam.CACHE,))
+
+
+def _cache_size(roots):
     # GigaAM variants can share hard links. Count real copies separately,
     # even when their names, sizes or contents happen to be identical.
     seen = set()
     total = 0
-    for root in (gigaam.CACHE, edge.CACHE, ru.CACHE):
+    for root in roots:
         if root.is_symlink():
             continue
         for path in root.rglob('*'):
-            if path.name.startswith('.'):
+            if path.name.startswith('.') or (root == edge.CACHE and path.parent == root / 'scenes'):
                 continue
             try:
                 info = path.lstat()
@@ -222,75 +198,51 @@ def prune(root, keep):
 
 
 def cleanup(cfg, *, startup=False):
-    """Run after request drain. Only prune application-owned cache trees."""
+    """Prune unused STT models only. Graph and KV lifetimes are independent."""
     keep = cfg['keep_models']
-    if not keep or startup:
-        root = gigaam.CACHE
-        if root.is_dir() and not root.is_symlink():
-            selected = gigaam.MODELS[cfg['stt_model']] if cfg['stt'] else None
-            for folder in root.iterdir():
-                key = folder.name
-                if folder.is_symlink() or key not in gigaam.MODELS.values():
-                    gigaam.remove(folder)
-                elif key == selected or (keep and gigaam.valid(folder, key)):
-                    prune(folder, set(gigaam.files(key)))
-                else:
-                    gigaam.remove(folder)
-        allowed = {'tts': set(), 'function_calling': set()}
-        if keep:
-            for kind in allowed:
-                _, _, files = edge.resources(kind, text_only=kind == "tts")
-                allowed[kind].update(files)
+    root = gigaam.CACHE
+    if (keep and not startup) or root.is_symlink() or not root.is_dir():
+        return
+    selected = gigaam.MODELS[cfg['stt_model']] if cfg['stt'] else None
+    for folder in root.iterdir():
+        key = folder.name
+        if folder.is_symlink() or key not in gigaam.MODELS.values():
+            gigaam.remove(folder)
+        elif key == selected or (keep and gigaam.valid(folder, key)):
+            prune(folder, set(gigaam.files(key)))
         else:
-            for _, _, kind, opts in edge_options(cfg):
-                allowed[kind].update(edge.resources(kind, **opts)[2])
-        if not edge.CACHE.is_symlink():
-            for kind, names in allowed.items():
-                root = edge.CACHE / kind
-                if startup and keep and root.is_dir() and not root.is_symlink():
-                    # Keep only verified files of the pinned version, including shared text assets.
-                    files = edge.spec(kind)[2]
-                    names = {n for n in names if edge.check(root, {n: files[n]})}
-                prune(root, names)
-            if startup:
-                for p in edge.CACHE.glob('.function_calling-*'):
-                    gigaam.remove(p)
-                prune(edge.CACHE / 'tts-frontend', set())
-        if not ru.CACHE.is_symlink():
-            small = keep or (cfg['tts'] and cfg['frontend_accent'] == 'ruaccent')
-            root = ru.CACHE / 'small'
-            if startup and keep and root.is_dir() and not root.is_symlink():
-                files = ru.validate(json.loads(ru.LOCK.read_text()))[1]
-                small = edge.check(root, files)
-            prune(root, ru.FILES if small else set())
-            if startup:
-                for p in ru.CACHE.glob('tmp*'):
-                    gigaam.remove(p)
+            gigaam.remove(folder)
+
+
+def _retire_conversation():
+    """Verify the replacement once, on upgrade. Preserve snapshots and unknown files."""
+    legacy = edge.CACHE / 'function_calling'
+    if legacy.is_symlink() or not legacy.is_dir():
+        return
+    files = edge.spec('function_calling')[2]
+    owned = [p for p in legacy.rglob('*') if p.relative_to(legacy).as_posix() in files
+             and not p.is_symlink() and p.is_file()]
+    if not owned or not edge.check(edge.CONVERSATION, files):
+        return
+    for p in owned:
+        p.unlink()
+    for folder in (legacy / 'model', legacy):
+        if not folder.is_symlink() and folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
 
 
 def migrate_bundled():
     """Remove obsolete app-owned downloads even if an optional service is offline."""
     if not edge.CACHE.is_symlink():
-        old = edge.CACHE / 'tts-frontend'
-        target = edge.CACHE / 'tts'
-        if old.is_dir() and not old.is_symlink() and not target.is_symlink():
-            for name, info in edge.resources('tts', text_only=True)[2].items():
-                if edge.check(old, {name: info}) and not edge.check(target, {name: info}):
-                    dest = target / name
-                    if any(d.is_symlink() for d in dest.parents if d.is_relative_to(target)):
-                        continue
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    (old / name).replace(dest)
-        for folder in (old, target):
-            if folder.is_symlink():
-                continue
-            for name in edge.resources('tts', acoustic_only=True)[2]:
-                path = folder / name
-                if any(d.is_symlink() for d in path.parents if d.is_relative_to(folder)):
-                    continue
-                for item in (path, path.with_suffix(path.suffix + '.part')):
-                    if item.is_file() and not item.is_symlink():
-                        item.unlink()
+        for name in ('tts-frontend', 'tts'):
+            prune(edge.CACHE / name, set())
+        _retire_conversation()
+        for p in edge.CACHE.glob('.function_calling-*'):
+            gigaam.remove(p)
+    if not ru.CACHE.is_symlink():
+        prune(ru.CACHE / 'small', set())
+        for p in ru.CACHE.glob('tmp*'):
+            gigaam.remove(p)
     legacy = DATA / 'assets-v1'
     if legacy.is_dir() and not legacy.is_symlink():
         for p in legacy.glob('pulsar-alisa-*.tar.gz'):

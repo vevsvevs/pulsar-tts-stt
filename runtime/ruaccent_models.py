@@ -31,6 +31,9 @@ def validate(data):
 
 
 def prepare(root=CACHE, lock=LOCK):
+    baked = Path('/opt/ruaccent/small')
+    if root == CACHE and lock == LOCK and baked.is_dir():
+        return baked
     revision, files = validate(json.loads(lock.read_text()))
     if root.is_symlink():
         raise ValueError("Invalid RUAccent cache")

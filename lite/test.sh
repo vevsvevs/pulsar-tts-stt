@@ -4,19 +4,17 @@ mkdir -p samples assets/sources
 cp build/pulsar-alisa-*.tar.gz assets/
 cp build/sources/mitrokun.tar.gz assets/sources/
 mkdir -p settings
-cp -r tests tests48
-sed -i 's/^PCM = (22050/PCM = (48000/' tests48/smoke.py
 modes=(lite resample48)
 if [[ ${SKIP_REFERENCE:-false} != true ]]; then modes=(reference "${modes[@]}"); fi
 for kind in "${modes[@]}"; do
-    tests=tests
+    rate=22050
     options=()
     mode="Оригинал"
     expected="Pulsar TTS"
     if [[ $kind == reference ]]; then expected="$PREVIOUS_NAME"; fi
     if [[ $kind == resample48 ]]; then
         mode="Пересчёт · 48 000 Гц"
-        tests=tests48
+        rate=48000
     fi
     if [[ $kind != reference ]]; then
         code=native
@@ -32,7 +30,7 @@ for kind in "${modes[@]}"; do
     net=none
     if [[ $kind == reference ]]; then net=bridge; fi
     cid=$(docker run -d --network "$net" --cpus=2 --memory=2g -e TTS_THREADS=1 -e EXPECTED_TTS="$expected" \
-        -v "$PWD/assets:/data/assets-v1" "${options[@]}" -v "$PWD/$tests:/tests:ro" "$image")
+        -v "$PWD/assets:/data/assets-v1" "${options[@]}" -e "ALISA_TEST_RATE=$rate" -v "$PWD/tests:/tests:ro" "$image")
     trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
     docker exec "$cid" python -c '
 import socket,time
@@ -58,7 +56,7 @@ else: raise TimeoutError()'
     stats
     if [[ $kind == lite ]]; then
         docker exec "$cid" python -c 'import importlib.util; assert importlib.util.find_spec("torch") is None'
-        docker exec "$cid" python -c 'import json,pathlib; assert json.loads(pathlib.Path("/usr/local/lib/python3.12/site-packages/wyoming_piper/voices.json").read_text()) == {}'
+        docker exec "$cid" python -c 'import json,pathlib,sysconfig; assert json.loads((pathlib.Path(sysconfig.get_path("purelib"))/"wyoming_piper/voices.json").read_text()) == {}'
         docker exec "$cid" python /tests/bridge.py
         docker exec "$cid" python /tests/representations.py --voice-dir /voice > samples/representations.json
         python3 -m json.tool samples/representations.json >/dev/null

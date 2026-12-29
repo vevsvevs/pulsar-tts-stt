@@ -25,7 +25,7 @@ from wyoming.tts import (
 )
 
 VOICE = "ru_RU-alisa-medium"
-PCM = (22050, 2, 1)
+PCM = (int(os.environ.get("ALISA_TEST_RATE", "22050")), 2, 1)
 PHRASES = Path(__file__).with_name("phrases.txt")
 
 

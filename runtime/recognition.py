@@ -5,6 +5,7 @@ import gc
 import logging
 import os
 import time
+import diagnostics
 
 import gigaam
 import replacements
@@ -33,7 +34,8 @@ LOG = logging.getLogger("pulsar.stt")
 
 
 class Engine:
-    def __init__(self, label, folder, threads, idle, rows=None):
+    def __init__(self, label, folder, threads, idle, rows=None, *, prepack=False):
+        self.prepack = prepack
         self.loading = None
         self.correct = replacements.build(rows or [])
         self.label = label
@@ -108,8 +110,8 @@ class Engine:
             async with self.lock:
                 if self.model is None:
                     await self.worker(self.load)
-        except Exception:
-            LOG.exception("Pulsar STT · сбой предварительной загрузки, повтор при распознавании")
+        except Exception as exc:
+            LOG.error("Pulsar STT · сбой предварительной загрузки (%s), повтор при распознавании", diagnostics.code(exc))
         finally:
             self.loading = None
             self.reset_timer()
@@ -127,7 +129,7 @@ class Engine:
     def load(self):
         if self.model is None:
             start = time.monotonic()
-            self.model = gigaam.load(self.key, self.folder, self.threads)
+            self.model = gigaam.load(self.key, self.folder, self.threads, self.prepack)
             print(
                 NAME,
                 "· модель загружена в память ·",
@@ -155,10 +157,11 @@ class Engine:
                 return await self.worker(self.infer, pcm)
         finally:
             self.reset_timer()
-            print(
-                NAME,
-                f"· аудио {len(pcm) / 32000:.2f} с · обработка фрагмента {time.monotonic() - start:.3f} с",
-            )
+            elapsed = time.monotonic() - start
+            duration = len(pcm) / 32000
+            if elapsed > 2 and not getattr(self, 'private_stats', False):
+                diagnostics.emit(f'STT · аудио={duration:.2f} с · обработка фрагмента={elapsed:.3f} с'
+                                 f' · RTF={elapsed/duration:.2f}')
 
 
 def configure(settings):
@@ -197,7 +200,8 @@ def configure(settings):
         threads,
         f"· выгрузка через {mins} мин" if mins else "· выгрузка отключена",
     )
-    return Engine(label, folder, threads, mins * 60, settings.get("stt_replacements", []))
+    return Engine(label, folder, threads, mins * 60, settings.get("stt_replacements", []),
+                  prepack=settings.get("stt_prepack", False))
 
 
 def with_stt(base, engine):
@@ -205,6 +209,16 @@ def with_stt(base, engine):
         _stt_pcm = None
         _stt_context = None
         _stt_parts = None
+
+        async def measured(self, pcm):
+            start = time.monotonic()
+            result = await engine.recognize(pcm)
+            if pcm:
+                seconds = time.monotonic() - start
+                self._stats['recognition'] += seconds
+                self._stats['parts'] += 1
+                self._stats['longest'] = max(self._stats['longest'], seconds)
+            return result
 
         async def feed_audio(self, data):
             view = memoryview(data)
@@ -214,7 +228,7 @@ def with_stt(base, engine):
                 view = view[take:]
                 if len(self._stt_pcm) == WINDOW:
                     end = split_point(self._stt_pcm)
-                    part = await engine.recognize(self._stt_pcm[:end])
+                    part = await self.measured(self._stt_pcm[:end])
                     del self._stt_pcm[:end]
                     if part:
                         self._stt_parts.append(part.strip())
@@ -231,6 +245,15 @@ def with_stt(base, engine):
             return False
 
         async def handle_event(self, event):
+            if event.type == 'pulsar-preload' and getattr(engine, 'private_stats', False) is True:
+                from wyoming.event import Event
+                engine.start_recording()
+                if engine.loading is not None:
+                    await asyncio.shield(engine.loading)
+                if engine.model is None:
+                    return await self.reject('stt_preload_failed')
+                await self.write_event(Event(type='pulsar-ready'))
+                return False
             if Transcribe.is_type(event.type):
                 if not engine:
                     return await self.reject("stt_disabled")
@@ -239,6 +262,7 @@ def with_stt(base, engine):
                     return await self.reject("unsupported_language")
                 if request.name and request.name != engine.label:
                     return await self.reject("unknown_model")
+                self._stats = dict(recognition=0., parts=0, longest=0.)
                 self._stt_parts = []
                 self._stt_pcm = bytearray()
                 self._stt_context = request.context
@@ -258,8 +282,8 @@ def with_stt(base, engine):
                 if isinstance(fmt, AudioChunk):
                     try:
                         await self.feed_audio(fmt.audio)
-                    except Exception:
-                        LOG.exception("Ошибка обработки фрагмента Pulsar STT")
+                    except Exception as exc:
+                        LOG.error("Ошибка обработки фрагмента Pulsar STT (%s)", diagnostics.code(exc))
                         return await self.reject("stt_failed")
                 return True
             if AudioStop.is_type(event.type):
@@ -269,12 +293,15 @@ def with_stt(base, engine):
                 ctx, self._stt_context = self._stt_context, None
                 try:
                     parts, self._stt_parts = self._stt_parts, None
-                    parts.append((await engine.recognize(pcm)).strip())
+                    parts.append((await self.measured(pcm)).strip())
                     text = engine.correct(" ".join(filter(None, parts)))
-                except Exception:
-                    LOG.exception("Ошибка Pulsar STT")
+                except Exception as exc:
+                    LOG.error("Ошибка Pulsar STT (%s)", diagnostics.code(exc))
                     return await self.reject("stt_failed")
-                await self.write_event(Transcript(text=text, language="ru", context=ctx).event())
+                reply = Transcript(text=text, language="ru", context=ctx).event()
+                if getattr(engine, 'private_stats', False) is True:
+                    reply.data['_pulsar_stats'] = self._stats
+                await self.write_event(reply)
                 return True
             return await super().handle_event(event)
 

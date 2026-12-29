@@ -32,6 +32,71 @@ REQ = re.compile(r"(?m)^([A-Za-z0-9._-]+)==([^\s]+)[ \t]+(?:[^\n]*\\\n[ \t]*)*[^
 PYTHON = "3.12"
 
 
+def debian_changes(previous, current):
+    """Compare apt simulation targets, not source labels or installed versions."""
+    def versions(lines):
+        result = {}
+        for line in lines:
+            match = re.match(r'^Inst ([a-z0-9+.:_-]+) (?:\[[^\]]+\] )?\(([A-Za-z0-9:.+~_-]+)(?: |\))', line)
+            if not match:
+                raise ValueError('Unrecognized Debian candidate')
+            result[match[1]] = match[2]
+        return result
+
+    grouped = {}
+    for arch in sorted(current):
+        before, after = versions(previous.get(arch, ())), versions(current[arch])
+        for package in sorted(before.keys() | after.keys()):
+            old, new = before.get(package), after.get(package)
+            if old != new:
+                grouped.setdefault((package, old, new), []).append(arch)
+    notes = []
+    for (name, old, new), arches in grouped.items():
+        scope = '' if len(arches) == len(current) else ' (' + ', '.join(arches) + ')'
+        notes.append(f"Debian · {name}{scope} — {old or 'нет в плане apt'} → {new or 'нет в плане apt'}")
+    return notes
+
+
+def changelog(body, version, changes, *, stable=None, pending=""):
+    """Keep all unpublished changes in the first section read by HA and Publish."""
+    header = re.compile(r"^## (\d+\.\d+\.\d+)(?:-rc\.\d+)?[ \t]*$", re.M)
+    unpublished = []
+    while match := header.match(body):
+        if match[1] != version and (not stable or Version(match[1]) <= Version(stable)):
+            break
+        following = header.search(body, match.end())
+        end = following.start() if following else len(body)
+        unpublished.append(body[match.end():end].strip())
+        body = body[end:]
+    notes = []
+    if pending:
+        notes.append(pending if pending.startswith(("- ", "* ", "#")) else "- " + pending)
+    for section in unpublished:
+        if section and section not in notes:
+            notes.append(section)
+    lines = "\n\n".join(notes).splitlines()
+    # A beta can be updated repeatedly before it reaches main. Only collapse
+    # exact machine-generated chains, preserving any manually written detail.
+    component = re.compile(r"- (.+) — (\S+) → (\S+)")
+    for item in changes:
+        bullet = "- " + item
+        if bullet in lines:
+            continue
+        new = component.fullmatch(bullet)
+        if new:
+            for i, line in enumerate(lines):
+                old = component.fullmatch(line)
+                if old and old[1] == new[1] and old[3] == new[2]:
+                    lines[i] = f"- {old[1]} — {old[2]} → {new[3]}"
+                    break
+            else:
+                lines.append(bullet)
+        else:
+            lines.append(bullet)
+    text = "\n".join(lines) or "- Обновлено приложение Pulsar."
+    return f"## {version}\n\n{text}\n\n{body}".rstrip() + "\n"
+
+
 def get(url):
     with urllib.request.urlopen(url, timeout=60) as f:
         return json.load(f)
@@ -171,13 +236,15 @@ def update_locks(pins, registry, reports, changes, cache):
             required = dependency_range("sympy", locked["sympy"][0][1], name, cache)
             candidates = (c for c in candidates if c[0] in required)
         candidate = next(candidates, None)
-        reports.append(f"- PyPI {name}: {old} → {info['info']['version']}" +
-                       (" (совместимые файлы AMD64/ARM64)" if candidate else " (нет более новой совместимой версии)"))
         if not candidate:
+            reports.append(f"- PyPI {name} {old} — нет более новой совместимой версии")
             continue
         ver, files = candidate
         if name == "piper-tts":
+            espeak = pins["espeak"]["rev"]
             piper_sources(ver, pins)
+            if espeak != pins["espeak"]["rev"]:
+                changes.append(f"eSpeak NG — {espeak[:12]} → {pins['espeak']['rev'][:12]}")
         if name == "num2words":
             source = next((f for f in info["releases"][ver] if f["packagetype"]=="sdist" and
                            not f.get("yanked") and SHA.fullmatch(f["digests"]["sha256"])), None)
@@ -193,15 +260,21 @@ def update_locks(pins, registry, reports, changes, cache):
             if line not in content:
                 raise ValueError(f"Pin changed concurrently: {name}")
             path.write_text(content.replace(line,new,1))
-        changes.append(f"{name} {ver}")
+        prior = ", ".join(sorted({v for _, v, _ in entries}, key=Version))
+        reports.append(f"- PyPI {name} — {prior} → {ver} (AMD64/ARM64)")
+        title = 'CMake' if name == 'cmake' else name
+        changes.append(f"{title} — {prior} → {ver}")
         if name == "cmake":
             registry["native_cmake"] = ver
         notice = Path("THIRD_PARTY_NOTICES")
-        title = {"ruaccent":"RUAccent","razdel":"Razdel","piper-tts":"Piper TTS","wyoming":"Wyoming","wyoming-piper":"Wyoming Piper","silero-stress":"Silero Stress","onnx-asr":"onnx-asr"}.get(name)
+        title = {"ruaccent":"RUAccent","razdel":"Razdel","piper-tts":"Piper TTS","wyoming":"Wyoming","wyoming-piper":"Wyoming Piper","silero-stress":"Silero Stress","onnx-asr":"onnx-asr","num2words":"num2words"}.get(name)
         if title:
             text = notice.read_text().replace(f"{title} {old}", f"{title} {ver}")
             if name == "piper-tts":
                 text = re.sub(r"piper1-gpl/tree/[a-f0-9]{40}", "piper1-gpl/tree/"+pins["piper"]["rev"],text)
+                text = re.sub(r"espeak-ng/espeak-ng/tree/[a-f0-9]{40}", "espeak-ng/espeak-ng/tree/"+pins["espeak"]["rev"],text)
+            if name == "silero-stress":
+                text = text.replace(f"/project/silero-stress/{old}/", f"/project/silero-stress/{ver}/")
             notice.write_text(text)
 
 
@@ -247,7 +320,7 @@ def update_torch(registry, reports, changes):
     reports.append(f"- Silero Torch CPU {old} → {candidate}")
     if candidate > old:
         registry["silero_torch"] = str(candidate)
-        changes.append(f"Silero Torch CPU {candidate}")
+        changes.append(f"Silero Torch CPU — {old} → {candidate}")
         for path,cpu in zip(LOCKS[1:3],CPUS,strict=True):
             url,digest=torch[candidate][cpu]
             new=f"torch @ {url} --hash=sha256:{digest}"
@@ -304,7 +377,7 @@ def update_small(reports,changes):
     validate(data)
     if updated != previous:
         path.write_text(json.dumps(data,indent=2)+"\n")
-        changes.append("RUAccent Small "+tip[:12])
+        changes.append(f"RUAccent Small — {old[:12]} → {tip[:12]}")
 
 
 def update_hub(registry,reports,changes,edge=True,asr=True):
@@ -317,16 +390,20 @@ def update_hub(registry,reports,changes,edge=True,asr=True):
         reports.append(f"- {repo}: {old['revision']} → {tip}")
         if tip==old["revision"]:
             continue
-        selected={name:hub_file(repo,tip,name,entry) for name,entry in files.items()
-                  if any(name.startswith(p) for p in item["prefixes"]) and not name.endswith("/")}
-        if not set(old["files"]).issubset(selected):
+        names = [name for name in files if name.startswith(tuple(item["prefixes"])) and not name.endswith("/")]
+        if not set(old["files"]).issubset(names):
             raise ValueError(f"{repo}: missing required model resources")
-        if repo=="ai-sage/GigaEdge-Models":
-            from check_frontend_inputs import verify_giga_catalog
-            verify_giga_catalog(selected)
+        from check_frontend_inputs import verify_edge
+        verify_edge(repo, names)
+        selected = {name:hub_file(repo,tip,name,files[name]) for name in names}
+        if selected == old["files"]:
+            continue
         lock[repo]={"revision":tip,"files":selected}
         path.write_text(json.dumps(lock,indent=2)+"\n")
-        changes.append(f"{repo} {tip[:12]}")
+        notice = Path("THIRD_PARTY_NOTICES")
+        notice.write_text(notice.read_text().replace(f"/{repo}/tree/{old['revision']}", f"/{repo}/tree/{tip}"))
+        title = "GigaEdge Conversation" if repo == "ai-sage/GigaEdge-LLM" else "GigaEdge TTS"
+        changes.append(f"{title} — {old['revision'][:12]} → {tip[:12]}")
     if not asr:
         return
     path=Path("runtime/gigaam.py")
@@ -338,10 +415,11 @@ def update_hub(registry,reports,changes,edge=True,asr=True):
     if tip!=old:
         hashes=ast.literal_eval(re.search(r"(?ms)^HASHES = (\{.*?^\})",body)[1])
         updated={name:hub_file(repo,tip,name,files[name])["sha256"] for name in hashes}
-        body=re.sub(r'^REVISION = "[0-9a-f]{40}"',f'REVISION = "{tip}"',body,flags=re.M)
-        body=re.sub(r"(?ms)^HASHES = \{.*?^\}", "HASHES = "+json.dumps(updated,indent=4),body)
-        path.write_text(body)
-        changes.append(f"GigaAM v3 {tip[:12]}")
+        if updated != hashes:
+            body=re.sub(r'^REVISION = "[0-9a-f]{40}"',f'REVISION = "{tip}"',body,flags=re.M)
+            body=re.sub(r"(?ms)^HASHES = \{.*?^\}", "HASHES = "+json.dumps(updated,indent=4),body)
+            path.write_text(body)
+            changes.append(f"GigaAM v3 — {old[:12]} → {tip[:12]}")
 
 
     update_gigaam(reports, changes)
@@ -373,8 +451,10 @@ def update_gigaam(reports, changes, path=Path("runtime/gigaam_catalog.json")):
             reports.append(f"- {repo} пропущен до появления полного набора INT8")
             continue
         pins = {n: hub_file(repo, tip, n, files[n]) for n in sorted(required)}
+        if current.get("files") == pins and current.get("parts") == parts:
+            continue
         models[generation] = dict(repository=repo, revision=tip, parts=parts, files=pins)
-        changes.append(f"GigaAM v{generation} INT8 {tip[:12]}")
+        changes.append(f"GigaAM v{generation} INT8 — {old[:12] if old else 'новая модель'} → {tip[:12]}")
     path.write_text(json.dumps(catalog, indent=2) + "\n")
 
 
@@ -385,7 +465,7 @@ def update_sdk(registry,reports,changes):
         old=sdk["revision"];sdk["revision"]=tip
         notice=Path("THIRD_PARTY_NOTICES")
         notice.write_text(notice.read_text().replace(old,tip))
-        changes.append("GigaEdge SDK "+tip[:12])
+        changes.append(f"GigaEdge SDK — {old[:12]} → {tip[:12]}")
 
 
 def update_base(registry,reports,changes):
@@ -398,8 +478,8 @@ def update_base(registry,reports,changes):
         raise ValueError("Python image missing target CPU")
     reports.append(f"- Python Bookworm: {base['digest']} → {digest}")
     if digest!=base["digest"]:
+        changes.append(f"Python Bookworm — {base['digest'][:19]} → {digest[:19]}")
         base["digest"]=digest
-        changes.append("Python Bookworm "+digest[:19])
 
 
 def security_report(registry,reports):
