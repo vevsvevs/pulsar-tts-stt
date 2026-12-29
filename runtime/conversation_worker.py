@@ -33,6 +33,7 @@ class ConversationWorker(Worker):
         self.areas = None
         self.last_key = None
         self.warming = False
+        self._opening = False
         self.backend = Backend(model, threads, api=self.api, persona=persona)
         self.preload = None
         self.warmup_status = dict(state='pending', done=0, total=0, seconds=None)
@@ -120,8 +121,12 @@ class ConversationWorker(Worker):
 
     async def _open(self):
         self.started = time.monotonic()
-        with diagnostics.model_phase('загрузка LLM', 180, api=self.api) as phase:
-            await self.backend.open()
+        self._opening = True
+        try:
+            with diagnostics.model_phase('загрузка LLM', 180, api=self.api) as phase:
+                await self.backend.open()
+        finally:
+            self._opening = False
         self.process = self.backend.bridge.process
         self.last_load = phase.seconds
         diagnostics.emit(f'LLM загружена за {self.last_load:.3f} с')
@@ -311,7 +316,14 @@ class ConversationWorker(Worker):
 
     def status(self):
         result = super().status()
-        if self.preload and not self.preload.done() and not self.requests:
+        if self._opening:
+            # The bridge owns the child until the native handshake completes.
+            # Let the monitor sample its memory without marking the LLM ready.
+            bridge = self.backend.bridge
+            proc = bridge.process if bridge is not None else None
+            result['state'] = 'loading'
+            result['pid'] = proc.pid if proc is not None and proc.returncode is None else None
+        elif self.preload and not self.preload.done() and not self.requests:
             result['state'] = 'loading'
         result['warmup'] = dict(self.warmup_status)
         result['default_room'] = self.api.default_room

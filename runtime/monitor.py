@@ -110,15 +110,28 @@ def _voice_cards(models, frontend):
     """Preserve raw process metrics for API clients, fold text into voice cards."""
     if frontend is None:
         return
+    shared = frontend.get('shared')
     for model in models:
-        family = model['model_family']
-        if family == 'Alisa' or frontend.get('shared'):
+        if model['model_family'] == 'Alisa' or shared:
             # Both voices need the same files on disk. They exist only once.
             model['display'] = {'weights_bytes': _total((model, frontend), 'weights_bytes')}
-        if family == 'Alisa' and model['pid'] and frontend['pid'] and not frontend.get('memory_accounted_in'):
-            # A running shared SDK is already entirely in GigaEdge when attached.
-            for field in memory.PROCESS_FIELDS:
-                model['display'][field] = _total((model, frontend), field)
+    if not frontend['pid'] or frontend.get('memory_accounted_in'):
+        # An attached SDK is already counted in the GigaEdge process tree.
+        return
+    # Text can start before the acoustic worker or outlive it briefly. Keep
+    # its actual footprint visible until the last process exits.
+    voices = {m['model_family']: m for m in models}
+    alisa = voices.get('Alisa')
+    if shared and not (alisa and alisa['pid']) and 'Alisa' not in frontend.get('consumers', ()):
+        owner = voices.get('GigaEdge')
+    else:
+        owner = alisa
+    if owner is not None:
+        display = owner['display']
+        for field in memory.PROCESS_FIELDS:
+            display[field] = _total((owner, frontend), field)
+        if not owner['pid']:
+            display['frontend_only'] = True
 
 
 def _assemble(components, entries, readings, gateway, container):

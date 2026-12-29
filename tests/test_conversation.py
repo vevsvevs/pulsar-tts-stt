@@ -3,13 +3,36 @@
 import asyncio
 import os
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from conversation import Reply, handler_factory, program
+from conversation_worker import ConversationWorker
 from gateway import information
 from wyoming.asr import Transcript
 from wyoming.handle import Handled, NotHandled
 from wyoming.info import Info
+
+
+class StartupStatus(unittest.IsolatedAsyncioTestCase):
+    async def test_native_pid_visible_during_handshake_without_early_ownership(self):
+        worker = ConversationWorker('.', 60, '.', 1, ('female', 'formal'), 'test', {})
+        process = Mock(pid=47, returncode=None)
+
+        async def open_bridge():
+            worker.backend.bridge = Mock(process=process)
+            status = worker.status()
+            self.assertEqual((status['pid'], status['state']), (47, 'loading'))
+            self.assertIsNone(worker.pid)
+            self.assertIsNone(status['startup_seconds'])
+            process.returncode = 1
+            self.assertIsNone(worker.status()['pid'])
+            raise RuntimeError('handshake failed')
+
+        with patch.object(worker.backend, 'open', open_bridge):
+            with self.assertRaisesRegex(RuntimeError, 'handshake failed'):
+                await worker._open()
+        self.assertEqual(worker.status()['state'], 'unloaded')
+        self.assertIsNone(worker.status()['pid'])
 
 
 class Protocol(unittest.IsolatedAsyncioTestCase):

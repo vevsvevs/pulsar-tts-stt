@@ -161,6 +161,12 @@ async def timed():
                 raise TimeoutError('First voice failed to expire')
             assert model(data, late['model_family'])['pid'] == late['pid']
             assert frontend(data)['pid'] == shared and child_pids(shared) == native
+            # One voice and its text process must account for the entire
+            # engine total, regardless of which acoustic worker expired first.
+            remaining = model(data, late['model_family'])
+            for key in ('pss_bytes', 'rss_bytes'):
+                shown = remaining['display'].get(key, remaining[key])
+                assert shown == data['engines'][key] > 0, (remaining, data['engines'])
             if first == ALISA:
                 await gone(early['pid'])
             else:
@@ -173,6 +179,8 @@ async def timed():
         row = next(x for x in data['components'] if x['name'] == 'frontend')
         assert row['pid'] is None and row['pss_bytes']==0 and row['rss_bytes']==0, row
         assert data['engines'] == {key: row[key] for key in ('pss_bytes', 'rss_bytes')}, data['engines']
+        assert data['gateway']['rss_bytes'] > 0, data['gateway']
+        assert all(m['display'].get('pss_bytes', m['pss_bytes']) == 0 for m in tts['models'])
         print('SHARED_FRONTEND_UNLOADED', shared, 'cycle', cycle + 1,
               'PSS', row['pss_bytes'], 'RSS', row['rss_bytes'], flush=True)
         print('After unload cycle', cycle + 1, data['container'], 'gateway', data['gateway'], flush=True)

@@ -18,15 +18,19 @@ async function checkMonitor(){
   const ids=new Map(['summary','models','updated'].map(id=>[id,new Element('section')]));
   const row=(name,model_family)=>({name,model_family,state:'idle',pid:4,pss_bytes:10*MiB,
     rss_bytes:12*MiB,active:0,requests:12,failures:1,idle_seconds:60,unload_in:40});
-  const alisa={...row('tts','Alisa'),idle_seconds:0,unload_in:10,
+  const alisa={...row('tts','Alisa'),idle_seconds:0,unload_in:10,pss_shmem_bytes:4096,
     display:{weights_bytes:150*MiB,pss_bytes:30*MiB,rss_bytes:45*MiB}};
   const giga={...row('tts','GigaEdge'),idle_seconds:0,unload_in:null,display:{weights_bytes:230*MiB}};
-  const stt={...row('stt'),state:'unloaded',pid:null,unload_in:null};
+  const unloaded={state:'unloaded',pid:null,unload_in:null,pss_bytes:0,rss_bytes:0,
+    pss_anon_bytes:0,pss_file_bytes:0,pss_shmem_bytes:0};
+  const stt={...row('stt'),...unloaded,weights_bytes:90*MiB};
   const agent={...row('conversation'),scene_bytes:5*MiB,scene_count:2,active_room:'Спальня',
     active_gender:'male',scene_hits:2,scene_saves:3,default_room:'Кухня',voice_fallbacks:2,
     warmup:{state:'complete',done:2,total:2,seconds:10.1}};
   const data={timestamp:0,uptime_seconds:1,
-    container:{usage_bytes:100*MiB,limit_bytes:200*MiB,working_set_bytes:80*MiB},
+    container:{usage_bytes:500*MiB,limit_bytes:1024*MiB,working_set_bytes:80*MiB,
+      file_bytes:430*MiB,inactive_file_bytes:420*MiB,anonymous_bytes:60*MiB},
+    gateway:{pss_bytes:24*MiB,rss_bytes:30*MiB},engines:{pss_bytes:50*MiB,rss_bytes:69*MiB},
     components:[{name:'tts',models:[alisa,giga]},stt,agent,
       {name:'frontend',profile:'silero',state:'idle',pid:42,pss_bytes:20*MiB,rss_bytes:33*MiB}]};
   const events={},timeouts=new Map(),intervals=new Set();
@@ -68,19 +72,24 @@ async function checkMonitor(){
   assert(summary.words().includes('Рабочий набор'));
   assert(summary.words().includes('Неактивный кэш'));
   assert.equal(summary.children.find(e=>e.className==='summary-facts').children.length,4);
+  assert(summary.words().includes('24.0 МиБ Основной процесс · PSS'));
+  assert(summary.words().includes('50.0 МиБ Движки с обработкой текста · PSS'));
   assert(!/Потоки CPU|Резервный род|Снимков на диске|Активный контекст|Восстановлений|Новых снимков|Текстовый конвейер|Память учтена|Кухня|Спальня|Silero/.test(ids.get('models').words()));
   assert(!/Движки и конвейер|Модельные движки|Служебный процесс|До выгрузки|Текстовый конвейер/.test(summary.words()));
   for(const card of cards){
     assert.equal(card.facts().at(-2),'До выгрузки');
     assert.deepEqual(card.facts().slice(-4,-2),['Последняя загрузка моделей','—']);
   }
-  assert.deepEqual(cards[3].facts().slice(-14),['Веса на диске','—','KV-кэш на диске','5.0 МиБ',
+  assert.deepEqual(cards[3].facts().slice(-14),['Веса на диске','нет данных','KV-кэш на диске','5.0 МиБ',
     'Первичный прогрев','10,1 с','Активные запросы','0','Всего / ошибки','12 / 1',
     'Последняя загрузка моделей','—','До выгрузки','40 с']);
   assert(!cards[2].words().includes('KV-кэш'));
   assert.equal(cards[2].facts().at(-1),'—');
-  assert(!cards[2].words().includes('10.0 МиБ'));
+  assert(cards[2].words().includes('0 МиБ Память · PSS'));
+  assert.deepEqual(cards[2].facts().slice(0,10),['RSS','0 МиБ','PSS · анонимная','0 МиБ',
+    'PSS · файловая','0 МиБ','PSS · shmem','0 МиБ','Веса на диске','90.0 МиБ']);
   assert(cards[0].words().includes('30.0 МиБ Память · PSS'));
+  assert(cards[0].words().includes('PSS · shmem 4.0 КиБ'));
   assert(cards[0].words().includes('Веса на диске 150.0 МиБ'));
   assert(cards[1].words().includes('Веса на диске 230.0 МиБ'));
   assert.equal(cards[0].facts().at(-1),'10 с'); // tentative prefetch with no regular timeout
@@ -93,11 +102,16 @@ async function checkMonitor(){
   agent.warmup.state='running';
   agent.state='active';
   alisa.display.pss_bytes=null;
+  data.engines.pss_bytes=null;
+  data.gateway.pss_bytes=null;
   stt.startup_seconds=2.43;
   await poll();
   assert.equal(ids.get('models').children,cards);
   assert.equal(ids.get('summary').children[0],summary);
   assert(cards[0].words().includes('45.0 МиБ Память · RSS'));
+  assert(summary.words().includes('69.0 МиБ Движки с обработкой текста · RSS'));
+  assert(summary.words().includes('30.0 МиБ Основной процесс · RSS'));
+  assert(cards[0].words().includes('PSS · анонимная нет данных'));
   assert(cards[2].words().includes('Последняя загрузка моделей 2,43 с'));
   // Later refreshes cannot replace the first successful result, even if they fail.
   assert(cards[3].words().includes('Первичный прогрев 10,1 с Активные запросы'));
@@ -114,6 +128,24 @@ async function checkMonitor(){
   await poll();
   assert(cards[3].words().includes('Первичный прогрев 0 с Активные запросы'));
   assert.equal(cards[3].facts().at(-1),'—');
+  // The text worker can still own memory after the acoustic processes exit.
+  for(const model of [alisa,giga,agent])Object.assign(model,unloaded);
+  alisa.display={weights_bytes:150*MiB,frontend_only:true,pss_bytes:20*MiB,rss_bytes:33*MiB};
+  data.engines={pss_bytes:20*MiB,rss_bytes:33*MiB};
+  await poll();
+  assert(cards[0].words().includes('Выгружен'));
+  assert(cards[0].words().includes('20.0 МиБ Обработка текста · PSS'));
+  assert(cards[1].words().includes('0 МиБ Память · PSS'));
+  assert(summary.words().includes('20.0 МиБ Движки с обработкой текста · PSS'));
+  alisa.display={weights_bytes:150*MiB};
+  Object.assign(data.components[3],unloaded);
+  data.engines={pss_bytes:0,rss_bytes:0};
+  await poll();
+  assert(cards.every(card=>card.words().includes('0 МиБ Память · PSS')));
+  assert(cards[3].words().includes('KV-кэш на диске 5.0 МиБ'));
+  assert(summary.words().includes('500.0 МиБ Контейнер · всего'));
+  assert(summary.words().includes('0 МиБ Движки с обработкой текста · PSS'));
+  assert(summary.words().includes('30.0 МиБ Основной процесс · RSS'));
   mode='pending';
   await poll();
   assert.equal(timeouts.size,1);
@@ -128,10 +160,13 @@ async function checkMonitor(){
   mode='failure';
   await visibility(false);
   assert(ids.get('updated').textContent.includes('Нет связи'));
-  assert(!cards[0].words().includes('45.0 МиБ'));
+  assert(cards.every(card=>!card.words().includes('МиБ')));
+  assert(!summary.words().includes('МиБ'));
+  assert(summary.words().includes('нет данных Основной процесс'));
   mode='ok';
   await poll();
   assert(ids.get('updated').textContent.includes('Обновлено'));
+  assert(cards.every(card=>card.words().includes('0 МиБ Память · PSS')));
   await visibility(true);
   assert.equal(timeouts.size+intervals.size,0);
 }

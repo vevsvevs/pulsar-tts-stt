@@ -14,17 +14,19 @@ from web_settings import SettingsControl
 
 
 class SharedProcessMemory(unittest.TestCase):
-    def snapshot(self, giga_pid, text_pid, *, shared=True, alisa_pid=1):
+    def snapshot(self, giga_pid, text_pid, *, shared=True, alisa_pid=1, consumers=()):
         tts, frontend = Mock(), Mock()
         tts.status.return_value = dict(name='tts', models=[
             dict(name='tts', model_family='Alisa', pid=alisa_pid),
             dict(name='tts', model_family='GigaEdge', pid=giga_pid)])
-        frontend.status.return_value = dict(name='frontend', pid=text_pid, shared=shared)
+        frontend.status.return_value = dict(name='frontend', pid=text_pid, shared=shared,
+                                            consumers=consumers)
         frontend.profile = tts.frontend.profile = 'gigaedge' if shared else 'silero'
 
         def tree(pid, index):
             size = 10 * (pid or 0)
-            return dict(pss_bytes=size, rss_bytes=2 * size, process_count=int(pid is not None))
+            return dict(pss_bytes=size, rss_bytes=2 * size, pss_anon_bytes=size,
+                        pss_file_bytes=0, pss_shmem_bytes=0, process_count=int(pid is not None))
 
         with patch.object(monitor.memory, 'tree', side_effect=tree), patch.object(monitor, 'weights_bytes', side_effect=[11, 21 if shared else 31, 10]):
             return monitor.snapshot(dict(tts=tts, frontend=frontend))
@@ -60,6 +62,35 @@ class SharedProcessMemory(unittest.TestCase):
             self.assertEqual(data['engines'], dict(pss_bytes=20, rss_bytes=40))
             alisa = data['components'][0]['models'][0]
             self.assertNotIn('pss_bytes', alisa['display'])
+
+    def test_text_process_visible_before_attach_and_after_detach(self):
+        for shared, consumers, family in (
+                (True, ['Alisa'], 'Alisa'), (True, ['GigaEdge'], 'GigaEdge'),
+                (True, [], 'GigaEdge'), (False, [], 'Alisa')):
+            with self.subTest(shared=shared, consumers=consumers):
+                data = self.snapshot(None, 2, shared=shared, alisa_pid=None, consumers=consumers)
+                self.assertEqual(data['model_engines'], dict(pss_bytes=0, rss_bytes=0))
+                self.assertEqual(data['engines'], dict(pss_bytes=20, rss_bytes=40))
+                for row in data['components'][0]['models']:
+                    self.assertIsNone(row['pid'])
+                    self.assertEqual(row['pss_bytes'], 0)
+                    display = row.get('display', {})
+                    if row['model_family'] == family:
+                        self.assertTrue(display['frontend_only'])
+                        self.assertEqual(display['pss_bytes'], 20)
+                        self.assertEqual(display['rss_bytes'], 40)
+                        self.assertEqual(display['pss_anon_bytes'], 20)
+                        self.assertEqual(display['pss_file_bytes'], 0)
+                    else:
+                        self.assertNotIn('pss_bytes', display)
+
+    def test_all_processes_gone_preserves_disk_sizes(self):
+        data = self.snapshot(None, None, alisa_pid=None)
+        self.assertEqual(data['engines'], dict(pss_bytes=0, rss_bytes=0))
+        models = data['components'][0]['models']
+        self.assertEqual([m['display'] for m in models],
+                         [dict(weights_bytes=21), dict(weights_bytes=31)])
+        self.assertTrue(all(m['rss_bytes'] == m['pss_bytes'] == 0 for m in models))
 
     def test_mitrokun_has_own_process(self):
         data = self.snapshot(2, 3, shared=False)
