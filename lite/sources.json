@@ -1,19 +1,19 @@
 {
   "normalizer": {
-    "rev": "83aff7555db439a04ad6adbf807fcc796553ed02",
-    "sha": "71517ba054a209488447b02f075111daede20fcff346608d6afad8afba86de02"
+    "rev": "0953d35fcc3eccafbad45027d17ee97c14400ff0",
+    "sha": "2aa5e499ad9b050dc30cf543a66f1201f66ce5456ea30d987e8be647c529068c"
   },
   "previous": {
     "version": "alisa-v1",
     "voice": "b5ffa3ed30a214784771e03abfa62130215eabab067995f2b5ef8dd218bc0a87",
     "normalizer": {
-      "rev": "ab44f0a28bf03191f33c5d25c7d53bf49de686b5",
-      "sha": "d5e5fc459286db57d70fc7a6872a7dd1e53d8a24b3a6b552556034a21b0be6da"
+      "rev": "83aff7555db439a04ad6adbf807fcc796553ed02",
+      "sha": "71517ba054a209488447b02f075111daede20fcff346608d6afad8afba86de02"
     }
   },
   "piper": {
-    "rev": "d38c23a6bfcd8f35341a01f44136883a622402bd",
-    "sha": "e607ccdc4f5eff11b7c85ba45f229c6fe1d4ee53aecf66cc9c7c4ae694362261"
+    "rev": "1b1c60ceee4f1c861f1159aaae03d05050c2999c",
+    "sha": "b682a42cfe39648c572d0d0d2532e2f969b1aff508f2919734b4f2f7880d130c"
   },
   "espeak": {
     "rev": "724808c5a83f9ef95fdd0db886ba7ba537ff224a",
