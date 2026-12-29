@@ -181,11 +181,15 @@ class Diagnostics(unittest.IsolatedAsyncioTestCase):
         trace.first = trace.last = 115.75
         trace.worker_stats(dict(synth_started=115., first=115.25))
         lines = trace.speech_lines({}, {})
+        self.assertIn('До начала синтеза после отправки  1000 мс', lines)
         self.assertIn('Синтез до первого PCM  250 мс', lines)
+        self.assertFalse(any(line.startswith('От отправки до PCM') for line in lines))
         self.assertIn('От PCM до выдачи  500 мс', lines)
         self.assertIn('Первый звук, всего  15750 мс', lines)
         trace.worker_stats(dict(synth_started=110.))
-        self.assertIn('От отправки до PCM  1250 мс', trace.speech_lines({}, {}))
+        lines = trace.speech_lines({}, {})
+        self.assertIn('От отправки до PCM  1250 мс', lines)
+        self.assertFalse(any(line.startswith('Синтез до первого PCM') for line in lines))
 
     async def test_piper_clock_starts_after_warmup_and_ignores_initial_pauses(self):
         import output_mode

@@ -86,10 +86,11 @@ else: raise TimeoutError()'
     docker exec "$cid" test -s /voice/ru_RU-alisa-medium.onnx
     docker logs "$cid" > "$state/tts.log" 2>&1
     cat "$state/tts.log"
-    grep -F 'Первый звук ' "$state/tts.log"
+    grep -F 'Первый звук, всего  ' "$state/tts.log"
     grep -F 'Профиль  GigaEdge SDK' "$state/tts.log"
     grep -F 'Синтез ' "$state/tts.log" | grep -F 'RTF '
-    grep -F 'От отправки до PCM' "$state/tts.log"
+    grep -F 'До начала синтеза после отправки  ' "$state/tts.log"
+    grep -F 'Синтез до первого PCM  ' "$state/tts.log"
     if grep -F 'Все уже дома' "$state/tts.log" >/dev/null; then
       echo '::error::Text logging was not enabled'
       exit 1

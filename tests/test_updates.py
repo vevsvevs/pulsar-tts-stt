@@ -94,6 +94,16 @@ class Updates(unittest.TestCase):
         current = json.loads(Path("lite/debian-packages.json").read_text())
         self.assertEqual(update_scan.debian_changes(current, current), [])
 
+    def test_debian_details_stay_in_report_across_dev_rebuilds(self):
+        release = "## 1.1.2\n\n- Stable\n"
+        detail = ["Debian · patchelf — нет в плане apt → 1", "Debian · clang-19 (arm64) — 1 → 2"]
+        changes = ["numpy — 2.5.5 → 2.6.0", *detail]
+        notes = update_scan.changelog(release, "1.1.3", changes, stable="1.1.2", pending="- Dev")
+        self.assertEqual(changes[1:], detail)
+        self.assertEqual(notes, "## 1.1.3\n\n- Dev\n- numpy — 2.5.5 → 2.6.0\n"
+                         "- Обновлён список системных пакетов Debian для сборки приложения.\n\n" + release)
+        self.assertEqual(update_scan.changelog(notes, "1.1.3", detail, stable="1.1.2"), notes)
+
     def test_yanked_python_and_universal(self):
         bad=wheel("demo","x86_64",yanked=True)
         self.assertIsNone(update_scan.file_score(bad,"x86_64"))

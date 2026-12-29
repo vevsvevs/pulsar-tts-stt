@@ -18,17 +18,21 @@ CASES = (
 
 async def original(pipe, raw):
     upstream = pipe.handler
-    state = SimpleNamespace(
-        eng_normalizer=pipe.english, rus_normalizer=pipe.russian, accentor=pipe.accentor,
-        _is_first_sentence_in_event=False, cli_args=SimpleNamespace(voice="ru"),
-        voices_info={"ru": {"espeak": {"voice": "ru"}}},
-        _buffer_char_limit=100000, _sentence_buffer=[],
-    )
+    # Keep upstream voice routing and its bound methods, without starting
+    # Wyoming or loading another set of normalizers for each test phrase.
+    state = object.__new__(upstream.PiperEventHandler)
+    state.eng_normalizer, state.rus_normalizer = pipe.english, pipe.russian
+    state.accentor = pipe.accentor
+    state.cli_args = SimpleNamespace(voice="ru", speaker=None, en_voice=None, en_speaker=None)
+    state.voices_info = {"ru": {"espeak": {"voice": "ru"}}}
+    state._is_first_sentence_in_event = False
+    state._last_voice = state._buffer_voice = None
+    state._buffer_char_limit = 100000
+    state._sentence_buffer = []
     detector = upstream.SentenceBoundaryDetector()
     for sentence in [*detector.add_chunk(raw), detector.finish()]:
         if sentence:
-            await upstream.PiperEventHandler._process_and_synthesize(
-                state, sentence, SimpleNamespace(voice=None))
+            await state._process_and_synthesize(sentence, SimpleNamespace(voice=None))
     return " ".join(state._sentence_buffer)
 
 

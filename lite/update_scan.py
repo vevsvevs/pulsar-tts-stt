@@ -79,6 +79,9 @@ def changelog(body, version, changes, *, stable=None, pending=""):
     # exact machine-generated chains, preserving any manually written detail.
     component = re.compile(r"- (.+) — (\S+) → (\S+)")
     for item in changes:
+        # Keep the per-architecture package list in the workflow report.
+        if item.startswith("Debian · "):
+            item = "Обновлён список системных пакетов Debian для сборки приложения."
         bullet = "- " + item
         if bullet in lines:
             continue

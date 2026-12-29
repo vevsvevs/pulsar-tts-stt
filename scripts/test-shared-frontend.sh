@@ -223,7 +223,8 @@ for group in (full, stream):
     assert profiles.count('Профиль  Mitrokun · RUAccent') == 1, profiles
     assert profiles.count('Профиль  Mitrokun · Silero') == 1, profiles
 for i, block in enumerate(full + stream,1):
-    for key in ('Первый звук ', 'От отправки до PCM'):
+    for key in ('Первый звук, всего  ', 'До начала синтеза после отправки  ',
+                'Синтез до первого PCM  '):
         assert sum(row.startswith(key) for row in block) == 1, (i, key, block)
 for block in stream:
     inputs = [row.split('"',2)[1].strip() for row in block if row.startswith('Вход ')]
