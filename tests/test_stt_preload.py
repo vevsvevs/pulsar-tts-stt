@@ -3,7 +3,7 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from wyoming.event import Event
 
@@ -20,6 +20,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                      'live.diagnostics.block', 'live.diagnostics.configure'):
             self.enterContext(patch(name))
         self.emit = self.enterContext(patch('live.diagnostics.emit'))
+        self.preload_stt = live.Worker.preload_stt
         self.prepare = self.enterContext(patch('live.Worker.preload_stt'))
         self.runtime = live.Runtime(root, None)
 
@@ -58,6 +59,31 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         await self.switch(stt=True)
         await self.runtime.stt_warmup
         self.assertEqual(self.prepare.await_count, 2)
+
+    async def test_zero_timer_waits_for_in_progress_process_exit(self):
+        await self.switch(stt=True, stt_idle=1)
+        worker = self.runtime.gateway.workers['stt']
+        stopping, exited = asyncio.Event(), asyncio.Event()
+
+        async def wait():
+            stopping.set()
+            await exited.wait()
+
+        worker.process = Mock(pid=42, returncode=None, wait=wait)
+        worker.ready = worker.model_measured = True
+        worker._connect = AsyncMock(return_value=(None, Mock(wait_closed=AsyncMock())))
+        self.prepare.side_effect = self.preload_stt.__get__(worker)
+        stop = asyncio.create_task(worker._unload_if_idle())
+        await asyncio.wait_for(stopping.wait(), 2)
+        with (patch('wyoming.event.async_read_event', return_value=Event(type='pulsar-ready')),
+              patch('wyoming.event.async_write_event') as send):
+            await self.switch(stt_idle=0)
+            await asyncio.sleep(0)
+            self.assertFalse(self.runtime.stt_warmup.done())
+            exited.set()
+            await asyncio.gather(stop, self.runtime.stt_warmup)
+            self.assertEqual(send.await_args.args[0].type, 'pulsar-preload')
+            self.assertEqual(worker.requests, 0)
 
     async def test_disable_while_loading(self):
         entered = asyncio.Event()

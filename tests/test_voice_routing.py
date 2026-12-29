@@ -1,8 +1,9 @@
 """Model routing and streaming tests without inference weights or sockets."""
 
 import asyncio
+import tempfile
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 
 from gateway import VoiceRouter, information
 from gigaedge_tts import handler_factory
@@ -46,6 +47,27 @@ class FakeWorker:
 
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_stream_on_retained_alisa_does_not_skip_next_hint(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        router = VoiceRouter(root, 60)
+        alisa = router.workers['Alisa']
+        self.addAsyncCleanup(router.close)
+        alisa.process = Mock(pid=42, returncode=None, wait=AsyncMock())
+        alisa.suspended = alisa.keep_process = True
+        with (patch('asyncio.open_unix_connection', return_value=(None,Mock(wait_closed=AsyncMock()))),
+              patch('gateway.async_read_event', return_value=Event(type='pulsar-ready')),
+              patch('gateway.async_write_event') as send):
+            async with alisa.connection():
+                pass  # The client disconnected before sending any text.
+            self.assertTrue(alisa.resident)
+            self.assertFalse(alisa.model_loaded)
+            await router.prefetch('ru_RU-alisa-medium')
+            self.assertEqual(send.await_args.args[0].type, 'pulsar-preload')
+            self.assertTrue(alisa.prefetched)
+            alisa.model_measured = True
+            await router.prefetch('ru_RU-alisa-medium')
+            send.assert_awaited_once()
+
     async def test_hint_never_starts_another_cold_voice_during_live_stream(self):
         router = VoiceRouter('/tmp', 0)
         async with router.route('Alisa'):

@@ -118,7 +118,7 @@ class VoiceRouter:
             _voice_log(stage, 'синтез занят' if family else 'неизвестный голос')
             return
         worker = self.workers[family]
-        if worker.resident or worker.active or worker.stopping or worker.closing:
+        if worker.model_loaded or worker.active or worker.stopping or worker.closing:
             _voice_log(stage, f'модель {family} уже загружена или занята')
             return
         started = time.monotonic()
@@ -141,7 +141,7 @@ class VoiceRouter:
                         if recording.model_measured or recording.closing:
                             break
                         await asyncio.sleep(.035)
-                    if worker.resident or worker.active or worker.closing or self.lock.locked():
+                    if worker.model_loaded or worker.active or worker.stopping or worker.closing or self.lock.locked():
                         _voice_log(stage, 'Alisa уже загружена или занята')
                         return
             _voice_log(stage, f'начало загрузки {family}')
@@ -381,7 +381,7 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
             trace.text_ready = time.monotonic()
             if frontend is None:
                 trace.prepared(first.data['text'], '', first.data['text'])
-        trace.fields['модель'] = 'в памяти' if worker.resident else 'холодный запуск'
+        trace.fields['модель'] = 'в памяти' if getattr(worker, 'model_loaded', False) else 'холодный запуск'
     async with prepared_connection(worker, first, frontend, giga=giga) as (reader, writer):
         if trace:
             trace.stage = 'обмен с моделью'
@@ -591,7 +591,7 @@ class Gateway:
         if is_stt and recording is None:
             _voice_log(stage, 'нет записи или одновременно идут несколько')
             return
-        if all(w.resident or w.active for w in router.workers.values()):
+        if all(w.model_loaded or w.active for w in router.workers.values()):
             return
         key = recording if is_stt else ('intent' if intent is not None else voice)
         if key in self.pending_voices:

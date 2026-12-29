@@ -94,6 +94,12 @@ class Worker:
     def resident(self):
         return bool(self.pid) and not self.suspended
 
+    @property
+    def model_loaded(self):
+        # A lazy worker may have accepted an empty stream without loading
+        # weights. A process awaiting termination also cannot serve a preload.
+        return self.resident and self.model_measured and not self.stopping
+
     def _schedule(self, preserve=False):
         self._cancel_timer()
         if self.closing or self.stopping or self.active or not self.resident:
@@ -189,7 +195,7 @@ class Worker:
             self.on_stopped()
         print(f'{self.name} · модель выгружена из памяти · процесс сохранён', flush=True)
 
-    async def _resume(self):
+    async def _resume_models(self):
         # STT and Alisa load on the next audio/text event or private preload.
         self.started = time.monotonic()
         self.suspended = False
@@ -264,7 +270,7 @@ class Worker:
         if self.closing:
             raise RuntimeError('Worker is shutting down')
         if self.suspended and self.pid:
-            await self._resume()
+            await self._resume_models()
         if not self.pid:
             if self.process is not None and self.process.returncode is not None:
                 diagnostics.process_exit(self.process.returncode)
@@ -336,7 +342,7 @@ class Worker:
                 self.requests += 1
             else:
                 self.background += 1
-                if prefetch and not self.resident:
+                if prefetch and not self.model_loaded:
                     self.prefetched = True
             try:
                 with diagnostics.phase(self.name + ' подключение', self.startup_timeout):
@@ -368,7 +374,7 @@ class Worker:
     async def preload_stt(self):
         from wyoming.event import Event, async_read_event, async_write_event
         self._capture_model_ready()
-        if self.resident and self.model_measured:
+        if self.model_loaded:
             return
         async with self.connection(count_request=False) as (reader, writer):
             async with asyncio.timeout(self.startup_timeout):
@@ -380,7 +386,7 @@ class Worker:
 
     async def warmup(self):
         """Start the worker without treating its readiness probe as a request."""
-        if self.ready and self.pid:
+        if self.ready and self.resident and not self.stopping:
             return
         async with self.connection(count_request=False):
             pass
