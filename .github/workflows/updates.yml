@@ -24,6 +24,7 @@ on:
 concurrency:
   group: ${{ github.event_name == 'pull_request' && github.ref || 'prepare-multiarch-release' }}
   cancel-in-progress: false
+  queue: max
 permissions:
   contents: read
   actions: read
@@ -38,6 +39,9 @@ jobs:
     outputs:
       source: ${{ steps.select.outputs.source }}
       base: ${{ steps.select.outputs.base }}
+      pending: ${{ steps.select.outputs.pending }}
+      catalog: ${{ steps.select.outputs.catalog }}
+      model_image: ${{ steps.select.outputs.model_image }}
       beta: ${{ steps.select.outputs.beta }}
       version: ${{ steps.select.outputs.version }}
       stable: ${{ steps.select.outputs.stable }}
@@ -49,57 +53,16 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: main
+          fetch-depth: 0
           persist-credentials: false
       - id: select
         env:
           GH_TOKEN: ${{ github.token }}
           PATCH: ${{ inputs.patch }}
-        run: |
-          set -euo pipefail
-          api="repos/$GITHUB_REPOSITORY"
-          base=$(git rev-parse HEAD)
-          stable=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
-          gh api "$api/contents/beta.json?ref=beta" --jq .content | base64 -d > beta.json
-          beta=$(jq -er .revision beta.json)
-          beta_version=$(jq -er .beta beta.json)
-          [[ $beta =~ ^[0-9a-f]{40}$ && $beta_version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
-          source scripts/release-state.sh
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ "$GITHUB_REF" == refs/heads/candidates/manual-* ]]
-            test "$(gh api "$api/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-            source=$GITHUB_SHA
-            scan=false
-            force=true
-          else
-            [[ "$GITHUB_REF" == refs/heads/main ]]
-            source=$base; scan=true; force=${PATCH:-false}
-            if python3 - "$stable" "${beta_version%-rc.*}" <<'PYV'
-          import sys
-          raise SystemExit(0 if tuple(map(int,sys.argv[2].split(".")))>tuple(map(int,sys.argv[1].split("."))) else 1)
-          PYV
-            then
-              source=$beta
-            fi
-          fi
-          if [[ "$source" != "$base" ]]; then
-            # A work branch can contain review fixes. The plan is always
-            # squashed onto main and the final commit must have that sole parent.
-            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-              test "$(gh api "$api/compare/$base...$source?per_page=1" --jq .merge_base_commit.sha)" = "$base"
-            else
-              test "$(gh api "$api/commits/$source" --jq '.parents[].sha')" = "$base"
-            fi
-            gh api "$api/contents/pulsar/config.yaml?ref=$source" --jq .content | base64 -d > selected.yaml
-            version=$(awk '/^version:/ {print $2}' selected.yaml | tr -d '"')
-          else
-            version=$stable
-            test -f lite/update_sources.json
-          fi
-          version=$(next_beta_version "$stable" "$beta_version" "$version")
-          printf 'base=%s\nsource=%s\nbeta=%s\nversion=%s\nstable=%s\nprevious=%s:%s\nidentity=Pulsar TTS\nscan=%s\nforce=%s\n' "$base" "$source" "$beta" "$version" "$stable" "$IMAGE" "$stable" "$scan" "$force" >> "$GITHUB_OUTPUT"
-          echo "Stable $stable; beta $beta_version; candidate $version ($source)" >> "$GITHUB_STEP_SUMMARY"
+        run: bash scripts/select.sh
   inventory:
     needs: select
+    if: needs.select.outputs.scan == 'true' && (!inputs.scope || inputs.scope == 'all' || inputs.scope == 'base')
     strategy:
       fail-fast: false
       matrix:
@@ -116,14 +79,19 @@ jobs:
           ref: ${{ needs.select.outputs.source }}
           persist-credentials: false
       - run: bash scripts/apt-inventory.sh
+        env:
+          SCAN_UPSTREAM: ${{ needs.select.outputs.scan }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: inventory-${{ matrix.arch }}
-          path: inventory/packages.json
+          path: |
+            inventory/packages.json
+            inventory/base.txt
           retention-days: 3
           if-no-files-found: error
   plan:
     needs: [select, inventory]
+    if: always() && !cancelled() && needs.select.result == 'success' && (needs.inventory.result == 'success' || needs.inventory.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -139,6 +107,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Inventory results
+        if: needs.inventory.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -149,11 +118,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.select.outputs.base }}
+          PREVIOUS_VERSION: ${{ needs.select.outputs.stable }}
           SCAN_UPSTREAM: ${{ needs.select.outputs.scan }}
           FORCE_PATCH: ${{ needs.select.outputs.force }}
           TARGET_VERSION: ${{ needs.select.outputs.version }}
           UPDATE_SCOPE: ${{ env.SCOPE }}
         run: |
+          bash scripts/restore-source.sh
           python3 -m venv .scan-venv
           source .scan-venv/bin/activate
           grep '^packaging==' requirements/common.lock > scan.lock
@@ -170,7 +141,7 @@ jobs:
       - if: steps.scan.outputs.errors == 'true'
         run: exit 1
       - id: commit
-        if: steps.scan.outputs.changed == 'true'
+        if: steps.scan.outputs.changed == 'true' && needs.select.outputs.pending != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.select.outputs.base }}
@@ -196,6 +167,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
       HASS_ARCH: ${{ matrix.hass }}
       SKIP_REFERENCE: ${{ github.event_name == 'push' && 'true' || 'false' }}
+      MODEL_IMAGE: ${{ needs.select.outputs.model_image }}
       PREVIOUS: ${{ needs.select.outputs.previous }}
       PREVIOUS_NAME: ${{ needs.select.outputs.identity }}
     steps:
@@ -208,18 +180,7 @@ jobs:
           version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
           [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          bash tests/release-state.sh
-          python3 -m unittest discover -s tests -p test_archive.py
-          PYTHONPATH=runtime python3 tests/test_worker.py
-          PYTHONPATH=runtime python3 tests/test_ha_assist.py
-          PYTHONPATH=runtime python3 tests/test_shared_settings.py
-          PYTHONPATH=runtime python3 tests/test_memory.py
-          PYTHONPATH=runtime python3 tests/test_monitor_http.py
-          python3 tests/test_runtime_logs.py
-          node tests/test_web_ui.js
-          PYTHONPATH=runtime python3 tests/test_experiment_frontend.py
-          PYTHONPATH=tools python3 tests/test_gigaam_quality.py
-          PYTHONPATH=tools:lite:runtime python3 -m unittest discover -s tests -p test_updates.py
+          bash scripts/test-source.sh
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
       - id: pins
@@ -230,6 +191,9 @@ jobs:
           echo "apt=$(sha256sum lite/debian-packages.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           key=$( { git rev-parse HEAD:native/gigaedge HEAD:scripts/build-gigaedge.sh; jq -c '{sdk,python_base,native_cmake}' lite/update_sources.json; sha256sum lite/debian-packages.json; } | sha256sum | cut -d' ' -f1)
           echo "key=$key" >> "$GITHUB_OUTPUT"
+          # A change in the bridges or scene code can reuse the pinned SDK dependencies.
+          deps=$( { git rev-parse HEAD:native/gigaedge/portable_cpu.py HEAD:native/gigaedge/preset.cmake HEAD:scripts/build-gigaedge.sh; jq -c '{sdk,python_base,native_cmake}' lite/update_sources.json; sha256sum lite/debian-packages.json; } | sha256sum | cut -d' ' -f1)
+          echo "deps=$deps" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           repository: salute-developers/giga-edge-sdk
@@ -241,11 +205,23 @@ jobs:
         with:
           path: build/gigaedge/
           key: gigaedge-verified-${{ matrix.arch }}-${{ steps.pins.outputs.key }}
+      - id: sdk-deps
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          key: gigaedge-deps-${{ matrix.arch }}-${{ steps.pins.outputs.deps }}
+          path: |
+            sdk/build-pulsar/install
+            sdk/build-pulsar/dependencies/host_tools_install
+            sdk/build-pulsar/v3/bin
+            sdk/build-pulsar/.pulsar-deps-ok
       - name: Native GigaEdge SDK bridges
         if: steps.native-cache.outputs.cache-hit != 'true'
+        env:
+          PULSAR_NATIVE_STAGE: ${{ steps.sdk-deps.outputs.cache-hit == 'true' && 'link' || 'all' }}
         run: bash scripts/build-gigaedge.sh sdk
       - name: Verify native binaries
-        run: (cd build/gigaedge && sha256sum -c SHA256SUMS && test -x pulsar-gigaedge-tts && test -x pulsar-gigaedge-conversation)
+        run: (cd build/gigaedge && sha256sum -c SHA256SUMS && test -x pulsar-gigaedge-tts && test -x pulsar-gigaedge-conversation && cd llm && sha256sum -c SHA256SUMS)
       - name: Save verified native binaries
         if: steps.native-cache.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -256,13 +232,7 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
       - id: layers
         name: Select unchanged model layers from the pinned beta
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          MODEL_IMAGE=$(gh api "repos/$GITHUB_REPOSITORY/contents/beta.json?ref=beta" --jq .content | base64 -d | jq -er .image)
-          echo "MODEL_IMAGE=$MODEL_IMAGE" >> "$GITHUB_ENV"
-          export MODEL_IMAGE
-          bash scripts/model-layers.sh
+        run: bash scripts/model-layers.sh
       - id: tested-image
         name: Build application with pinned voice and stress layers
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
@@ -352,6 +322,7 @@ jobs:
           REV: ${{ needs.plan.outputs.sha }}
           BASE: ${{ needs.select.outputs.base }}
           PLAN_SHA: ${{ needs.plan.outputs.sha }}
+          EXPECTED_CATALOG: ${{ needs.select.outputs.catalog }}
           EXPECTED_BETA: ${{ needs.select.outputs.beta }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
@@ -361,8 +332,10 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             test "$(gh api "$api/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           fi
-          previous=$(gh api "$api/contents/beta.json?ref=beta" --jq .content | base64 -d | jq -r .revision)
-          [[ "$previous" == "$EXPECTED_BETA" || "$previous" == "$REV" ]]
+          catalog=$(gh api "$api/commits/beta" --jq .sha)
+          if [[ $catalog != "$EXPECTED_CATALOG" ]]; then
+            test "$(gh api "$api/contents/beta.json?ref=$catalog" --jq .content | base64 -d | jq -er .revision)" = "$REV"
+          fi
           for arch in amd64 arm64; do
             gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
           done
@@ -379,7 +352,7 @@ jobs:
         run: test "$PUBLISH_RESULT" = success
   recover:
     needs: [select, inventory, plan, test, stage, result]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.result == 'success'
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.result == 'success' && needs.select.outputs.pending != 'true' && needs.stage.result != 'failure'
     runs-on: ubuntu-24.04
     permissions:
       actions: write
@@ -425,17 +398,9 @@ jobs:
         run: |
           version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          python3 -m unittest discover -s tests -p test_archive.py
+          bash scripts/restore-source.sh
+          bash scripts/test-source.sh
           PYTHONPATH=runtime python3 tests/cache_stt.py
-          PYTHONPATH=runtime python3 tests/test_worker.py
-          PYTHONPATH=runtime python3 tests/test_ha_assist.py
-          PYTHONPATH=runtime python3 tests/test_shared_settings.py
-          PYTHONPATH=runtime python3 tests/test_memory.py
-          PYTHONPATH=runtime python3 tests/test_monitor_http.py
-          python3 tests/test_runtime_logs.py
-          node tests/test_web_ui.js
-          PYTHONPATH=runtime python3 tests/test_experiment_frontend.py
-          PYTHONPATH=tools python3 tests/test_gigaam_quality.py
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
       - id: pins
@@ -464,6 +429,8 @@ jobs:
             HASS_ARCH=${{ matrix.hass }}
             VERSION=${{ env.VERSION }}
             REVISION=${{ github.sha }}
+            PYTHON_BASE=${{ steps.pins.outputs.base }}
+            APT_FINGERPRINT=${{ hashFiles('lite/debian-packages.json') }}
           cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
       - id: offline-tts
         name: Wyoming synthesis

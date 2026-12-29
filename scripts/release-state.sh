@@ -17,11 +17,11 @@ print('.'.join(map(str, max((a, b, c + 1), version(requested)))))
 PY
 }
 
-#!/bin/bash
 # The previous catalog is the first parent. The second keeps the tested
 # sources reachable after removal of all temporary branches.
 find_manifest() {
   local beta=$1 out=$2 entry
+  [[ $beta != 1.1.2 ]] || return 1
   [[ $beta =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
   entry=$(git log --first-parent --format='%H' --fixed-strings --grep="Pulsar TTS/STT Beta $beta" refs/remotes/origin/beta |
     while read -r sha; do
@@ -42,7 +42,11 @@ find_manifest() {
 verify_run() {
   jq -e --slurpfile m "$1" '
     .status=="completed" and .conclusion=="success" and
-    .path==".github/workflows/updates.yml" and .head_sha==$m[0].run_head and
+    .head_sha==$m[0].run_head and
+    (if $m[0].channel=="diagnostic" then
+       .path==".github/workflows/test-speech-beta.yml" and
+       .head_branch=="validation/speech-beta-1.1.2" and .event=="push"
+     else .path==".github/workflows/updates.yml" end) and
     (.id|tostring)==$m[0].run and (.run_attempt|tostring)==$m[0].attempt
   ' "$2" >/dev/null
 }
@@ -103,4 +107,45 @@ retire_workflow_refs() {
     [[ $(workflow_ref "$base" "$sha") == "$ref" ]] || continue
     git push --force-with-lease="$ref:$sha" origin ":$ref" || return 1
   done <<< "$refs"
+}
+
+# The public 1.1.2 tag belongs to an earlier beta. Only the exact catalog
+# used to test the diagnostic image is eligible for this stable release.
+catalog112=b319277e201e65df3a3ec1bb0bde59b818eee852
+source112=aa623803cf653452b5d3e33179af0e0285ee777e
+image112=ghcr.io/vevsvevs/pulsar-tts-stt@sha256:d6888c875ce00d55bdf741888dfd4de502c417099f07b2fc0a63c481b33db1da
+
+catalog_version() {
+  jq -er '(.app_version // .beta) | select(test("^[0-9]+[.][0-9]+[.][0-9]+(-rc[.][1-9][0-9]*)?$"))' "$1"
+}
+
+stable_image() {
+  local version=$1 prefix=$2
+  if [[ $version == 1.1.2 ]]; then
+    echo "$image112"
+  else
+    printf '%s:%s\n' "$prefix" "$version"
+  fi
+}
+
+approved_112() {
+  local main=$1 target=$2 manifest=$3
+  [[ $target =~ ^[0-9a-f]{40}$ ]] || return 1
+  git merge-base --is-ancestor "$catalog112" refs/remotes/origin/beta || return 1
+  git show "$catalog112:beta.json" > "$manifest" || return 1
+  jq -e --arg rev "$source112" --arg digest "$image112" '
+    .channel=="diagnostic" and .app_version=="1.1.2" and .revision==$rev and .image==$digest
+  ' "$manifest" >/dev/null || return 1
+  [[ $(git show -s --format=%P "$catalog112^2") == "$source112" ]] || return 1
+  local parent
+  parent=$(git show -s --format=%P "$target") || return 1
+  [[ $parent =~ ^[0-9a-f]{40}$ && ( $main == "$parent" || $main == "$target" ) ]] || return 1
+  [[ $(git show -s --format=%P "$parent") == "$(jq -r .base "$manifest")" ]] || return 1
+  [[ $(git show "$parent:.github/approved-1.1.2") == "$(git rev-parse "$target^{tree}")" ]] || return 1
+  git diff --quiet "$parent" "$target" -- .github/workflows || return 1
+  git diff --quiet "$source112" "$target" -- runtime native voices requirements tools licenses || return 1
+  [[ $(git rev-parse "$target:pulsar/Dockerfile.source") == "$(git rev-parse "$source112:pulsar/Dockerfile")" ]] || return 1
+  [[ $(git rev-parse "$target:pulsar/CHANGELOG.md") == "$(git rev-parse "$catalog112^2:pulsar/CHANGELOG.md")" ]] || return 1
+  git show "$source112:pulsar/config.yaml" | sed '/^image: /d' | cmp - <(git show "$target:pulsar/config.yaml") || return 1
+  printf '# Pulsar stable image\nFROM %s\n' "$image112" | cmp - <(git show "$target:pulsar/Dockerfile") || return 1
 }

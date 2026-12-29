@@ -10,9 +10,18 @@ git add -u
 for file in lite/debian-packages.json runtime/gigaam_catalog.json; do
   [[ ! -f $file ]] || git add "$file"
 done
+exclude=()
+if git cat-file -e HEAD:pulsar/Dockerfile.source 2>/dev/null; then
+  # Only the exact previously tracked recipe may be restored here.
+  test "$(git rev-parse HEAD:pulsar/Dockerfile.source)" = "$(git rev-parse :pulsar/Dockerfile)"
+  if git cat-file -e :pulsar/Dockerfile.source 2>/dev/null; then exit 1; fi
+  exclude=(':(exclude)pulsar/Dockerfile' ':(exclude)pulsar/Dockerfile.source')
+fi
+grep -Fxq 'image: ghcr.io/vevsvevs/pulsar-tts-stt' pulsar/config.yaml
+grep -Fxq "## $TARGET_VERSION" <(head -1 pulsar/CHANGELOG.md)
 # Only scanner-owned tracked data and previously allowlisted source rules.
-git diff --cached --name-only | grep -Ev '^(README.md|pulsar/(README.md|DOCS.md|initial.yaml|next.md|config.yaml|CHANGELOG.md)|lite/(upstream|sources|update_sources|debian-packages).json|lite/convert.lock|THIRD_PARTY_NOTICES|requirements/(runtime-amd64|runtime-arm64|common|build).lock|voices/alisa/(manifest.json|SHA256SUMS|user.txt)|runtime/(stress_fix_ru|units_ru|latin_ru|gigaam).py|runtime/(gigaam_catalog|gigaedge_models|ruaccent_models).json)$' > unexpected || true
-test ! -s unexpected
+git diff --cached --no-renames --name-only -- . "${exclude[@]}" | grep -Ev '^(README.md|pulsar/(README.md|DOCS.md|initial.yaml|next.md|config.yaml|CHANGELOG.md)|lite/(upstream|sources|update_sources|debian-packages).json|lite/convert.lock|THIRD_PARTY_NOTICES|requirements/(runtime-amd64|runtime-arm64|common|build).lock|voices/alisa/(manifest.json|SHA256SUMS|user.txt)|runtime/(stress_fix_ru|units_ru|latin_ru|gigaam).py|runtime/(gigaam_catalog|gigaedge_models|ruaccent_models).json)$' > unexpected || true
+if [[ -s unexpected ]]; then cat unexpected >&2; exit 1; fi
 version=$(awk '/^version:/ {print $2}' pulsar/config.yaml | tr -d '"')
 test "$version" = "$TARGET_VERSION"
 python3 - "$version" "$PREVIOUS_VERSION" <<'PY'

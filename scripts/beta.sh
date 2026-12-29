@@ -16,7 +16,10 @@ if [[ -n $(git ls-remote --heads "$url" refs/heads/beta) ]]; then
   git -C channel reset --hard FETCH_HEAD
   test -s channel/beta.json
   previous_rev=$(jq -er .revision channel/beta.json)
-  [[ "$previous_rev" == "$EXPECTED_BETA" || "$previous_rev" == "$REV" ]]
+  if [[ $previous_rev != "$REV" ]]; then
+    test "$previous_rev" = "$EXPECTED_BETA"
+    test "$(git -C channel rev-parse HEAD)" = "$EXPECTED_CATALOG"
+  fi
 fi
 if [[ -f channel/beta.json && $(jq -r .revision channel/beta.json) == "$REV" ]]; then
   beta=$(jq -r .beta channel/beta.json)
@@ -56,6 +59,7 @@ bash scripts/check-index.sh "$IMAGE:$beta"
 docker pull "$IMAGE:$beta"
 test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE:$beta")" = "$REV"
 test "$(gh api "$api/commits/main" --jq .sha)" = "$BASE"
+test "$(git -C channel cat-file -p HEAD | awk '/^parent / && ++n==2 {print $2}')" = "$REV"
 git -C channel push origin HEAD:refs/heads/beta
 head=$(git -C channel rev-parse HEAD)
 test "$(gh api "$api/commits/beta" --jq .sha)" = "$head"

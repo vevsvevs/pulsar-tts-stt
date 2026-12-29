@@ -19,15 +19,15 @@ test "$(next_beta_version 1.1.2 1.1.2 1.1.2)" = 1.1.3
 test "$(next_beta_version 1.1.2 1.1.3 1.2.0)" = 1.2.0
 test "$(next_beta_version 1.1.9 1.1.10 1.1.9)" = 1.1.11
 if next_beta_version 1.1.1 1.1.2-rc.bad 1.1.2 2>/dev/null; then exit 1; fi
-for beta in 1.1.1-rc.1 1.1.2 1.1.20; do
+for beta in 1.1.1-rc.1 1.1.2 1.1.5 1.1.20; do
   printf '{"beta":"%s","revision":"%s","base":"%s","run":"123","attempt":"1","run_head":"%s","image":"ghcr.io/vevsvevs/pulsar-tts-stt@sha256:%064d"}\n' "$beta" "$rev" "$base" "$base" 1 > beta.json
   git add beta.json
   git update-ref refs/heads/beta "$(git commit-tree "$(git write-tree)" -p HEAD -p "$rev" -m "Pulsar TTS/STT Beta $beta")"
 done
 git update-ref refs/remotes/origin/beta HEAD
-find_manifest 1.1.2 selected
-test "$(jq -r .beta selected)" = 1.1.2
-for bad in 1.1.1 latest 1.1.1-rc.1 1.1.2-rc.1 1.1.21 '1.1.*' '1.1.1-rc.*'; do
+find_manifest 1.1.5 selected
+test "$(jq -r .beta selected)" = 1.1.5
+for bad in 1.1.2 1.1.1 latest 1.1.1-rc.1 1.1.2-rc.1 1.1.21 '1.1.*' '1.1.1-rc.*'; do
   if find_manifest "$bad" other; then exit 1; fi
 done
 printf '{"id":123,"run_attempt":1,"head_sha":"%s","path":".github/workflows/updates.yml","status":"completed","conclusion":"success"}' "$base" > run
@@ -36,6 +36,16 @@ for change in '.conclusion="failure"' '.head_sha="another"' '.run_attempt=2' '.i
   jq "$change" run > bad
   if verify_run selected bad; then exit 1; fi
 done
+test "$(next_beta_version 1.1.2 1.1.4 1.1.2)" = 1.1.5
+test "$(stable_image 1.1.2 registry)" = "$image112"
+test "$(stable_image 1.1.5 registry)" = registry:1.1.5
+jq '.channel="diagnostic" | .beta="1.1.4" | .app_version="1.1.2"' selected > diagnostic
+test "$(catalog_version diagnostic)" = 1.1.2
+test "$(catalog_version selected)" = 1.1.5
+if verify_run diagnostic run; then exit 1; fi
+jq '.event="push" | .head_branch="validation/speech-beta-1.1.2" | .path=".github/workflows/test-speech-beta.yml"' run > validated
+verify_run diagnostic validated
+if verify_run selected validated; then exit 1; fi
 echo 'Exact beta and successful build checks OK'
 
 # Real local refs, including a depth-one checkout like the stage job.

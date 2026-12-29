@@ -7,12 +7,17 @@ on:
         description: Номер проверенной беты из Home Assistant, например 1.1.2
         required: true
         type: string
+      check_only:
+        description: Только проверка, без публикации
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: write
   packages: read
 concurrency:
-  group: publish-haos
+  group: prepare-multiarch-release
+  queue: max
   cancel-in-progress: false
 jobs:
   publish:
@@ -24,9 +29,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: bash tests/release-state.sh
+      - run: bash tests/release-state.sh && bash tests/beta-promotion.sh
       - name: Verify the selected beta and promote the tested image
         env:
+          CHECK_ONLY: ${{ inputs.check_only }}
           REQUESTED_BETA: ${{ inputs.beta }}
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/publish.sh
