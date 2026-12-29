@@ -8,30 +8,85 @@ import sys
 from pathlib import Path
 
 
-def tts(socket, argv):
-    import output_mode
-    import run
-    import settings
+async def gigaedge(socket, cfg, prepared):
+    if not prepared:
+        from shared_speech import serve
+        return await serve(socket, cfg, standalone=True)
 
-    cfg = settings.load()
+    # Acoustic-only adapter for preprocessed laboratory input.
+    from gigaedge_models import prepare
+    from graph_cache import edge_view, NATIVE
+
+    # Normal idle unloading uses SIGTERM. Let the SDK directory and the
+    # native bridge unwind before the private worker exits.
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     threads = cfg['threads']
-    shared = '--prepared' in argv
-    output_mode.activate(cfg.get('mode', output_mode.ORIGINAL), threads)
-    if argv and argv[0] == 'GigaEdge':
-        from gigaedge_models import prepare
-        from gigaedge_tts import serve
-        folder = prepare('tts', acoustic_only=shared) / 'model'
-        asyncio.run(serve(socket, folder, threads, 'GigaEdge · женский', prepared=shared))
-    else:
-        run.main(uri='unix://' + socket, prepared=shared)
+    source = prepare('tts', acoustic_only=prepared) / 'model'
+    with edge_view(source, threads) as folder:
+        process = None
+        try:
+            # Load the SDK concurrently with Python imports. Consume the same
+            # private handshake that Engine.bridge.open() expects.
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    str(NATIVE), '--acoustic', str(folder), str(threads),
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL)
+            except OSError:
+                # The normal bridge path reports the appropriate failure code.
+                pass
+            import output_mode
+            output_mode.activate(cfg.get('mode', output_mode.ORIGINAL), threads, private=True)
+            from gigaedge_tts import serve
+            await serve(socket, folder, threads, 'GigaEdge · женский', prepared=prepared,
+                        segmented=True, started=process, fallback=source)
+        finally:
+            if process is not None and process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.wait()
 
+
+def tts(socket, argv):
+    import settings
+    cfg = settings.load()
+    shared = '--prepared' in argv
+    if argv and argv[0] == 'GigaEdge':
+        try:
+            asyncio.run(gigaedge(socket, cfg, shared))
+        except asyncio.CancelledError:
+            pass
+    else:
+        import output_mode
+        import run
+        output_mode.activate(cfg.get('mode', output_mode.ORIGINAL), cfg['threads'], private=True)
+        run.main(uri='unix://' + socket, prepared=shared)
 
 
 def frontend(socket):
     import settings
     from frontend_pipeline import Pipeline, serve
     cfg = settings.load()
-    asyncio.run(serve(socket, Pipeline(cfg)))
+    import time
+    import diagnostics
+    if cfg['frontend_profile'] == 'gigaedge':
+        import shared_speech
+        try:
+            asyncio.run(shared_speech.serve(socket, cfg))
+        except asyncio.CancelledError:
+            pass
+        return
+    started = time.monotonic()
+    try:
+        pipeline = Pipeline(cfg)
+    except Exception as exc:
+        diagnostics.emit('Текстовый конвейер · ошибка загрузки · ' + diagnostics.code(exc))
+        raise SystemExit(1) from None
+    diagnostics.block('Текст', [f"Загрузка  {diagnostics.duration(time.monotonic()-started)}",
+                               f"Профиль  {pipeline.profile}"])
+    asyncio.run(serve(socket, pipeline))
 
 
 async def stt(socket, argv):
@@ -45,6 +100,7 @@ async def stt(socket, argv):
     from model_ready import mark_model_ready
 
     class MeasuredEngine(Engine):
+        private_stats = True
         stamp = CONFIG.stat().st_mtime_ns if CONFIG.exists() else None
 
         async def recognize(self, pcm):
@@ -61,7 +117,8 @@ async def stt(socket, argv):
             if first and self.model is not None:
                 mark_model_ready(socket)
 
-    engine = MeasuredEngine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []))
+    engine = MeasuredEngine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []),
+                            prepack=cfg.get('stt_prepack', False))
 
     class Base(AsyncEventHandler):
         async def handle_event(self, event):

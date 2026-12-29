@@ -1,0 +1,141 @@
+"""Warm GigaAM only for a persistent recognizer, without a synthetic utterance."""
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from wyoming.event import Event
+
+import live
+import recognition
+
+
+class Lifecycle(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch('live.gigaam.CACHE', root))
+        (root / live.gigaam.MODELS[live.settings.DEFAULTS['stt_model']]).mkdir()
+        for name in ('live.model_store.cleanup', 'live.settings.save',
+                     'live.diagnostics.block', 'live.diagnostics.configure'):
+            self.enterContext(patch(name))
+        self.emit = self.enterContext(patch('live.diagnostics.emit'))
+        self.prepare = self.enterContext(patch('live.Worker.preload_stt'))
+        self.runtime = live.Runtime(root, None)
+
+    async def asyncTearDown(self):
+        await self.runtime.close()
+
+    async def switch(self, *, startup=False, **changes):
+        cfg = self.runtime.config | changes
+        await self.runtime.switch(cfg, ({}, None), startup=startup)
+
+    async def test_persistent_start_and_replacement(self):
+        await self.switch(startup=True, stt=True, stt_idle=0)
+        await self.runtime.stt_warmup
+        self.prepare.assert_awaited_once()
+        self.assertEqual(list(self.runtime.gateway.workers), ['stt'])
+        worker = self.runtime.gateway.workers['stt']
+        self.assertEqual(worker.requests, 0)
+        await self.switch(log_dialogues=True)
+        self.prepare.assert_awaited_once()
+        await self.switch(stt_prepack=True)
+        await self.runtime.stt_warmup
+        self.assertEqual(self.prepare.await_count, 2)
+        self.assertTrue(worker.closing)
+
+    async def test_timed_or_disabled(self):
+        await self.switch(startup=True, stt=True, stt_idle=3)
+        self.assertIsNone(self.runtime.stt_warmup)
+        worker = self.runtime.gateway.workers['stt']
+        self.assertFalse(worker.pid)
+        await self.switch(stt_idle=0)
+        await self.runtime.stt_warmup
+        self.prepare.assert_awaited_once()
+        self.assertIs(self.runtime.gateway.workers['stt'], worker)
+        await self.switch(stt=False)
+        self.assertIsNone(self.runtime.stt_warmup)
+        await self.switch(stt=True)
+        await self.runtime.stt_warmup
+        self.assertEqual(self.prepare.await_count, 2)
+
+    async def test_disable_while_loading(self):
+        entered = asyncio.Event()
+        async def hold():
+            entered.set()
+            await asyncio.Event().wait()
+        self.prepare.side_effect = hold
+        await self.switch(stt=True)
+        task = self.runtime.stt_warmup
+        await asyncio.wait_for(entered.wait(), 2)
+        await self.switch(stt_idle=2)
+        await self.switch(stt_idle=0)
+        self.prepare.assert_awaited_once()
+        await self.switch(stt=False)
+        self.assertTrue(task.cancelled())
+        self.assertNotIn('stt', self.runtime.gateway.workers)
+
+    async def test_error_does_not_disable_service(self):
+        self.prepare.side_effect = TimeoutError('secret')
+        await self.switch(stt=True)
+        await self.runtime.stt_warmup
+        self.assertIn('stt', self.runtime.gateway.workers)
+        self.assertNotIn('secret', str(self.emit.call_args))
+        self.assertIn('повтор', str(self.emit.call_args))
+
+
+class Base:
+    async def handle_event(self, event):
+        return False
+
+    async def write_event(self, event):
+        self.reply = event
+
+
+class InternalProbe(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.engine = recognition.Engine(live.gigaam.DEFAULT, None, 2, 0)
+        self.handler = recognition.with_stt(Base, self.engine)()
+        self.probe = Event(type='pulsar-preload')
+
+    async def test_probe_restricted_to_private_worker(self):
+        await self.handler.handle_event(self.probe)
+        self.assertIsNone(self.engine.loading)
+        self.assertFalse(hasattr(self.handler, 'reply'))
+
+    async def test_concurrent_recording_reuses_load(self):
+        self.engine.private_stats = True
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
+        async def load(fn):
+            calls.append(fn)
+            started.set()
+            await release.wait()
+            self.engine.model = object()
+        self.engine.worker = load
+        probe = asyncio.create_task(self.handler.handle_event(self.probe))
+        await asyncio.wait_for(started.wait(), 2)
+        self.engine.start_recording()
+        self.assertFalse(probe.done())
+        release.set()
+        self.assertFalse(await probe)
+        self.assertEqual(self.handler.reply.type, 'pulsar-ready')
+        self.assertFalse(await self.handler.handle_event(self.probe))
+        self.assertEqual(calls, [self.engine.load])
+        self.assertIsNone(self.engine.loading)
+
+    async def test_failed_load_can_retry(self):
+        self.engine.private_stats = True
+        with patch.object(self.engine, 'load', side_effect=ValueError()):
+            with self.assertLogs(level='ERROR'):
+                await self.handler.handle_event(self.probe)
+            self.assertEqual(self.handler.reply.type, 'error')
+            self.assertIsNone(self.engine.loading)
+        self.engine.load = lambda: setattr(self.engine, 'model', object())
+        await self.handler.handle_event(self.probe)
+        self.assertEqual(self.handler.reply.type, 'pulsar-ready')
+
+
+if __name__ == '__main__':
+    unittest.main()

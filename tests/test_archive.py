@@ -19,8 +19,13 @@ class BuildContextTest(unittest.TestCase):
         dockerfile = (folder / "Dockerfile").read_text()
         sources = re.findall(r"--mount=type=bind,source=([^, ]+)", dockerfile)
         for line in dockerfile.splitlines():
-            if line.startswith("COPY ") and not line.startswith("COPY --from="):
-                sources.extend(line.split()[1:-1])
+            if line.startswith("COPY "):
+                # --link changes layer reuse, not the set of build inputs.
+                fields = line.split()[1:-1]
+                if fields and fields[0] == "--link":
+                    fields = fields[1:]
+                if fields and not fields[0].startswith("--from="):
+                    sources.extend(fields)
         for path in sources:
             self.assertTrue(any(fnmatch.fnmatchcase(path, rule) or
                                 (path.endswith("/") and rule.startswith(path))

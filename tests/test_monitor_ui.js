@@ -1,0 +1,126 @@
+// Offline dashboard tests. Fake the clock and transport, keep the page script intact.
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const source=fs.readFileSync(path.join(__dirname,'..','runtime','monitor.html'),'utf8');
+const script=source.match(/<script>([\s\S]*)<\/script>/)[1];
+const MiB=1048576;
+class Element {
+  constructor(tag){this.tagName=tag;this.children=[];this.style={};this.textContent='';}
+  append(...items){this.children.push(...items);}
+  replaceChildren(...items){this.children=items;}
+  words(){return [this.textContent,...this.children.map(x=>x.words())].join(' ').trim();}
+  facts(){return this.children.filter(n=>n.tagName==='dl').flatMap(dl=>dl.children).map(n=>n.textContent);}
+}
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+async function checkMonitor(){
+  const ids=new Map(['summary','models','updated'].map(id=>[id,new Element('section')]));
+  const row=(name,model_family)=>({name,model_family,state:'idle',pid:4,pss_bytes:10*MiB,
+    rss_bytes:12*MiB,active:0,requests:12,failures:1,idle_seconds:60,unload_in:40});
+  const alisa={...row('tts','Alisa'),idle_seconds:0,unload_in:10,
+    display:{weights_bytes:150*MiB,pss_bytes:30*MiB,rss_bytes:45*MiB}};
+  const giga={...row('tts','GigaEdge'),idle_seconds:0,unload_in:null,display:{weights_bytes:230*MiB}};
+  const stt={...row('stt'),state:'unloaded',pid:null,unload_in:null};
+  const agent={...row('conversation'),scene_bytes:5*MiB,scene_count:2,active_room:'Спальня',
+    active_gender:'male',scene_hits:2,scene_saves:3,default_room:'Кухня',voice_fallbacks:2,
+    warmup:{state:'complete',done:2,total:2,seconds:10.1}};
+  const data={timestamp:0,uptime_seconds:1,
+    container:{usage_bytes:100*MiB,limit_bytes:200*MiB,working_set_bytes:80*MiB},
+    components:[{name:'tts',models:[alisa,giga]},stt,agent,
+      {name:'frontend',profile:'silero',state:'idle',pid:42,pss_bytes:20*MiB,rss_bytes:33*MiB}]};
+  const events={},timeouts=new Map(),intervals=new Set();
+  const document={hidden:true,createElement:tag=>new Element(tag),getElementById:id=>ids.get(id),
+    addEventListener:(event,fn)=>events[event]=fn};
+  let now=0,calls=0,mode='ok',respond,signal;
+  vm.runInNewContext(script,{
+    document,AbortController,performance:{now:()=>now},
+    fetch:async(url,params)=>{
+      assert.equal(url,'./api/status');
+      ++calls;
+      signal=params.signal;
+      if(mode==='pending')await new Promise(r=>respond=r);
+      return {ok:mode!=='failure',json:async()=>data};
+    },
+    setTimeout:(f,ms)=>{timeouts.set(f,ms);return f;},clearTimeout:f=>timeouts.delete(f),
+    setInterval:(f,ms)=>{assert.equal(ms,1000);intervals.add(f);return f;},clearInterval:f=>intervals.delete(f)
+  });
+  async function visibility(hidden){
+    document.hidden=hidden;
+    events.visibilitychange();
+    await settle();
+  }
+  async function poll(){
+    assert.deepEqual([...timeouts.values()],[1000]);
+    const [f]=timeouts.keys();
+    timeouts.delete(f);
+    f();
+    await settle();
+  }
+  assert.equal(calls,0);
+  assert.equal(intervals.size,0);
+  await visibility(false);
+  assert.equal(calls,1);
+  const summary=ids.get('summary').children[0];
+  const cards=ids.get('models').children;
+  assert.deepEqual(cards.map(c=>c.children[0].textContent),[
+    'Pulsar TTS · Alisa','Pulsar TTS · GigaEdge','Pulsar STT','Pulsar Conversation']);
+  assert(summary.words().includes('Рабочий набор'));
+  assert(summary.words().includes('Неактивный кэш'));
+  assert.equal(summary.children.find(e=>e.className==='summary-facts').children.length,4);
+  assert(!/Потоки CPU|Резервный род|Снимков на диске|Активный контекст|Восстановлений|Новых снимков|Текстовый конвейер|Память учтена|Кухня|Спальня|Silero/.test(ids.get('models').words()));
+  assert(!/Движки и конвейер|Модельные движки|Служебный процесс|До выгрузки|Текстовый конвейер/.test(summary.words()));
+  for(const card of cards){
+    assert.equal(card.facts().at(-2),'До выгрузки');
+    assert.deepEqual(card.facts().slice(-4,-2),['Последняя загрузка моделей','—']);
+  }
+  assert.deepEqual(cards[3].facts().slice(-14),['Веса на диске','—','KV-кэш на диске','5.0 МиБ',
+    'Первичный прогрев','10,1 с','Активные запросы','0','Всего / ошибки','12 / 1',
+    'Последняя загрузка моделей','—','До выгрузки','40 с']);
+  assert(!cards[2].words().includes('KV-кэш'));
+  assert.equal(cards[2].facts().at(-1),'—');
+  assert(!cards[2].words().includes('10.0 МиБ'));
+  assert(cards[0].words().includes('30.0 МиБ Память · PSS'));
+  assert(cards[0].words().includes('Веса на диске 150.0 МиБ'));
+  assert(cards[1].words().includes('Веса на диске 230.0 МиБ'));
+  assert.equal(cards[0].facts().at(-1),'10 с'); // tentative prefetch with no regular timeout
+  assert.equal(cards[1].facts().at(-1),'Не выгружается');
+  assert(ids.get('updated').textContent.includes('Обновлено'));
+  now=3000;
+  intervals.forEach(f=>f());
+  assert.equal(cards[0].facts().at(-1),'7 с');
+  assert.equal(cards[3].facts().at(-1),'37 с');
+  agent.warmup.state='running';
+  agent.state='active';
+  alisa.display.pss_bytes=null;
+  stt.startup_seconds=2.43;
+  await poll();
+  assert.equal(ids.get('models').children,cards);
+  assert.equal(ids.get('summary').children[0],summary);
+  assert(cards[0].words().includes('45.0 МиБ Память · RSS'));
+  assert(cards[2].words().includes('Последняя загрузка моделей 2,43 с'));
+  assert(cards[3].words().includes('Первичный прогрев Выполняется Активные запросы'));
+  assert.equal(cards[3].facts().at(-1),'—');
+  mode='pending';
+  await poll();
+  assert.equal(timeouts.size,1);
+  assert(![...timeouts.values()].includes(1000),'No overlapping requests');
+  await visibility(true);
+  assert(signal.aborted);
+  assert.equal(timeouts.size,1); // only timeout for the pending mock, settled below
+  assert.equal(intervals.size,0);
+  respond();
+  await settle();
+  assert.equal(timeouts.size,0);
+  mode='failure';
+  await visibility(false);
+  assert(ids.get('updated').textContent.includes('Нет связи'));
+  assert(!cards[0].words().includes('45.0 МиБ'));
+  mode='ok';
+  await poll();
+  assert(ids.get('updated').textContent.includes('Обновлено'));
+  await visibility(true);
+  assert.equal(timeouts.size+intervals.size,0);
+}
+module.exports=checkMonitor;
+if(require.main===module)checkMonitor().then(()=>console.log('MONITOR_UI_OK')).catch(err=>{console.error(err);process.exit(1);});

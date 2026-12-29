@@ -1,42 +1,39 @@
 """Pure checks before model builds, with no external network."""
+import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 import settings
-from frontend_pipeline import Pipeline, SentenceBuffer
+from frontend_pipeline import SentenceBuffer, resolve
 from web_settings import SettingsControl
-
-from frontend_contract import KEYS,configurations,native_stages
-class FakeNative:
-    def __init__(self):self.calls=[]
-    def transform(self,text,stage):
-        self.calls.append(stage)
-        return text.split('\x00')[0]
-    def close(self):pass
-
-class FakePulsar:
-    def __init__(self):self.calls=[]
-    def start_request(self):pass
-    def __getattr__(self,key):
-        def stage(text):
-            self.calls.append(key);return text
-        return stage
 
 class TestSettings(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(settings, 'thread_limit', return_value=4))
 
     def test_frontend_lifecycle_defaults_validation_and_migration(self):
-        for cfg in ({}, {'threads': 5}, {'frontend_accent':'gigaedge'}):
+        for cfg in ({}, {'threads': 5}, {'frontend_accent':'gigaedge'}, {'frontend_profile':'auto'}):
             value = settings.validate(cfg, legacy=True)
+            self.assertEqual(value['frontend_profile'], 'gigaedge')
             self.assertEqual(value['frontend_threads'], 1)
-            self.assertIs(value['frontend_unload_with_tts'], True)
-        value = settings.validate({'frontend_threads': 4, 'frontend_unload_with_tts': False})
-        self.assertEqual(value['frontend_threads'], 4)
-        self.assertIs(value['frontend_unload_with_tts'], False)
+            self.assertEqual(value['tts_idle'], 0)
+            self.assertEqual(value['conversation_idle'], 1)
+            self.assertNotIn('frontend_unload_with_tts', value)
+        for profile in ('auto', 'gigaedge', 'ruaccent', 'silero'):
+            for flag in (True, False):
+                legacy = dict(tts_idle=7, frontend_threads=4, frontend_profile=profile,
+                              frontend_unload_with_tts=flag)
+                with self.subTest(profile=profile,flag=flag):
+                    value = settings.validate(legacy,legacy=True)
+                    self.assertEqual(value['frontend_profile'], 'gigaedge' if profile=='auto' else profile)
+                    self.assertEqual(value['frontend_threads'], 4)
+                    self.assertEqual(value['tts_idle'], 7)
+                    self.assertNotIn('frontend_unload_with_tts',value)
         for patch_value in ({'frontend_threads':0}, {'frontend_threads':17},
-                            {'frontend_threads':True}, {'frontend_unload_with_tts':1}):
+                            {'frontend_threads':True}, {'frontend_unload_with_tts':False}):
             with self.assertRaises(settings.SettingsError):
                 settings.validate(patch_value)
 
@@ -156,40 +153,58 @@ class TestSettings(unittest.TestCase):
                 self.assertTrue(settings.LEGACY.exists())
                 conn.assert_not_called()
 
-    def test_combinations(self):
-        from unittest.mock import Mock
-        profiles=list(configurations())
-        self.assertEqual(len(profiles),12)
-        for cfg in profiles:
-            native, pulsar = FakeNative(), FakePulsar()
-            small = Mock()
-            small.process_all.side_effect = lambda text: text.lower()
-            pipe=Pipeline(settings.validate(cfg),pulsar=pulsar,native=native,ruaccent=small)
-            self.assertEqual(pipe.prepare('Д+ома, замо́к!'), 'До́ма, замо́к!')
-            self.assertEqual('normalize' in pulsar.calls, cfg['frontend_normalizer']=='pulsar')
-            self.assertEqual('N' in native.calls, cfg['frontend_normalizer']=='gigaedge')
-            self.assertEqual('S' in native.calls, cfg['frontend_accent']=='gigaedge')
-            self.assertEqual(small.process_all.call_count, int(cfg['frontend_accent']=='ruaccent'))
-            for step in ('yo','homographs','dictionary','unknown','neural_yo'):
-                self.assertEqual(pulsar.calls.count(step),int(cfg['frontend_accent']=='silero'))
-            self.assertEqual('s' in native_stages(cfg), cfg['frontend_accent']=='gigaedge')
-
-    def test_reject_retired_fields_and_unavailable_models(self):
-        for value in ({'frontend_stress':'gigaedge'}, {'frontend_accent':'pulsar'},
-                      {'frontend_accent':'medium'}, {'frontend_normalizer':'ruaccent'},
-                      {'frontend_foreign':'silero'}, {'ruaccent_size':'small'}):
+    def test_profile_choices_and_retired_controls(self):
+        self.assertEqual(settings.validate({})['frontend_profile'], 'gigaedge')
+        control = SettingsControl(settings.validate({}), True, None)
+        for profile in ('gigaedge', 'silero', 'ruaccent'):
+            self.assertEqual(control.validate({'settings': {'frontend_profile': profile}})['frontend_profile'], profile)
+        for bad in ('auto', 'automatic', 'pulsar', 'medium', None, [], {}, 1, True):
             with self.assertRaises(settings.SettingsError):
-                settings.validate(value)
-        self.assertEqual(settings.validate({})['frontend_accent'],'silero')
+                control.validate({'settings': {'frontend_profile': bad}})
+        for value in ({'frontend_stress':'gigaedge'}, {'frontend_accent':'silero'},
+                      {'frontend_accent':'medium'}, {'frontend_normalizer':'pulsar'},
+                      {'frontend_foreign':'gigaedge'}, {'ruaccent_size':'small'}):
+            with self.assertRaises(settings.SettingsError):
+                control.validate({'settings': value})
 
-    def test_marks_and_context(self):
-        from frontend_pipeline import merge_marks
-        from stress_fix_ru import fix
-        self.assertEqual(merge_marks('Д+ома, елка! Ёж', 'дом+а ёлка еж'), 'Д+ома, ёлка! Ёж')
-        self.assertEqual(fix('Жители села', 'Жители сел+а'), 'Жители сел+а')
-        self.assertEqual(fix('Батарейка села', 'Батарейка сел+а'), 'Батарейка с+ела')
-        with self.assertRaises(ValueError):
-            merge_marks('Дом', 'кот')
+    def test_all_legacy_frontend_combinations(self):
+        from itertools import product
+        stages = ('pulsar', 'gigaedge')
+        profiles = {('pulsar','pulsar','silero'): 'silero',
+                    ('pulsar','pulsar','ruaccent'): 'ruaccent',
+                    ('gigaedge','gigaedge','gigaedge'): 'gigaedge'}
+        with tempfile.TemporaryDirectory() as d, patch.object(settings, 'CONFIG', Path(d)/'app.json'):
+            for combo in product(stages, stages, ('silero','gigaedge','ruaccent')):
+                keys = ('frontend_normalizer', 'frontend_foreign', 'frontend_accent')
+                legacy = dict(zip(keys, combo), frontend_threads=3, frontend_unload_with_tts=False)
+                settings.CONFIG.write_text(json.dumps(legacy))
+                with self.subTest(combo=combo):
+                    cfg = settings.load()
+                    self.assertEqual(cfg, settings.validate(legacy, legacy=True))
+                    self.assertEqual(cfg['frontend_profile'], profiles.get(combo, 'gigaedge'))
+                    self.assertEqual(cfg['frontend_threads'], 3)
+                    self.assertNotIn('frontend_unload_with_tts', cfg)
+                    self.assertEqual(settings.read(settings.CONFIG), legacy)
+                    settings.save(cfg)
+                    self.assertTrue((set(keys) | {'frontend_unload_with_tts'}).isdisjoint(settings.read(settings.CONFIG)))
+                    self.assertEqual(settings.load(), cfg)
+
+    def test_profile_precedence_and_area_deletion(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(settings, 'CONFIG', Path(d)/'app.json'):
+            with self.assertRaises(settings.SettingsError):
+                settings.validate({'frontend_accent': []}, legacy=True)
+            data = dict(frontend_accent='ruaccent', frontend_threads=8, conversation_area_id='office')
+            settings.CONFIG.write_text(json.dumps(data))
+            cfg = settings.load()
+            self.assertEqual(cfg['frontend_profile'], 'ruaccent')
+            settings.forget_area('office', cfg)
+            saved = settings.read(settings.CONFIG)
+            self.assertEqual(saved['conversation_area_id'], '')
+            self.assertEqual(saved['frontend_threads'], 8)
+            self.assertNotIn('frontend_accent', saved)
+            self.assertEqual(saved['frontend_profile'], 'ruaccent')
+            settings.CONFIG.write_text(json.dumps(dict(data, frontend_profile='gigaedge')))
+            self.assertEqual(settings.load()['frontend_profile'], 'gigaedge')
 
     def test_stage_assets(self):
         from frontend_contract import GIGA_FILES,verify_giga_catalog,ALL_STAGES
@@ -204,10 +219,22 @@ class TestSettings(unittest.TestCase):
             verify_giga_catalog(catalog-{'tts/model/text/ru/homographs.tsv'})
         with self.assertRaises(ValueError):
             verify_giga_catalog(catalog|{'tts/model/text/ru/new-resource'})
+
+    def test_resolve_by_requested_voice(self):
+        for profile in settings.FRONTEND_PROFILES:
+            self.assertEqual(resolve(profile, True), 'gigaedge')
+            self.assertEqual(resolve(profile, False), profile)
+
     def test_stream(self):
-        b=SentenceBuffer()
-        self.assertEqual(b.feed('Температура 21.5. '),['Температура 21.5.'])
-        self.assertEqual(b.feed('Дома'),[])
-        self.assertEqual(b.finish(),'Дома')
+        # This suite runs before the image is built. Exercise framing with
+        # injected boundaries here, and actual Piper rules in the image.
+        rules = SimpleNamespace(SENTENCE_BOUNDARY_RE=re.compile(r'[.!?](?=\s)'),
+                                BREAK_RE=re.compile(r'\n\n'))
+        with patch.dict('sys.modules', {'wyoming_piper.sentence_boundary': rules}):
+            b = SentenceBuffer()
+        self.assertEqual(b.feed('Температура 21.'), [])
+        self.assertEqual(b.feed('5. Далее'), ['Температура 21.5.'])
+        self.assertEqual(b.finish().strip(), 'Далее')
+        self.assertEqual(b.finish(), '')
 
 if __name__=='__main__': unittest.main()

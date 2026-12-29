@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 import time
+import diagnostics
 from contextlib import asynccontextmanager
 from pathlib import Path
 from model_ready import ready_path
@@ -23,6 +24,8 @@ class StartupReported(RuntimeError):
 class Worker:
     # Let short bursts reuse buffers; reclaim freed heap pages only in a
     # quiet interval, independently of the model's unload setting.
+    # An unconfirmed Assist hint must not pin an unused voice indefinitely.
+    PREFETCH_TTL = 30
     TRIM_DELAY = 5
     TRIM_INTERVAL = 30
 
@@ -46,6 +49,8 @@ class Worker:
         self.started = None
         self.last_load = None
         self.model_measured = False
+        self.preloading_stt = False
+        self.prefetched = False
         self.requests = 0
         self.failures = 0
         self.ready = False
@@ -79,8 +84,9 @@ class Worker:
         loop = asyncio.get_running_loop()
         if not preserve or self.idle_since is None:
             self.idle_since = loop.time()
-        if self.idle:
-            self.deadline = self.idle_since + self.idle
+        ttl = min(self.PREFETCH_TTL, self.idle or self.PREFETCH_TTL) if self.prefetched else self.idle
+        if ttl:
+            self.deadline = self.idle_since + ttl
             self.timer = loop.call_at(self.deadline, self._expired)
         # Measured heap retention is in Alisa and GigaAM, not in the native
         # GigaEdge bridges. Leave native workers' request loops untouched.
@@ -107,7 +113,9 @@ class Worker:
 
     async def _unload_if_idle(self):
         async with self.lock:
-            if not self.active and self.timer is None:
+            # A real request can confirm a speculative voice (or settings
+            # can disable idle unloading) after expiry but before this task.
+            if not self.active and self.timer is None and (self.idle or self.prefetched):
                 await self._stop()
 
     @property
@@ -126,7 +134,7 @@ class Worker:
         except (OSError, ValueError):
             pass
 
-    async def _stop(self):
+    async def _stop(self, reason='простой'):
         self._capture_model_ready()
         self._cancel_timer()
         self.last_trim = None
@@ -142,7 +150,8 @@ class Worker:
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
                 await proc.wait()
-            print(self.name, '· модель выгружена из памяти', flush=True)
+            cause = 'остановка' if self.closing else reason
+            print(f'{self.name} · модель выгружена из памяти · {cause} · exit={proc.returncode}', flush=True)
         self.process = None
         self.stopping = False
         self.socket.unlink(missing_ok=True)
@@ -156,6 +165,9 @@ class Worker:
         if self.closing:
             raise RuntimeError('Worker is shutting down')
         if not self.pid:
+            if self.process is not None and self.process.returncode is not None:
+                diagnostics.process_exit(self.process.returncode)
+                diagnostics.emit(f'{self.name} · процесс завершился · exit={self.process.returncode} · повторный запуск')
             await self._stop()
             env = dict(os.environ)
             for key in ('SUPERVISOR_TOKEN', 'PULSAR_HA_URL', 'PULSAR_HA_TOKEN'):
@@ -165,6 +177,10 @@ class Worker:
                     env['SUPERVISOR_TOKEN'] = self.supervisor_token
                 env.update(self.ha_env)
             self.started = time.monotonic()
+            if self.name in ('frontend', 'tts'):
+                env['PULSAR_SPEECH_STARTED'] = str(self.started)
+                voice = getattr(self, 'users', {}).get('GigaEdge')
+                env['PULSAR_VOICE_FIRST'] = '1' if voice and voice.active else '0'
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable, '-m', 'component_worker', self.name, str(self.socket),
                 *self.args, env=env,
@@ -172,6 +188,7 @@ class Worker:
         deadline = time.monotonic() + self.startup_timeout
         while time.monotonic() < deadline:
             if not self.pid:
+                diagnostics.process_exit(self.process.returncode)
                 reports_startup = self.name == 'conversation' or (
                     self.name == 'tts' and self.args[:1] == ('GigaEdge',))
                 if reports_startup and self.process.returncode == StartupReported.exit_code:
@@ -183,6 +200,7 @@ class Worker:
                 await asyncio.sleep(.05)
                 continue
             if not self.ready:
+                diagnostics.field(self.name + ' запуск', f'{time.monotonic()-self.started:.3f} с')
                 if not self.lazy_model:
                     self.last_load = time.monotonic() - self.started
                     self.model_measured = True
@@ -191,20 +209,33 @@ class Worker:
                     print('SHARED_FRONTEND_READY', flush=True)
             self._capture_model_ready()
             return reader, writer
-        await self._stop()
+        await self._stop('истекло время запуска')
         raise TimeoutError(f'{self.name}: worker startup timeout')
 
     @asynccontextmanager
-    async def connection(self, *, count_request=True):
+    async def connection(self, *, count_request=True, prefetch=False):
         writer = None
+        stt_probe = self.name == 'stt' and not count_request
+        queued = time.monotonic()
         async with self.lock:
+            trace = diagnostics.current()
+            if trace:
+                trace.add(self.name + ' очередь', time.monotonic() - queued)
             self._cancel_timer()
             self.active += 1
+            if stt_probe:
+                self.preloading_stt = True
             if count_request:
+                self.prefetched = False
                 self.requests += 1
+            elif prefetch and not self.pid:
+                self.prefetched = True
             try:
-                reader, writer = await self._connect()
+                with diagnostics.phase(self.name + ' подключение', self.startup_timeout):
+                    reader, writer = await self._connect()
             except BaseException:
+                if stt_probe:
+                    self.preloading_stt = False
                 self.active -= 1
                 self.failures += 1
                 self._schedule()
@@ -222,8 +253,23 @@ class Worker:
                 with contextlib.suppress(OSError):
                     await writer.wait_closed()
             async with self.lock:
+                if stt_probe:
+                    self.preloading_stt = False
                 self.active -= 1
                 self._schedule()
+
+    async def preload_stt(self):
+        from wyoming.event import Event, async_read_event, async_write_event
+        self._capture_model_ready()
+        if self.pid and self.model_measured:
+            return
+        async with self.connection(count_request=False) as (reader, writer):
+            async with asyncio.timeout(self.startup_timeout):
+                await async_write_event(Event(type='pulsar-preload'), writer)
+                event = await async_read_event(reader)
+                if event is None or event.type != 'pulsar-ready':
+                    raise RuntimeError('STT preload failed')
+            self._capture_model_ready()
 
     async def warmup(self):
         """Start the worker without treating its readiness probe as a request."""
@@ -238,7 +284,7 @@ class Worker:
             if self.active:
                 raise RuntimeError('Cannot unload an active model')
             self._cancel_timer()
-            await self._stop()
+            await self._stop('выгрузка по запросу')
 
     async def close(self):
         self.closing = True
@@ -253,12 +299,12 @@ class Worker:
             state = 'unloaded' if not self.active else 'loading'
         elif self.stopping:
             state = 'unloading'
-        elif not self.ready:
+        elif not self.ready or (self.preloading_stt and not self.model_measured):
             state = 'loading'
         else:
             state = 'active' if self.active else 'idle'
         return dict(name=self.name, label=self.label, state=state, pid=pid,
-                    active=self.active, requests=self.requests, failures=self.failures,
+                    active=max(0, self.active - int(self.preloading_stt)), requests=self.requests, failures=self.failures,
                     idle_seconds=self.idle,
                     unload_in=max(0, round(self.deadline - time.monotonic())) if self.deadline else None,
                     startup_seconds=round(self.last_load, 2) if self.last_load is not None else None)

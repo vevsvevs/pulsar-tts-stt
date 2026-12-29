@@ -1,11 +1,13 @@
 """Run the shipped agent with only the x86 features reported by QEMU."""
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import gigaedge_conversation as agent
+from gigaedge_models import CONVERSATION
 from virtual_ha import VirtualAPI
 from worker import StartupReported
 
@@ -17,11 +19,24 @@ class AgentCPU(unittest.IsolatedAsyncioTestCase):
         wrapper = Path(work.name) / "bridge"
         wrapper.write_text('#!/bin/sh\nexec /probe/qemu -cpu "$PROFILE" /usr/local/bin/pulsar-gigaedge-conversation "$@"\n')
         wrapper.chmod(0o755)
-        backend = agent.Backend("/data/gigaedge/function_calling", 2, api=VirtualAPI())
+        backend = agent.Backend(CONVERSATION, 2, api=VirtualAPI())
         self.addAsyncCleanup(backend.close)
         with patch.object(agent, "BINARY", str(wrapper)), patch.dict(os.environ, PROFILE=profile):
             await backend.open()
         return backend
+
+    def test_cpu_library_selection(self):
+        for profile in ('Haswell', 'Haswell,-avx2', 'Haswell,-fma', 'Haswell,-f16c',
+                        'Haswell,-bmi2', 'Nehalem'):
+            with self.subTest(profile=profile):
+                output = subprocess.check_output([
+                    '/probe/qemu', '-cpu', profile, '/lib64/ld-linux-x86-64.so.2',
+                    '--list', '/usr/local/bin/pulsar-gigaedge-conversation'
+                ], text=True, stderr=subprocess.PIPE)
+                library = next(line for line in output.splitlines() if 'libggml-cpu' in line)
+                self.assertIn('/usr/local/', library)
+                self.assertEqual('glibc-hwcaps/x86-64-v3/' in library, profile == 'Haswell')
+                print('CPU_LIBRARY', profile, library.strip(), flush=True)
 
     async def test_report_missing_instruction(self):
         for profile in ("core2duo", "Nehalem,-popcnt"):

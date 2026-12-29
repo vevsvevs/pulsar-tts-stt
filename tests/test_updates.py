@@ -27,6 +27,35 @@ class Updates(unittest.TestCase):
         self.assertEqual([v for v,_ in vers],["1.5"])
         self.assertEqual(set(vers[0][1]),{"x86_64","aarch64"})
 
+    def test_notes_use_applied_versions_only(self):
+        info = {"info": {"version": "2.0"}, "releases": {
+            "2.0": [wheel("demo", "x86_64")],
+            "1.5": [wheel("demo", cpu, "1.5") for cpu in update_scan.CPUS]}}
+        notes, reports = [], []
+        with tempfile.TemporaryDirectory() as work:
+            pin = Path(work)/"test.lock"
+            pin.write_text("demo==1.0 --hash=sha256:" + "0"*64 + "\n")
+            with patch.object(update_scan, "LOCKS", [pin]):
+                update_scan.update_locks({}, {}, reports, notes, {"demo": info})
+                self.assertIn("demo==1.5", pin.read_text())
+                self.assertFalse(any("2.0" in line for line in reports))
+                self.assertEqual(notes, ["demo — 1.0 → 1.5"])
+                update_scan.update_locks({}, {}, reports, notes, {"demo": info})
+                self.assertEqual(len(notes), 1)
+        old = "## 1.1.3\n\n- Previous\n"
+        new = update_scan.changelog(old, "1.1.4", notes)
+        self.assertEqual(new, "## 1.1.4\n\n- demo — 1.0 → 1.5\n\n" + old)
+        self.assertEqual(update_scan.changelog(new, "1.1.4", []), new)
+
+    def test_apt_target_versions_and_architecture(self):
+        old = dict.fromkeys(('amd64', 'arm64'), ["Inst libfoo [0.8] (1.0 Debian [all])"])
+        new = {arch: ["Inst libfoo (1.1 Debian [all])"] for arch in old}
+        new["arm64"].append("Inst bar (1:2.0+deb12u1 Debian [arm64])")
+        self.assertEqual(update_scan.debian_changes(old, new),
+                         ["Debian · libfoo — 1.0 → 1.1", "Debian · bar (arm64) — нет в плане apt → 1:2.0+deb12u1"])
+        current = json.loads(Path("lite/debian-packages.json").read_text())
+        self.assertEqual(update_scan.debian_changes(current, current), [])
+
     def test_yanked_python_and_universal(self):
         bad=wheel("demo","x86_64",yanked=True)
         self.assertIsNone(update_scan.file_score(bad,"x86_64"))
@@ -128,7 +157,9 @@ class Updates(unittest.TestCase):
                 patch.object(update_scan, "hub_info", return_value=("b"*40,entries)):
             path = Path(work)/"catalog"
             path.write_text(data)
-            update_scan.update_gigaam([], [], path)
+            changes = []
+            update_scan.update_gigaam([], changes, path)
+            self.assertIn("GigaAM v4 INT8 — " + current["revision"][:12] + " → " + "b"*12, changes)
             expected = dict(current, revision="b"*40)
             self.assertEqual(json.loads(path.read_text())["models"]["4"],expected)
             path.write_text(data)

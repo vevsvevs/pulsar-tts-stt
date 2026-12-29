@@ -20,7 +20,9 @@ GNU AGPL-3.0-only, см. LICENSE. Это не лицензия на
   Это версия движка из Piper, НЕ установленная ревизия сборки русских таблиц.
 * mitrokun — модифицированные бинарные данные eSpeak NG, правила и форк
   wyoming_piper_accent/2.0+ (включая нормализаторы, омографы и ёфикацию):
-  https://github.com/mitrokun/espeak-ng-data/tree/ab44f0a28bf03191f33c5d25c7d53bf49de686b5
+  https://github.com/mitrokun/espeak-ng-data/tree/83aff7555db439a04ad6adbf807fcc796553ed02
+  Профиль Silero Stress использует словари и модули из отдельной ревизии
+  https://github.com/mitrokun/espeak-ng-data/tree/c4f38bdb1a402ddd8bce30ad482e6c31aac682a0
   По сведениям автора проекта получено разрешение mitrokun на распространение
   его доработок. Это не общая лицензия на всё содержимое репозитория.
   Изменения в поставке: собственный user.txt, пустой внешний каталог голосов,
@@ -31,7 +33,7 @@ GNU AGPL-3.0-only, см. LICENSE. Это не лицензия на
   релизе не следует считать подтверждёнными исходниками этих таблиц.
 * Wyoming 1.12.0 и Wyoming Piper 2.5.7 — Michael Hansen, MIT:
   https://github.com/OHF-Voice/wyoming и https://github.com/OHF-Voice/wyoming-piper
-* RUAccent 2.0.0 и дополнительно загружаемые данные Small, MIT.
+* RUAccent 2.0.0 и встроенные данные Small, MIT.
   https://github.com/Den4ikAI/ruaccent
   https://huggingface.co/ruaccent/accentuator-v2
 * Razdel 0.5.0, MIT. https://github.com/natasha/razdel
@@ -92,11 +94,17 @@ Pulsar TTS/STT — дополнительные компоненты распо�
   Включены отдельные собственные мосты VITS и function_calling. Рецепт
   нативной сборки приведён в scripts/build-gigaedge.sh. На Linux x86-64
   native/gigaedge/portable_cpu.py согласует проверку процессора в SDK
-  со сборкой ggml для SSE4.2 и POPCNT без AVX, FMA и BMI2.
+  с базовой сборкой ggml для SSE4.2 и POPCNT. Для x86-64-v3 добавлен
+  вариант с AVX2, FMA, F16C и BMI2. На ARM64 включена KleidiAI.
+  Для прогрева добавлено сохранение и восстановление сцены llama.cpp
+  из файла. Изменения описаны в native/gigaedge/scene_cache.py.
+  Изменения SDK для раздельной загрузки обработки текста и синтеза
+  приведены в native/gigaedge/modularize_sdk.py.
   Уведомления SDK и зависимостей сохраняются в licenses/gigaedge/.
 * GigaEdge-Models и GigaEdge-LLM, оригинальные модели ai-sage.
   https://huggingface.co/ai-sage/GigaEdge-Models/tree/d73a095e41605a0c943b3058d37b63e62c77fb5f
   https://huggingface.co/ai-sage/GigaEdge-LLM/tree/90f4c04fa7611ecec7f8c9294d2055cf5070befc
   Оба голоса, NOTICE и лицензии TTS включены в /opt/gigaedge/tts.
-  Дополнительные словари, модели обработки текста и агент загружаются по выбору.
+  Обработка текста и словари для синтеза включены в образ.
+  Веса и конфигурация разговорного агента включены в /opt/gigaedge/function_calling.
   Фиксация ревизий и SHA-256: runtime/gigaedge_models.json.

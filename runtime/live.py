@@ -4,19 +4,19 @@ import logging
 import os
 from pathlib import Path
 
+import diagnostics
 import gigaam
 import gigaedge_models as edge
 import ha_discovery
 import model_store
 import recognition
 import settings
-from frontend_contract import KEYS
 from gateway import FrontendWorker, Gateway, VoiceRouter, information
 from worker import Worker
 
 LOG = logging.getLogger('pulsar.live')
 ACCESS = ('ha_url', 'ha_token', 'ha_allowed_ip')
-TEXT = (*KEYS, 'frontend_threads', 'frontend_unload_with_tts')
+TEXT = ('frontend_profile', 'frontend_threads')
 
 
 class Runtime:
@@ -25,8 +25,78 @@ class Runtime:
         self.token = token
         self.gateway = Gateway({}, information(False, None))
         self.config = dict(settings.DEFAULTS, tts=False)
-        self.lifecycle = self.discovery = None
+        self.lifecycle = self.discovery = self.stt_warmup = None
         self.credentials = ({}, None)
+        self.saved = self.config
+        self.changes = asyncio.Lock()
+        self.pending_areas = set()
+        self._voice_only = None
+
+    @property
+    def voice_session(self):
+        return self.gateway.voice_session
+
+    async def _close_voice_session(self):
+        # The conversation worker owns its own socket. Only the small
+        # STT/TTS-only session is owned and closed by Runtime.
+        session, self._voice_only = self._voice_only, None
+        if session is not None:
+            self.gateway.voice_session = None
+            await asyncio.to_thread(session.close)
+
+    async def _bind_voice_session(self):
+        workers = self.gateway.workers
+        agent = workers.get('conversation')
+        if self.token and agent is None and 'stt' in workers and 'tts' in workers:
+            if self._voice_only is None:
+                from assist_session import VoiceSession
+                try:
+                    session = VoiceSession(self.token)
+                    session.start()
+                except Exception as exc:
+                    diagnostics.emit('TTS · ранняя загрузка недоступна · ' + diagnostics.code(exc))
+                    return
+                self._voice_only = session
+            self.gateway.voice_session = self._voice_only
+            return
+        await self._close_voice_session()
+        self.gateway.voice_session = agent.api if agent is not None and 'tts' in workers else None
+
+    def area_choices(self, value, *, cached=False):
+        if cached:
+            worker = self.gateway.workers.get('conversation')
+            if worker and all(value[k] == self.config[k] for k in ('ha_url', 'ha_token')):
+                return worker.api.areas
+            return None
+        from ha_assist import AssistCore
+        try:
+            if value['ha_url'] and value['ha_token']:
+                api = AssistCore(value['ha_token'], value['ha_url'], self.token)
+            elif self.token and not value['ha_url'] and not value['ha_token']:
+                api = AssistCore(self.token, None, self.token)
+            else:
+                raise ValueError()
+            return api.list_areas()
+        except Exception:
+            raise settings.SettingsError('Не удалось получить помещения. Проверьте подключение к Home Assistant.') from None
+
+    def _area_removed(self, worker, area_id):
+        task = asyncio.create_task(self._forget_area(worker, area_id))
+        self.pending_areas.add(task)
+        task.add_done_callback(self.pending_areas.discard)
+
+    async def _forget_area(self, worker, area_id):
+        # Serialize a registry change with user saves. Never rewrite a newer
+        # worker's profile or persist the reduced startup configuration.
+        async with self.changes:
+            if (self.gateway.workers.get('conversation') is not worker or
+                    self.config['conversation_area_id'] != area_id):
+                return
+            self.config['conversation_area_id'] = self.saved['conversation_area_id'] = ''
+            try:
+                await asyncio.to_thread(settings.forget_area, area_id, self.saved)
+            except (OSError, settings.SettingsError):
+                LOG.warning('Pulsar Conversation · не удалось сохранить сброс помещения')
 
     def access(self, cfg):
         if not cfg['conversation']:
@@ -45,6 +115,7 @@ class Runtime:
 
     def startup(self, saved):
         # A failed optional service must not prevent use of the dashboard or other services.
+        self.saved = saved
         cfg = saved.copy()
         errors = []
         try:
@@ -63,13 +134,6 @@ class Runtime:
             if engine:
                 cfg['stt_model'] = engine.label
             errors.append('Выбранная модель распознавания недоступна. Проверьте подключение и сохраните настройки повторно.')
-        # Only selected optional resources are restored. RAM stays lazy.
-        for group in model_store.groups(dict(cfg, stt=False)):
-            try:
-                group.install()
-            except Exception:
-                errors.append(f'{group.label} · не удалось загрузить модель. Проверьте подключение к {group.source}.')
-                cfg[group.service] = False
         if not errors:
             try:
                 model_store.cleanup(cfg, startup=True)
@@ -85,22 +149,26 @@ class Runtime:
     async def close(self):
         await self.cancel(self.discovery)
         await self.cancel(self.lifecycle)
+        await self.cancel(self.stt_warmup)
         await self.gateway.close()
+        await self._close_voice_session()
+        if self.pending_areas:
+            await asyncio.gather(*self.pending_areas)
+
+    async def _preload_stt(self, worker):
+        # The private worker shares the same loading task with incoming audio.
+        # Do not send an utterance, trigger Assist, or delay the public listener.
+        try:
+            await worker.preload_stt()
+        except Exception as exc:
+            diagnostics.emit('STT · не удалось подготовить модель · ' + diagnostics.code(exc)
+                             + ' · повтор при распознавании')
 
     def frontend_task(self):
         workers = self.gateway.workers
         if 'frontend' not in workers:
             return None
-        frontend = workers['frontend']
-        if frontend.unload_with_tts:
-            return asyncio.create_task(workers['tts'].reconcile_frontend())
-
-        async def preload():
-            try:
-                await frontend.warmup()
-            except Exception:
-                LOG.warning('Pulsar · общий конвейер не готов; повтор при обращении')
-        return asyncio.create_task(preload())
+        return asyncio.create_task(workers['tts'].reconcile_frontend())
 
     def discover(self):
         if self.token:
@@ -108,6 +176,10 @@ class Runtime:
                 ha_discovery.synchronize(self.token, self.gateway.info.data))
 
     async def switch(self, cfg, credentials, *, startup=False):
+        async with self.changes:
+            return await self._switch(cfg, credentials, startup=startup)
+
+    async def _switch(self, cfg, credentials, *, startup):
         old = self.config
         gateway = self.gateway
         workers = gateway.workers
@@ -115,14 +187,20 @@ class Runtime:
         changed = lambda *keys: bool(diff.intersection(keys))
         update_tts = changed('tts', 'threads', 'mode')
         update_frontend = changed('tts', *TEXT)
-        update_stt = changed('stt', 'stt_model', 'stt_threads')
-        update_agent = changed('conversation', 'conversation_threads', *ACCESS)
+        # Shared SDK owns the resampler and both thread settings. Never leave
+        # a logical GigaEdge voice referring to a retired SDK worker.
+        if 'gigaedge' in (old['frontend_profile'], cfg['frontend_profile']):
+            update_tts = update_frontend = update_tts or update_frontend
+        update_stt = changed('stt', 'stt_model', 'stt_threads', 'stt_prepack')
+        update_agent = (changed('conversation', 'conversation_threads', 'conversation_gender',
+                                'conversation_area_id', *ACCESS) or
+                        settings.agent_persona(cfg) != settings.agent_persona(old))
         affected = set()
-        if update_tts or update_frontend or changed('tts_model') or not cfg['keep_models']:
+        if update_tts or update_frontend or changed('tts_model', 'log_tts_text'):
             affected.add('tts')
         if update_stt or changed('stt_replacements'):
             affected.add('stt')
-        if update_agent:
+        if update_agent or changed('log_dialogues'):
             affected.add('conversation')
 
         # Prepare light descriptors first. No model is loaded while the old one is active.
@@ -131,17 +209,20 @@ class Runtime:
             new.pop('frontend', None)
             if cfg['tts'] and 'PULSAR_EXPERIMENT_FRONTEND' not in os.environ:
                 new['frontend'] = FrontendWorker(self.directory, cfg['frontend_threads'],
-                                                 cfg['frontend_unload_with_tts'])
+                                                 cfg['frontend_profile'])
         if update_tts:
             new.pop('tts', None)
             if cfg['tts']:
                 new['tts'] = VoiceRouter(self.directory, cfg['tts_idle'] * 60, cfg['tts_model'],
-                                         prepared='frontend' in new, frontend=new.get('frontend'))
+                                         prepared='frontend' in new,
+                                         # Rebind a retained Mitrokun frontend only after save.
+                                         frontend=new.get('frontend') if update_frontend else None)
         recognizer = None
         if cfg['stt']:
             label = cfg['stt_model']
             folder = gigaam.CACHE / gigaam.MODELS[label]
-            recognizer = recognition.Engine(label, folder, cfg['stt_threads'], cfg['stt_idle'] * 60)
+            recognizer = recognition.Engine(label, folder, cfg['stt_threads'], cfg['stt_idle'] * 60,
+                                            prepack=cfg['stt_prepack'])
         if update_stt:
             new.pop('stt', None)
             if recognizer:
@@ -151,10 +232,15 @@ class Runtime:
         if update_agent:
             new.pop('conversation', None)
             if cfg['conversation']:
-                new['conversation'] = Worker('conversation', 'GigaEdge LLM', self.directory,
-                                             cfg['conversation_idle'] * 60,
-                                             (str(edge.CACHE / 'function_calling'), str(cfg['conversation_threads'])),
-                                             supervisor_token=self.token, ha_env=env)
+                from conversation_worker import ConversationWorker
+                loop = asyncio.get_running_loop()
+                agent = ConversationWorker(
+                    self.directory, cfg['conversation_idle'] * 60, edge.CONVERSATION,
+                    cfg['conversation_threads'], settings.agent_persona(cfg), self.token, env,
+                    auto_gender=cfg['conversation_gender'] == 'auto',
+                    default_area=cfg['conversation_area_id'],
+                    on_removed=lambda area: loop.call_soon_threadsafe(self._area_removed, agent, area))
+                new['conversation'] = agent
         handle = None
         if cfg['conversation']:
             from conversation import program
@@ -169,17 +255,22 @@ class Runtime:
                 await asyncio.to_thread(settings.save, cfg)
             if update_frontend or update_tts:
                 await self.cancel(self.lifecycle)
+            if update_stt:
+                await self.cancel(self.stt_warmup)
+                self.stt_warmup = None
             retired = [w for k, w in workers.items() if new.get(k) is not w]
             if retired:
                 await asyncio.gather(*(w.close() for w in retired), return_exceptions=True)
             if cfg['tts']:
                 router = new['tts']
+                if not update_tts and changed('frontend_profile'):
+                    # Piper's phonemizer is a process singleton bound to a dictionary.
+                    await router.workers['Alisa'].unload()
                 router.default = cfg['tts_model']
                 router.idle = cfg['tts_idle'] * 60
-                router.frontend = new.get('frontend')
+                router.bind(new.get('frontend'))
                 for family, worker in router.workers.items():
                     worker.set_idle(router.idle)
-                    worker.on_stopped = router.frontend_changed.set if cfg['frontend_unload_with_tts'] else None
                 if update_tts:
                     print(f"Активный режим звука [{cfg['mode']}] · потоков {cfg['threads']}", flush=True)
             for name in ('stt', 'conversation'):
@@ -187,8 +278,27 @@ class Runtime:
                     new[name].set_idle(cfg[name + '_idle'] * 60)
             workers.clear()
             workers.update(new)
+            await self._bind_voice_session()
+            if 'conversation' in workers:
+                workers['conversation'].hint_voice = gateway.hint_voice if 'tts' in workers else None
             gateway.info, gateway.conversation_peer = info, peer
             self.config, self.credentials = cfg, credentials
+            diagnostics.configure(cfg, startup, self.token)
+            if startup or update_agent or update_stt or update_tts:
+                diagnostics.block('Службы', [
+                    f"TTS  {cfg['tts_model'].replace(' · ', ' ') if cfg['tts'] else 'выкл'}",
+                    f"STT  {cfg['stt_model'] if cfg['stt'] else 'выкл'}",
+                    f"Упаковка весов  {'да' if cfg['stt_prepack'] else 'нет'}",
+                    f"LLM  {'GigaEdge' if cfg['conversation'] else 'выкл'}",
+                    f"Потоки  TTS {cfg['threads']}  текст {cfg['frontend_threads']}"
+                    f"  STT {cfg['stt_threads']}  LLM {cfg['conversation_threads']}"])
+            if not startup:
+                self.saved = cfg
+            if (cfg['stt'] and not cfg['stt_idle'] and (update_stt or changed('stt_idle'))
+                    and (not self.stt_warmup or self.stt_warmup.done())):
+                self.stt_warmup = asyncio.create_task(self._preload_stt(new['stt']))
+            if update_agent and cfg['conversation']:
+                new['conversation'].start()
             if update_tts or update_frontend:
                 self.lifecycle = self.frontend_task()
             warning = None

@@ -21,16 +21,31 @@ from worker import StartupReported, Worker
 FAKE = '''
 import asyncio, sys, struct
 from wyoming.event import Event, async_read_event, async_write_event
-async def handle(r, w):
+attached = False
+async def handle(r, w, text_api=False):
+    global attached
     try:
-        if sys.argv[1] == 'frontend':
+        if text_api:
             try: n = struct.unpack('<I', await r.readexactly(4))[0]
             except asyncio.IncompleteReadError: return
-            text = await r.readexactly(n)
+            if n in (1 << 28, (1 << 28) + 1):
+                attached = n == 1 << 28
+                with open(sys.argv[2] + '.transitions', 'a') as log:
+                    log.write('+' if attached else '-')
+                w.write(struct.pack('<I', 0))
+                await w.drain()
+                return
+            text = await r.readexactly(n & ((1 << 29) - 1))
             await asyncio.sleep(.03)
             w.write(struct.pack('<I', len(text)) + text)
+            if n & (1 << 31):
+                w.write(struct.pack('<3d', .03, 0., 0.))
+            if n & (1 << 30):
+                w.write(struct.pack('<I', 0))
             await w.drain()
             return
+        if sys.argv[1] == 'frontend':
+            assert attached, 'acoustic session must be attached first'
         event = await async_read_event(r)
         if event is None: return
         if event.type == 'synthesize-start':
@@ -50,8 +65,15 @@ async def handle(r, w):
     finally:
         w.close()
 async def main():
-    async with await asyncio.start_unix_server(handle, sys.argv[2]) as server:
-        await server.serve_forever()
+    if sys.argv[1] == 'frontend':
+        async def text_api(r, w):
+            await handle(r, w, text_api=True)
+        async with await asyncio.start_unix_server(handle, sys.argv[2] + '.tts'):
+            async with await asyncio.start_unix_server(text_api, sys.argv[2]) as server:
+                await server.serve_forever()
+    else:
+        async with await asyncio.start_unix_server(handle, sys.argv[2]) as server:
+            await server.serve_forever()
 asyncio.run(main())
 '''
 
@@ -198,8 +220,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         headers, _ = await request('/api/status', 'POST')
         self.assertIn(b'405', headers)
 
-    async def use_shared_frontend(self, *, auto=True, idle=.6):
-        frontend = FrontendWorker(self.tmp.name, 2, auto)
+    async def use_frontend(self, *, idle=.6, profile='ruaccent'):
+        frontend = FrontendWorker(self.tmp.name, 2, profile=profile)
         frontend.startup_timeout = 5
         router = VoiceRouter(self.tmp.name, idle, prepared=True, frontend=frontend)
         for w in router.workers.values():
@@ -223,8 +245,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.025)
         self.fail('shared frontend was not unloaded')
 
-    async def test_shared_frontend_follows_last_voice_only(self):
-        router, frontend = await self.use_shared_frontend()
+    async def test_mitrokun_survives_stream_then_follows_alisa_only(self):
+        router, frontend = await self.use_frontend()
         await self.send('describe')
         self.assertTrue(Info.from_event(await self.receive()).tts)
         await self.send('transcribe')
@@ -232,7 +254,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.receive()).type, 'transcript')
         self.assertIsNotNone(self.stt.pid)
         self.assertIsNone(frontend.pid)
-        # A long streaming request reserves the shared frontend even between
+        # A long streaming request reserves the Alisa frontend even between
         # sentence preparation calls, after the acoustic idle period elapses.
         await self.send('synthesize-start')
         self.assertEqual((await self.receive()).type, 'audio-start')
@@ -241,41 +263,73 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(frontend.requests, 0)
         await asyncio.sleep(.8)
         self.assertEqual(frontend.pid, shared)
-        await async_write_event(Event(type='synthesize-chunk',data={'text':'Фраза. '}),self.writer)
+        await async_write_event(Event(type='synthesize-chunk',data={'text':'Фраза. Далее'}),self.writer)
         self.assertEqual((await self.receive()).payload,b'xx')
         await self.send('synthesize-stop')
+        self.assertEqual((await self.receive()).payload,b'xx')
         self.assertEqual((await self.receive()).type,'audio-stop')
         self.assertEqual((await self.receive()).type,'synthesize-stopped')
         await self.synthesize('ru_RU-gigaedge-female')
         self.assertEqual(frontend.pid, shared)
-        # Explicitly expire Alisa and ensure the other family still pins it.
+        # End Alisa's lease while GigaEdge is still loaded.
         await router.workers['Alisa'].unload()
-        self.assertIsNotNone(router.workers['GigaEdge'].pid)
-        self.assertEqual(frontend.pid, shared)
         await self.wait_for_unload(frontend)
+        self.assertIsNotNone(router.workers['GigaEdge'].pid)
         self.assertIsNotNone(self.stt.pid)
         self.assertEqual(frontend.status()['state'], 'unloaded')
         await self.synthesize('ru_RU-gigaedge-male')
+        self.assertIsNone(frontend.pid)
+        await self.synthesize('ru_RU-alisa-medium')
         self.assertIsNotNone(frontend.pid)
         self.assertNotEqual(frontend.pid, shared)
-        self.assertEqual(frontend.status()['threads'],2)
+        self.assertEqual(frontend.status()['threads'], 2)
 
-    async def test_shared_frontend_opt_out_retains_preloaded_worker(self):
-        router, frontend = await self.use_shared_frontend(auto=False, idle=.08)
-        await frontend.warmup()
-        pid = frontend.pid
-        self.assertIsNotNone(pid)
+    async def test_mitrokun_starts_on_demand_and_follows_alisa_timer(self):
+        router, frontend = await self.use_frontend(idle=.08)
+        self.assertIsNone(frontend.pid)
+        await self.synthesize('ru_RU-gigaedge-female')
+        self.assertIsNone(frontend.pid)
         await self.synthesize('ru_RU-alisa-medium')
-        for _ in range(60):
-            if router.workers['Alisa'].pid is None:
-                break
-            await asyncio.sleep(.025)
+        self.assertIsNotNone(frontend.pid)
+        self.assertFalse(frontend.status()['shared'])
+        self.assertNotIn('unload_with_tts', frontend.status())
+        await self.wait_for_unload(frontend)
         self.assertIsNone(router.workers['Alisa'].pid)
-        self.assertEqual(frontend.pid, pid)
-        self.assertFalse(frontend.status()['unload_with_tts'])
+
+    async def test_shared_sdk_detach_and_reuse_in_both_directions(self):
+        router, frontend = await self.use_frontend(idle=0, profile='gigaedge')
+        alisa, giga = router.workers['Alisa'], router.workers['GigaEdge']
+        log = Path(str(frontend.socket) + '.transitions')
+        await self.synthesize('ru_RU-alisa-medium')
+        shared = frontend.pid
+        self.assertIsNotNone(shared)
+        self.assertIsNone(giga.pid)
+        self.assertFalse(log.exists())
+        await self.synthesize('ru_RU-gigaedge-female')
+        self.assertEqual(giga.pid, shared)
+        self.assertEqual(set(frontend.status()['consumers']), {'Alisa', 'GigaEdge'})
+        self.assertEqual(log.read_text(), '+')
+        # Wait until the route lock is released after the final audio event.
+        async with router.lock:
+            await giga.unload()
+        self.assertEqual(log.read_text(), '+-')
+        self.assertIsNone(giga.pid)
+        self.assertEqual(frontend.pid, shared)
+        self.assertEqual(frontend.status()['consumers'], ['Alisa'])
+        await self.synthesize('ru_RU-gigaedge-male')
+        self.assertEqual(giga.pid, shared)
+        self.assertEqual(log.read_text(), '+-+')
+        async with router.lock:
+            await alisa.unload()
+        self.assertEqual(frontend.status()['consumers'], ['GigaEdge'])
+        self.assertEqual(frontend.pid, shared)
+        await giga.unload()
+        await self.wait_for_unload(frontend)
+        self.assertEqual(log.read_text(), '+-+-')
+        self.assertEqual(frontend.status()['consumers'], [])
 
     async def test_zero_timeout_retains_frontend_until_voice_process_exits(self):
-        router, frontend = await self.use_shared_frontend(idle=0)
+        router, frontend = await self.use_frontend(idle=0)
         await self.synthesize('ru_RU-alisa-medium')
         pid = frontend.pid
         self.assertIsNotNone(pid)
@@ -408,15 +462,31 @@ class LiveSettings(unittest.IsolatedAsyncioTestCase):
                 async with runtime.gateway.request('stt'):
                     self.assertFalse(task.done())
             await task
-            self.assertIs(router, workers['tts'])
+            # The shared SDK owns its text and voice sessions together. A
+            # thread budget change must replace both sides of that binding.
+            self.assertIsNot(router, workers['tts'])
+            self.assertIsNot(frontend, workers['frontend'])
+            router = workers['tts']
             self.assertEqual(workers['frontend'].threads, 3)
+            self.assertTrue(workers['frontend'].shared)
+            self.assertIsNone(workers['frontend'].pid)
             frontend = workers['frontend']
             await change(tts_idle=3)
             self.assertIs(frontend, workers['frontend'])
             self.assertIs(router, workers['tts'])
             await change(threads=3)
             self.assertIsNot(router, workers['tts'])
-            self.assertIs(frontend, workers['frontend'])
+            self.assertIsNot(frontend, workers['frontend'])
+            await change(frontend_profile='ruaccent')
+            router, frontend = workers['tts'], workers['frontend']
+            self.assertFalse(frontend.shared)
+            self.assertIsNone(frontend.pid)
+            await change(frontend_profile='silero')
+            self.assertIs(router, workers['tts'])
+            self.assertIsNot(frontend, workers['frontend'])
+            await change(frontend_profile='gigaedge')
+            self.assertIsNot(router, workers['tts'])
+            self.assertTrue(workers['frontend'].shared)
             await change(tts=False)
             self.assertFalse(workers)
             await change(tts=True)

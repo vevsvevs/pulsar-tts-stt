@@ -16,17 +16,27 @@ from gigaam import MODELS, ALIASES as STT_ALIASES, DEFAULT as STT_DEFAULT
 STT_MODELS = tuple(MODELS)
 THREAD_FIELDS = ('threads', 'frontend_threads', 'stt_threads', 'conversation_threads')
 MODES = ('Оригинал', 'Пересчёт · 48 000 Гц')
-from frontend_contract import DEFAULTS as FRONTEND_DEFAULTS, PROVIDERS
-DEFAULTS = dict(keep_models=True, tts=True, threads=1, tts_idle=0, tts_model='Alisa', mode=MODES[0],
-                **FRONTEND_DEFAULTS, frontend_threads=1, frontend_unload_with_tts=True,
-                stt=False, stt_threads=2, stt_idle=0,
+FRONTEND_PROFILES = ('gigaedge', 'ruaccent', 'silero')
+DEFAULTS = dict(diagnostics=False, log_dialogues=False, log_tts_text=False, keep_models=True, tts=True, threads=1, tts_idle=0, tts_model='Alisa', mode=MODES[0],
+                frontend_profile='gigaedge', frontend_threads=1,
+                stt=False, stt_threads=2, stt_idle=0, stt_prepack=False,
                 stt_model=STT_DEFAULT, stt_replacements=[], conversation=False,
+                conversation_gender="auto", conversation_pronoun="formal",
+                conversation_area_id="",
                 conversation_threads=2, conversation_idle=1, ha_url='', ha_token='',
                 ha_allowed_ip='')
 
 
 class SettingsError(ValueError):
     pass
+
+
+def agent_persona(cfg):
+    gender = cfg['conversation_gender']
+    if gender == 'auto':
+        # Fallback for unrecognised voices or unavailable Assist diagnostics.
+        gender = 'male' if cfg['tts'] and cfg['tts_model'] == 'GigaEdge · мужской' else 'female'
+    return gender, cfg['conversation_pronoun']
 
 
 def read(path):
@@ -55,9 +65,40 @@ def integer(settings, name, default, lo, hi):
     return value
 
 
+def migrate_profile(value):
+    """Translate saved settings only. Reject the old controls on API writes."""
+    saved = dict(value)
+    for field in ('conversation_room_cache', 'frontend_yo', 'frontend_homographs',
+                  'frontend_dictionary', 'frontend_stress', 'frontend_homograph_rules',
+                  'frontend_homograph_model', 'frontend_pulsar_rules', 'frontend_unload_with_tts'):
+        saved.pop(field, None)
+    if saved.get('frontend_profile') == 'auto':
+        saved['frontend_profile'] = DEFAULTS['frontend_profile']
+    keys = ('frontend_normalizer', 'frontend_foreign', 'frontend_accent')
+    if not any(k in saved for k in keys):
+        return saved
+    stages = tuple(saved.pop(k, default) for k, default in zip(keys, ('pulsar', 'pulsar', 'silero')))
+    if 'frontend_profile' not in saved:
+        # Preserve recognizable Alisa selections. GigaEdge voices always
+        # use the SDK regardless of the user's previous combination.
+        for key, stage, allowed in zip(keys, stages, (('pulsar', 'gigaedge'),
+                                                     ('pulsar', 'gigaedge'),
+                                                     ('silero', 'ruaccent', 'gigaedge'))):
+            if stage not in allowed:
+                raise SettingsError(f'{key}: неизвестный вариант')
+        saved['frontend_profile'] = {
+            ('gigaedge', 'gigaedge', 'gigaedge'): 'gigaedge',
+            ('pulsar', 'pulsar', 'silero'): 'silero',
+            ('pulsar', 'pulsar', 'ruaccent'): 'ruaccent',
+        }.get(stages, DEFAULTS['frontend_profile'])
+    return saved
+
+
 def validate(value, *, legacy=False):
     if not isinstance(value, dict):
         raise SettingsError('Ожидается объект настроек')
+    if legacy:
+        value = migrate_profile(value)
     unknown = set(value) - DEFAULTS.keys()
     if unknown and not legacy:
         raise SettingsError('Неизвестный параметр')
@@ -77,19 +118,27 @@ def validate(value, *, legacy=False):
             out['stt_model'] = STT_ALIASES.get(out['stt_model'], out['stt_model'])
         for k in ('ha_url', 'ha_token', 'ha_allowed_ip'):
             if out[k] is None: out[k] = ''
-    for k in ('tts', 'stt', 'conversation', 'frontend_unload_with_tts', 'keep_models'):
+    for k in ('tts', 'stt', 'stt_prepack', 'conversation',
+              'keep_models', 'diagnostics', 'log_dialogues', 'log_tts_text'):
         boolean(out, k, DEFAULTS[k])
     for k in THREAD_FIELDS:
         integer(out, k, DEFAULTS[k], 1, MAX_THREADS)
     for k in ('tts_idle', 'stt_idle', 'conversation_idle'):
         integer(out, k, DEFAULTS[k], 0, 1440)
     for k, options in (('mode', MODES), ('tts_model', VOICES), ('stt_model', STT_MODELS),
-                       *PROVIDERS.items()):
+                       ('conversation_gender', ('auto', 'female', 'male')),
+                       ('conversation_pronoun', ('formal', 'informal')), ('frontend_profile', FRONTEND_PROFILES)):
         if out[k] not in options:
             raise SettingsError(f'{k}: неизвестный вариант')
     for k in ('ha_url', 'ha_token', 'ha_allowed_ip'):
         if not isinstance(out[k], str) or len(out[k]) > 8192 or any(ord(c) < 32 or ord(c) == 127 for c in out[k]):
             raise SettingsError(f'{k}: недопустимое значение')
+    # Existing installations may start without a binding. Only interactive
+    # saves of an enabled agent require a selection from the live HA registry.
+    area = out['conversation_area_id']
+    if (not isinstance(area, str) or len(area) > 256 or area != area.strip()
+            or any(not c.isprintable() for c in area)):
+        raise SettingsError('Недопустимый идентификатор помещения')
     if out['ha_url']:
         try:
             url = urlsplit(out['ha_url'])
@@ -166,13 +215,7 @@ def load(path=None, *, supervisor_token=None):
     if path is not None:
         return read(Path(path))
     if CONFIG.exists():
-        saved = read(CONFIG)
-        if isinstance(saved, dict):
-            # Discard retired experimental switches without inferring an accent engine.
-            for field in ('frontend_yo', 'frontend_homographs', 'frontend_dictionary', 'frontend_stress',
-                          'frontend_homograph_rules', 'frontend_homograph_model', 'frontend_pulsar_rules'):
-                saved.pop(field, None)
-        return effective(validate(saved))
+        return effective(validate(migrate_profile(read(CONFIG))))
     value = read(LEGACY)
     if not value and supervisor_token:
         value = supervisor_legacy_options(supervisor_token)
@@ -204,6 +247,14 @@ def save(value, path=None):
     finally:
         Path(name).unlink(missing_ok=True)
     return value
+
+
+def forget_area(area_id, profile):
+    """Clear only the deleted binding, preserving the saved thread limits and services."""
+    saved = migrate_profile(read(CONFIG))
+    if (saved.get('conversation_area_id') == area_id and
+            all(saved.get(k, '') == profile[k] for k in ('ha_url', 'ha_token'))):
+        save(dict(saved, conversation_area_id=''))
 
 
 def migrate_supervised(value, token):

@@ -130,7 +130,7 @@ def tree(pid, index=None, proc_root=Path("/proc")):
             # Process exited after the parent scan. It has no resident memory.
             continue
         metrics.append(values)
-    result = {key: sum(m[key] for m in metrics) if all(m[key] is not None for m in metrics) else None
+    result = {key: sum(m[key] for m in metrics) if metrics and all(m[key] is not None for m in metrics) else None
               for key in PROCESS_FIELDS}
     result['process_count'] = len(metrics)
     return result

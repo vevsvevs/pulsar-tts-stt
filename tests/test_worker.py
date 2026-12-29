@@ -110,6 +110,53 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
             worker._cancel_timer()
 
 
+    async def test_expiry_already_queued_does_not_override_zero_idle(self):
+        for prefetched in (True, False):
+            worker = Worker('tts', 'GigaEdge', '.', 0 if prefetched else 60, ('GigaEdge',))
+            worker.process = Mock(pid=42, returncode=None)
+            worker.ready = True
+            worker.prefetched = prefetched
+            worker._stop = AsyncMock()
+            writer = Mock(wait_closed=AsyncMock())
+            worker._connect = AsyncMock(return_value=(object(), writer))
+            worker._expired()
+            if prefetched:
+                async with worker.connection():
+                    pass
+            else:
+                worker.set_idle(0)
+            await asyncio.sleep(.01)
+            self.assertFalse(worker.prefetched)
+            self.assertIsNone(worker.timer)
+            worker._stop.assert_not_called()
+
+    async def test_unconfirmed_prefetch_has_a_short_lease_even_at_zero(self):
+        for confirmed in (False, True):
+            worker = Worker('tts', 'GigaEdge', '.', 0, ('GigaEdge',))
+            worker.PREFETCH_TTL = .025
+            writer = Mock(wait_closed=AsyncMock())
+
+            async def boot():
+                worker.process = Mock(pid=42, returncode=None)
+                worker.ready = True
+                return object(), writer
+
+            worker._connect = boot
+            worker._stop = AsyncMock()
+            async with worker.connection(count_request=False, prefetch=True):
+                await asyncio.sleep(.04)
+                worker._stop.assert_not_called()
+            self.assertTrue(worker.prefetched)
+            self.assertEqual(worker.requests, 0)
+            self.assertIsNotNone(worker.timer)
+            if confirmed:
+                async with worker.connection():
+                    self.assertFalse(worker.prefetched)
+                    self.assertEqual(worker.requests, 1)
+                self.assertIsNone(worker.timer)
+            await asyncio.sleep(.05)
+            self.assertEqual(worker._stop.await_count, int(not confirmed))
+
     async def test_native_workers_are_not_trimmed(self):
         with tempfile.TemporaryDirectory() as root:
             for name, args in [('conversation', ()), ('tts', ('GigaEdge',))]:

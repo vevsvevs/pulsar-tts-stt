@@ -5,21 +5,181 @@
 @media(prefers-color-scheme:light){:root{--bg:#edf3f5;--card:#fff;--text:#172c39;--muted:#506775;--accent:#126e67;--line:#cbd9df}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif}main{max-width:980px;margin:auto;padding:24px}header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:25px;margin:0}h2{font-size:16px;margin:0 0 12px}.muted{color:var(--muted);font-size:13px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:16px 0}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:17px}.num{font-size:27px;font-weight:650;font-variant-numeric:tabular-nums}.state{color:var(--accent);font-weight:600;margin-bottom:12px}.facts{display:grid;grid-template-columns:1fr auto;gap:8px;margin:13px 0 0}.facts dt{color:var(--muted)}.facts dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}.bar{height:7px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:12px}.fill{height:100%;background:var(--accent)}p{line-height:1.55}.status-error{color:#e88e79}.summary-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px;margin-top:16px}.metric{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}.summary-facts .muted{margin-top:3px}
 nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:18px 0 0}nav a{padding:10px 15px;text-decoration:none;color:var(--muted);font-weight:600}nav a[aria-current]{color:var(--accent);border-bottom:2px solid var(--accent)}
+.facts{grid-template-columns:minmax(0,1fr) auto;align-items:baseline}
+.facts dd{white-space:nowrap}.facts .attention{color:#ffb56e}
+#summary{grid-template-columns:minmax(0,1fr)}#models{grid-template-columns:repeat(2,minmax(0,1fr))}
+#models .card{display:flex;flex-direction:column;min-width:0}
+#models .facts{flex:1;align-content:start;grid-template-rows:auto;grid-auto-rows:auto}
+#models .timer{display:grid;grid-template-columns:1fr auto;border-top:1px solid var(--line);padding-top:10px;margin-top:12px}
+@media(max-width:770px){#models{grid-template-columns:minmax(0,1fr)}main{padding:12px}.card{padding:14px}}
+@media(max-width:390px){body{font-size:14px}main{padding:8px}.card{padding:12px}.facts{column-gap:4px}}
+@media(prefers-color-scheme:light){.facts .attention{color:#944600}}
 </style></head><body><main><header><h1>Pulsar · состояние</h1><span id="updated" class="muted" role="status">Загрузка…</span></header><nav aria-label="Разделы"><a href="./">Настройки</a><a href="./monitor" aria-current="page">Мониторинг</a></nav>
 <section class="grid" id="summary" aria-label="Память приложения"></section><section class="grid" id="models" aria-label="Движки"></section>
-<p class="muted">PSS показывает память всего дерева процессов с пропорциональным учётом общих страниц. Если PSS недоступна, отображается RSS, в которой общие страницы могут учитываться несколько раз. Память каждого движка и общего текстового конвейера показана в отдельных карточках. Файловая память включает отображённые файлы и библиотеки, анонимная — например, тензоры и буферы. Неактивный кэш — неактивные страницы файлов; при необходимости система может вытеснять их из RAM. Рабочий набор — оценка памяти контейнера за вычетом этого кэша. Память контейнера (cgroup) включает также системные расходы; её нельзя складывать с PSS или RSS процессов. Веса на диске указаны отдельно. Показания обновляются каждые 5 секунд.</p>
+<p class="muted">PSS показывает память всего дерева процессов с пропорциональным учётом общих страниц. Если PSS недоступна, отображается RSS, в которой общие страницы могут учитываться несколько раз. Файловая память включает отображённые файлы и библиотеки, анонимная — например, тензоры и буферы. При необходимости система может вытеснить неактивный кэш из RAM. Рабочий набор — оценка памяти контейнера за вычетом этого кэша. Память контейнера (cgroup) включает также системные расходы. Её нельзя складывать с PSS или RSS процессов. Веса на диске указаны отдельно. Память обновляется раз в секунду, пока страница открыта на экране.</p>
 <noscript>Для обновления показаний необходимо включить JavaScript.</noscript></main><script>
-const units=n=>n==null?'—':(n/1048576).toFixed(1)+' МиБ'; const duration=n=>n==null?'—':n<60?n+' с':Math.floor(n/60)+' мин '+n%60+' с';
-const labels={tts:'Pulsar TTS',stt:'Pulsar STT',conversation:'Pulsar Conversation',frontend:'Общий текстовый конвейер'}, states={disabled:'Выключен',unloaded:'Выгружен',unloading:'Выгрузка',loading:'Запуск',active:'Обработка',idle:'Готов / ожидание'};
-function el(tag,txt,cls){const node=document.createElement(tag);if(txt!=null)node.textContent=txt;if(cls)node.className=cls;return node}
-function card(title){const x=el('article',null,'card');x.append(el('h2',title));return x}
-function fact(dl,k,v){dl.append(el('dt',k),el('dd',v))}
-function resident(m){return [el('div',units(m.pss_bytes??m.rss_bytes),'num'),el('div',m.pss_bytes==null?'Память · RSS':'Память · PSS','muted')]}
-async function refresh(){try{const r=await fetch('./api/status',{cache:'no-store'});if(!r.ok)throw Error();const data=await r.json();const cgroup=data.container;const s=card('Память приложения');s.append(el('div',units(cgroup.usage_bytes),'num'),el('div','Контейнер · всего','muted'));
-if(cgroup.limit_bytes){s.append(el('div','Лимит: '+units(cgroup.limit_bytes),'muted'));const b=el('div',null,'bar');const f=el('div',null,'fill');f.style.width=Math.min(100,100*cgroup.usage_bytes/cgroup.limit_bytes)+'%';b.append(f);s.append(b)}
-const metrics=el('div',null,'summary-facts');function metric(label,value){const m=el('div');m.append(el('div',value,'metric'),el('div',label,'muted'));metrics.append(m)}
-metric('Рабочий набор · оценка',units(cgroup.working_set_bytes));metric('Файловая память',units(cgroup.file_bytes));metric('Неактивный кэш',units(cgroup.inactive_file_bytes));metric('Анонимная память',units(cgroup.anonymous_bytes));
-if(cgroup.oom_kills)metric('Завершения OOM',String(cgroup.oom_kills));
-s.append(metrics);
-document.getElementById('summary').replaceChildren(s);const order=['tts','frontend','stt','conversation'];const entries=order.flatMap(name=>data.components.filter(m=>m.name===name)).flatMap(m=>m.name==='tts'&&m.models?m.models.map(x=>({...x,title:'Pulsar TTS · '+x.model_family})): [m]);const cards=entries.map(m=>{const c=card(m.title||labels[m.name]);c.append(el('div',states[m.state]||m.state,'state'));if(m.label&&m.name!=='frontend')c.append(el('div',m.label,'muted'));c.append(...resident(m));if(m.state!=='disabled'){const dl=el('dl',null,'facts');fact(dl,'RSS',units(m.rss_bytes));if(m.pss_anon_bytes!=null)fact(dl,'PSS · анонимная',units(m.pss_anon_bytes));if(m.pss_file_bytes!=null)fact(dl,'PSS · файловая',units(m.pss_file_bytes));if(m.pss_shmem_bytes>0)fact(dl,'PSS · shmem',units(m.pss_shmem_bytes));fact(dl,'Веса на диске',units(m.weights_bytes));fact(dl,'Активные запросы',m.active??0);fact(dl,'Всего / ошибки',(m.requests??0)+' / '+(m.failures??0));if(m.name==='frontend'){fact(dl,'Потоки CPU',m.threads??'—');fact(dl,'Выгрузка',m.unload_with_tts?'Вместе с TTS':'Не выгружается')}else fact(dl,'До выгрузки',m.idle_seconds===0?'Не выгружается':duration(m.unload_in));if(m.startup_seconds!=null)fact(dl,'Последняя загрузка моделей',m.startup_seconds+' с');c.append(dl)}return c});document.getElementById('models').replaceChildren(...cards);const u=document.getElementById('updated');u.className='muted';u.textContent='Обновлено '+new Date(data.timestamp*1000).toLocaleTimeString()+' · '+duration(data.uptime_seconds)}catch(e){const u=document.getElementById('updated');u.className='status-error';u.textContent='Нет связи с приложением'}finally{setTimeout(refresh,5000)}}refresh();
+const dash='—', second=1000;
+const units=n=>n==null?dash:(n/1048576).toFixed(1)+' МиБ';
+const seconds=n=>n==null?dash:n.toLocaleString('ru-RU',{maximumFractionDigits:2})+' с';
+const duration=n=>n==null?dash:n<60?n+' с':Math.floor(n/60)+' мин '+n%60+' с';
+const labels={tts:'Pulsar TTS',stt:'Pulsar STT',conversation:'Pulsar Conversation'};
+const states={disabled:'Выключен',unloaded:'Выгружен',unloading:'Выгрузка',loading:'Запуск',active:'Обработка',idle:'Готов / ожидание'};
+const phases={pending:'Ожидание',running:'Выполняется',partial:'Частично',error:'Ошибка'};
+function text(node,value){
+  const next=String(value??dash);
+  if(node.textContent!==next)node.textContent=next;
+}
+function el(tag,txt,cls){
+  const node=document.createElement(tag);
+  if(txt!=null)text(node,txt);
+  if(cls)node.className=cls;
+  return node;
+}
+function card(title){
+  const node=el('article',null,'card');
+  node.append(el('h2',title));
+  return node;
+}
+function summaryView(){
+  const node=card('Память приложения'), usage=el('div',dash,'num'), limit=el('div',dash,'muted');
+  const bar=el('div',null,'bar'), fill=el('div',null,'fill'), metrics=el('div',null,'summary-facts');
+  bar.append(fill);
+  node.append(usage,el('div','Контейнер · всего','muted'),limit,bar,metrics);
+  function metric(label){
+    const wrapper=el('div'), value=el('div',dash,'metric');
+    wrapper.append(value,el('div',label,'muted'));
+    metrics.append(wrapper);
+    return value;
+  }
+  const working=metric('Рабочий набор · оценка'), files=metric('Файловая память');
+  const inactive=metric('Неактивный кэш'), anonymous=metric('Анонимная память');
+  const oom=el('div',null,'status-error');
+  node.append(oom);
+  document.getElementById('summary').replaceChildren(node);
+  return c=>{
+    text(usage,units(c.usage_bytes));
+    text(limit,'Лимит '+(c.limit_state==='unlimited'?'не задан':units(c.limit_bytes)));
+    bar.hidden=!c.limit_bytes || c.usage_bytes==null;
+    if(!bar.hidden)fill.style.width=Math.min(100,100*c.usage_bytes/c.limit_bytes).toFixed(1)+'%';
+    text(working,units(c.working_set_bytes));
+    text(files,units(c.file_bytes));
+    text(inactive,units(c.inactive_file_bytes));
+    text(anonymous,units(c.anonymous_bytes));
+    text(oom,c.oom_kills?'Завершения OOM '+c.oom_kills:'');
+  };
+}
+function fact(list,label){
+  const value=el('dd',dash);
+  list.append(el('dt',label),value);
+  return value;
+}
+function modelView(title,conversation){
+  const node=card(title), state=el('div',dash,'state'), label=el('div',null,'muted');
+  const ram=el('div',dash,'num'), kind=el('div',null,'muted');
+  const list=el('dl',null,'facts'), timer=el('dl',null,'facts timer');
+  node.append(state,label,ram,kind,list,timer);
+  const rss=fact(list,'RSS'), anon=fact(list,'PSS · анонимная'), file=fact(list,'PSS · файловая');
+  const shmem=fact(list,'PSS · shmem'), weights=fact(list,'Веса на диске');
+  const cache=conversation && fact(list,'KV-кэш на диске');
+  const warm=conversation && fact(list,'Первичный прогрев');
+  const active=fact(list,'Активные запросы'), requests=fact(list,'Всего / ошибки');
+  const startup=fact(list,'Последняя загрузка моделей'), idle=fact(timer,'До выгрузки');
+  let deadline=null;
+  function update(m,now){
+    text(state,states[m.state]||m.state);
+    text(label,m.label||'');
+    const memory=m.pid==null?{}:m;
+    text(ram,units(memory.pss_bytes??memory.rss_bytes));
+    text(kind,memory.pss_bytes==null && memory.rss_bytes!=null?'Память · RSS':'Память · PSS');
+    text(rss,units(memory.rss_bytes));
+    text(anon,units(memory.pss_anon_bytes));
+    text(file,units(memory.pss_file_bytes));
+    text(shmem,units(memory.pss_shmem_bytes));
+    text(weights,units(m.weights_bytes));
+    if(conversation){
+      text(cache,units(m.scene_bytes));
+      const w=m.warmup;
+      text(warm,w?.state==='complete'?seconds(w.seconds):phases[w?.state]);
+      warm.className=['error','partial'].includes(w?.state)?'attention':'';
+    }
+    text(active,m.active);
+    text(requests,m.requests==null && m.failures==null?dash:(m.requests??dash)+' / '+(m.failures??dash));
+    text(startup,seconds(m.startup_seconds));
+    // A speculative load may have its own expiry even with idle unload disabled.
+    const ready=m.state==='idle' && !m.active;
+    deadline=ready && m.unload_in!=null?now+m.unload_in*second:null;
+    if(deadline===null)text(idle,ready && m.idle_seconds===0?'Не выгружается':dash);
+    else tick(now);
+  }
+  function tick(now){
+    if(deadline!==null){
+      const left=Math.ceil((deadline-now)/second);
+      text(idle,left>0?duration(left):dash);
+    }
+  }
+  return {node,update,tick};
+}
+const summary=summaryView(), updated=document.getElementById('updated');
+let views=[], topology='', started=null, stamp='';
+function render(data){
+  const now=performance.now();
+  summary(data.container);
+  const entries=data.components.filter(m=>labels[m.name]).flatMap(m=>m.models??[m]);
+  const titles=entries.map(m=>labels[m.name]+(m.model_family?' · '+m.model_family:''));
+  const key=JSON.stringify(titles);
+  if(key!==topology){
+    views=entries.map((m,i)=>modelView(titles[i],m.name==='conversation'));
+    document.getElementById('models').replaceChildren(...views.map(v=>v.node));
+    topology=key;
+  }
+  entries.forEach((m,i)=>views[i].update({...m,...m.display},now));
+  started=now-data.uptime_seconds*second;
+  stamp='Обновлено '+new Date(data.timestamp*second).toLocaleTimeString();
+  updated.className='muted';
+  tick();
+}
+function tick(){
+  if(started===null)return;
+  const now=performance.now();
+  views.forEach(v=>v.tick(now));
+  text(updated,stamp+' · '+duration(Math.floor((now-started)/second)));
+}
+let next, clock, controller;
+async function refresh(){
+  if(document.hidden || controller)return;
+  const request=controller=new AbortController();
+  const timeout=setTimeout(()=>request.abort(),5000);
+  try{
+    const response=await fetch('./api/status',{cache:'no-store',signal:request.signal});
+    if(!response.ok)throw Error();
+    const data=await response.json();
+    if(controller===request)render(data);
+  }catch{
+    if(controller===request){
+      started=null;
+      summary({});
+      views.forEach(v=>v.update({},performance.now()));
+      updated.className='status-error';
+      text(updated,'Нет связи с приложением');
+    }
+  }finally{
+    clearTimeout(timeout);
+    if(controller===request){
+      controller=null;
+      if(!document.hidden)next=setTimeout(refresh,second);
+    }
+  }
+}
+function visibility(){
+  clearTimeout(next);
+  clearInterval(clock);
+  controller?.abort();
+  controller=null;
+  if(!document.hidden){
+    clock=setInterval(tick,second);
+    refresh();
+  }
+}
+document.addEventListener('visibilitychange',visibility);
+visibility();
 </script></body></html>

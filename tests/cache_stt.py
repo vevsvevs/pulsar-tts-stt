@@ -88,6 +88,7 @@ with tempfile.TemporaryDirectory() as work:
         return result
 
     with patch.object(store.edge, "CACHE", root/"edge"), patch.object(store.ru, "CACHE", root/"ru"), \
+         patch.object(store.graph_cache, "ROOT", root/"graphs"), \
          patch.dict(g.CATALOG, {"4": mini}), patch.object(g, "CACHE", root/"stt"), \
          patch.object(store, "DATA", root), patch("urllib.request.urlopen", side_effect=receive) as get:
         cfg = dict(settings.DEFAULTS, tts=False, stt=True, stt_model="GigaAM v4 CTC")
@@ -120,6 +121,7 @@ with tempfile.TemporaryDirectory() as work:
         extra.write_bytes((second / "v4_ctc.int8.onnx").read_bytes())
         (extra.parent / "symlink").symlink_to(extra)
         assert store.cache_size() == unique_size + extra.stat().st_size
+        assert store.stt_cache_size() == unique_size
         extra.unlink()
         (second / "v4_ctc_e2e_vocab.txt").unlink()
         assert len(store.plan(other, cfg)[0][0].urls) == 1
@@ -150,6 +152,7 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     with patch.object(store, 'DATA', root), patch.object(g, 'CACHE', root / 'gigaam'), \
          patch.object(store.edge, 'CACHE', root / 'edge'), patch.object(store.ru, 'CACHE', root / 'ru'), \
+         patch.object(store.graph_cache, "ROOT", root/"graphs"), \
          patch.dict(g.HASHES, hashes), patch('urllib.request.urlopen', side_effect=download) as get:
         cfg = dict(settings.DEFAULTS, stt=True, stt_model=g.ALIASES['v3_ctc'])
         assert cfg['keep_models']
@@ -180,22 +183,25 @@ with tempfile.TemporaryDirectory() as work:
         store.migrate_bundled()
         store.migrate_bundled()
         assert user.read_text() == 'keep' and not list(legacy.rglob('*.tar.gz'))
-        assert {p.relative_to(edge).as_posix() for p in edge.rglob('*') if p.is_file()} == set(text)
+        # Text profiles and voices must work without any files under /data.
+        assert not any((edge/n).is_file() for n in acoustic)
         for label in settings.VOICES:
-            assert list(store.groups(dict(settings.DEFAULTS, tts_model=label))) == []
-        store.cleanup(dict(cfg, keep_models=False, frontend_normalizer='gigaedge'))
-        assert {p.relative_to(edge).as_posix() for p in edge.rglob('*') if p.is_file()} == set(text)
+            for profile in settings.FRONTEND_PROFILES:
+                active = dict(settings.DEFAULTS, tts_model=label, frontend_profile=profile)
+                assert store.plan(active, settings.DEFAULTS) == ([], [], {})
+        get.assert_not_called()
         english = edge / 'model/text/ru/english.dict'
         english.parent.mkdir(parents=True, exist_ok=True)
         english.write_bytes(b'dict')
         ru_file = store.ru.CACHE / 'small' / next(iter(store.ru.FILES))
         ru_file.parent.mkdir(parents=True, exist_ok=True)
         ru_file.write_bytes(b'accent')
-        active = dict(cfg, stt=False, frontend_foreign='gigaedge', frontend_accent='ruaccent')
-        store.cleanup(dict(active, keep_models=False))
-        assert english.exists() and ru_file.exists()
-        store.cleanup(dict(active, tts=False, keep_models=True))
-        assert english.exists() and ru_file.exists()
-        store.cleanup(dict(active, tts=False, keep_models=False, frontend_unload_with_tts=False))
+        for profile in settings.FRONTEND_PROFILES:
+            active = dict(cfg, stt=False, frontend_profile=profile, keep_models=False)
+            store.cleanup(active)
+            assert english.exists() and ru_file.exists() and store.stt_cache_size() == 0
+            assert store.plan(active, cfg) == ([], [], {})
+        store.migrate_bundled()
         assert not english.exists() and not ru_file.exists() and store.cache_size() == 0
+        get.assert_not_called()
 print('Multi-model cache and shared files OK')

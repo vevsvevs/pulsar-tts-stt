@@ -39,9 +39,19 @@ class FakeWorker:
 
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_linked_frontend_kept_by_route_and_last_resident_engine(self):
+    async def test_hint_never_starts_another_cold_voice_during_live_stream(self):
+        router = VoiceRouter('/tmp', 0)
+        async with router.route('Alisa'):
+            other = router.workers['GigaEdge']
+            other._connect = AsyncMock(side_effect=AssertionError('unexpected speculative attach'))
+            await router.prefetch('ru_RU-gigaedge-male')
+            other._connect.assert_not_called()
+        self.assertIsNone(other.pid)
+
+    async def test_mitrokun_kept_by_route_and_alisa_only(self):
         frontend = FakeWorker('frontend','text','/tmp',0,(),1)
-        frontend.unload_with_tts = True
+        frontend.profile = 'ruaccent'
+        frontend.shared = False
         router = VoiceRouter('/tmp',60,worker_factory=FakeWorker,frontend=frontend)
         lifecycle = asyncio.create_task(router.reconcile_frontend())
         try:
@@ -55,27 +65,29 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
                 alisa.pid=21
             async with router.route('GigaEdge · женский') as giga:
                 giga.pid=22
+            # GigaEdge uses its own text service, so loading the voice cannot
+            # keep Mitrokun alive after Alisa exits.
             await alisa.unload()
-            await asyncio.sleep(.02)
-            self.assertEqual(frontend.pid,20)
-            await giga.unload()
             for _ in range(10):
                 if frontend.pid is None: break
                 await asyncio.sleep(.01)
             self.assertIsNone(frontend.pid)
             self.assertEqual(frontend.unloads,1)
+            self.assertEqual(giga.pid, 22)
         finally:
             lifecycle.cancel()
             await asyncio.gather(lifecycle,return_exceptions=True)
             await router.close()
 
-    async def test_linked_frontend_opt_out(self):
-        frontend = FakeWorker('frontend','text','/tmp',0,(),1)
-        frontend.unload_with_tts=False
-        frontend.pid=20
-        router=VoiceRouter('/tmp',60,worker_factory=FakeWorker,frontend=frontend)
-        await router.reconcile_frontend()
-        self.assertEqual(frontend.pid,20)
+    async def test_voice_discovery_does_not_load_text_models(self):
+        frontend = FakeWorker('frontend', 'text', '/tmp', 0, (), 1)
+        frontend.profile = 'ruaccent'
+        frontend.shared = False
+        router = VoiceRouter('/tmp', 60, worker_factory=FakeWorker, frontend=frontend)
+        async with router.route('GigaEdge · мужской') as giga:
+            giga.pid = 22
+        self.assertIsNone(frontend.pid)
+        self.assertIsNone(router.workers['Alisa'].pid)
         await router.close()
 
     async def test_switch_waits_and_reuses_vits(self):

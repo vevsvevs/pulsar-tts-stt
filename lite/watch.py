@@ -73,8 +73,9 @@ def check_voice():
             if name=="voices/alisa/user.txt":validate_dictionary(data)
             else:compile(data,name,"exec")
             Path(name).write_bytes(data)
+            before = policy["files"][name]
             policy["files"][name]=sha(data)
-            changes.append(name)
+            changes.append(f"Pulsar Voices · {name} — {before[:12]} → {sha(data)[:12]}")
         deferred=set(changed)-eligible
         if deferred:
             reports.append("- Другие изменения требуют отдельной сверки: "+", ".join(sorted(deferred)))
@@ -123,7 +124,10 @@ def check_voice():
         prepare.unpack(archive, digest, Path(work) / "voice", manifest)
     Path("voices/alisa/manifest.json").write_bytes(manifest)
     Path("voices/alisa/SHA256SUMS").write_bytes(sums)
-    changes.append("Alisa " + version)
+    if version == prepare.VERSION:
+        changes.append(f"Alisa {version} — {bundle['voice'][:12]} → {digest[:12]}")
+    else:
+        changes.append(f"Alisa — {prepare.VERSION} → {version}")
 
 
 def check_normalizer():
@@ -164,12 +168,13 @@ def check_normalizer():
             notice=Path("THIRD_PARTY_NOTICES")
             notice.write_text(notice.read_text().replace(old,tip))
             pins["normalizer"] = {"rev": tip, "sha": prepare.digest(path)}
-            changes.append("mitrokun " + tip[:12])
+            names = ", ".join(Path(name).name for name in diff)
+            changes.append(f"mitrokun/espeak-ng-data — {old[:12]} → {tip[:12]} ({names})")
 
 
 # The old fixed five-package scanner has been replaced by the central inventory.
 # Source pins are changed only in a candidate checkout, never in the app.
-from update_scan import scan
+from update_scan import changelog, debian_changes, scan
 
 generations = []
 scope = os.getenv("UPDATE_SCOPE", "all")
@@ -186,7 +191,7 @@ if os.getenv("SCAN_UPSTREAM", "true") == "true":
         errors.append("dependency registry")
         print(type(exc).__name__, exc)
 else:
-    reports.append("- Базовый кандидат: исходные закреплённые версии; тестируется новая система обновлений.")
+    reports.append("- Использованы закреплённые версии из выбранной ветки.")
 try:
     from check_frontend_inputs import catalog_report
     reports.append("- "+catalog_report(pins)+"; все комбинации проверяются на AMD64 и ARM64 перед beta.")
@@ -201,9 +206,10 @@ if os.getenv("SCAN_UPSTREAM", "true") == "true" and inventory.exists() and scope
     new = {arch: json.loads((inventory / arch / "packages.json").read_text())
            for arch in ("amd64", "arm64")}
     previous = json.loads(apt_path.read_text()) if apt_path.exists() else {}
-    if previous != new:
+    debian = debian_changes(previous, new)
+    if debian:
         apt_path.write_text(json.dumps(new, sort_keys=True, indent=2)+"\n")
-        changes.append("Системные пакеты Debian")
+        changes.extend(debian)
     reports.append("- Debian: проверены кандидаты apt на AMD64 и ARM64")
 Path("export-plan.json").write_text(json.dumps(generations)+"\n")
 
@@ -217,18 +223,16 @@ if changes or os.getenv("FORCE_PATCH") == "true":
         pins["previous"] = bundle
     root.write_text(json.dumps(pins, indent=2) + "\n")
     log = Path("pulsar/CHANGELOG.md")
-    reports.append("- Изменения компонентов — "+(", ".join(changes) or "нет"))
-    description = "Обновлены компоненты Pulsar." if changes else "Обновлено приложение Pulsar."
+    if changes:
+        reports.append("\n### Изменения в сборке\n")
+        reports.extend("- " + item for item in changes)
     version = re.search(r'^version: "([0-9.]+)"', cfg.read_text(), re.MULTILINE)[1]
     nums = version.split(".")
     new = os.getenv("TARGET_VERSION") or ".".join(nums[:2] + [str(1 + int(nums[2] if len(nums) > 2 else 0))])
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",new):
         raise ValueError("Invalid target version")
     cfg.write_text(cfg.read_text().replace(f'version: "{version}"', f'version: "{new}"'))
-    body=log.read_text()
-    if new != version or not body.startswith(f"## {new}\n"):
-        body=f"## {new}\n\n- {description}\n\n"+body
-    log.write_text(body)
+    log.write_text(changelog(log.read_text(), new, changes))
     readme = Path("README.md")
     readme.write_text(re.sub(r"(ghcr.io/vevsvevs/pulsar-tts-stt:)[0-9]+[.][0-9]+[.][0-9]+",
                              lambda match: match[1] + new, readme.read_text()))

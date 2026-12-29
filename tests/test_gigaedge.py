@@ -67,8 +67,7 @@ async def conversation(folder):
 
 
 async def main():
-    # Fail before downloading hundreds of MB if the test was accidentally
-    # run as container PID 1. The native bridge refuses this for a reason.
+    # The native bridge refuses to run as container PID 1.
     if os.getpid() == 1:
         raise RuntimeError('Run the direct GigaEdge test with docker run --init')
     tts = prepare('tts')

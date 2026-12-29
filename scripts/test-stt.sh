@@ -29,7 +29,9 @@ for managed in (True,False):
     else: raise AssertionError("excess threads accepted")
 print("CPU_LIMIT_AND_STT_DEFAULT_OK",case,n)'
 done
-docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_recognition.py
+for t in recognition stt_preload voice_session; do
+  docker run --init --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" "/tests/test_$t.py"
+done
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_gateway.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_disconnect.py
 docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_voice_routing.py

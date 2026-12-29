@@ -14,6 +14,96 @@ def replace(text, old, new):
     return text.replace(old, new, 1)
 
 
+def shared_lifetime(header_dir, source_dir):
+    """Split the SDK's own Initialize immediately before opening the acoustic sessions.
+
+    Both paths still execute the original SDK text initialization and the
+    unmodified StartSynthesis/GetAudioChunk/StopSynthesis implementations.
+    No changes to the interpreter's layout or its virtual interface.
+    """
+    header = header_dir / 'interpreter.h'
+    source = source_dir / 'interpreter.cpp'
+    model = source_dir / 'acoustic/acoustic_model.cpp'
+    h = replace(header.read_text(), '  bool StartSynthesis(', '''  bool PulsarOpenText(
+    const TtsInterpreterParams& params, const IDataReaderPtr& reader,
+    const std::map<std::string, EnvironmentPtr>* environments);
+  void PulsarAttach(const vits::AcousticParams& acoustic, const IDataReaderPtr& reader,
+                    const std::map<std::string, EnvironmentPtr>* environments);
+  void PulsarDetach();
+  std::string PulsarText(const std::string& text);
+  bool StartSynthesis(''')
+    prefix = '''bool VitsTtsInterpreter::Initialize(
+  const TtsInterpreterParams& params,
+  const IDataReaderPtr& data_reader,
+  const std::map<std::string, EnvironmentPtr>* environments
+) {'''
+    c = replace(source.read_text(), prefix, prefix + '''
+  if (!PulsarOpenText(params, data_reader, environments)) {
+    return false;
+  }
+  acoustic_.emplace(params_.acoustic, data_reader, environments);
+  return true;
+}
+
+bool VitsTtsInterpreter::PulsarOpenText(
+  const TtsInterpreterParams& params,
+  const IDataReaderPtr& data_reader,
+  const std::map<std::string, EnvironmentPtr>* environments
+) {''')
+    c = replace(c, '''  acoustic_.emplace(params_.acoustic, data_reader, environments);
+  return true;
+}
+
+bool VitsTtsInterpreter::StartSynthesis''', '''  return true;
+}
+
+void VitsTtsInterpreter::PulsarAttach(
+  const vits::AcousticParams& acoustic, const IDataReaderPtr& reader,
+  const std::map<std::string, EnvironmentPtr>* environments
+) {
+  if (!normalizer_ || !stresser_ || acoustic_) {
+    throw std::logic_error("unexpected VITS attach");
+  }
+  // A cache view may only select a different graph format and optimization.
+  auto selected = params_.acoustic;
+  selected.optimization_level = acoustic.optimization_level;
+  selected.mmap_models = acoustic.mmap_models;
+  selected.onnx_environment = acoustic.onnx_environment;
+  acoustic_.emplace(selected, reader, environments);
+}
+
+void VitsTtsInterpreter::PulsarDetach() {
+  StopSynthesis();
+  acoustic_.reset();
+}
+
+std::string VitsTtsInterpreter::PulsarText(const std::string& text) {
+  std::string joined;
+  for (const auto& sentence : normalizer_->Normalize(text)) {
+    if (!joined.empty()) {
+      joined += ' ';
+    }
+    joined += sentence.text;
+  }
+  return vits::StressedText(stresser_->Stress(joined));
+}
+
+bool VitsTtsInterpreter::StartSynthesis''')
+    # Identify the failing graph in local, model-only diagnostics. Errors
+    # never go on the audio IPC channel as text or include synthesis input.
+    a = replace(model.read_text(), '  return MakeInterpreter(interpreter, name, models, environments);',
+                '''  try {
+    return MakeInterpreter(interpreter, name, models, environments);
+  } catch (const std::bad_alloc&) {
+    throw;
+  } catch (const std::exception& error) {
+    throw std::runtime_error(std::string(name) + ": " + error.what());
+  }''')
+    header.write_text(h)
+    source.write_text(c)
+    model.write_text(a)
+
+
 def apply(root):
     base = root / 'giga_edge/modules/tts'
     h = base / 'internal/giga_edge/modules/tts/interpreter/backends/vits/text/stress.h'
@@ -51,6 +141,7 @@ def apply(root):
     c.write_text(b)
     text_h.write_text(th)
     text_c.write_text(tc)
+    shared_lifetime(h.parent.parent, c.parent.parent)
     print('FRONTEND_SDK_CONTRACT_OK')
 
 

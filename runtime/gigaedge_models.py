@@ -1,4 +1,4 @@
-"""Verified optional GigaEdge resources; no remote code or unpinned revisions."""
+"""Verified GigaEdge resources; no remote code or unpinned revisions."""
 
 import hashlib
 from functools import lru_cache
@@ -14,6 +14,7 @@ from urllib.parse import quote
 LOCK = Path(__file__).with_name("gigaedge_models.json")
 CACHE = Path("/data/gigaedge")
 BUNDLED = Path("/opt/gigaedge/tts")
+CONVERSATION = Path("/opt/gigaedge/function_calling")
 REPOS = {"tts": "ai-sage/GigaEdge-Models", "function_calling": "ai-sage/GigaEdge-LLM"}
 VOICES = {"Alisa": ("ru_RU-alisa-medium", None),
           "GigaEdge · женский": ("ru_RU-gigaedge-female", 1),
@@ -87,18 +88,24 @@ def download(url, path, metadata, *, progress=None):
 
 
 def prepare(kind, root=CACHE, lock=LOCK, *, text_only=False, text_stages=None, acoustic_only=False):
+    if kind == "function_calling":
+        if acoustic_only or text_only or text_stages is not None:
+            raise ValueError("Only TTS can be partitioned")
+        return CONVERSATION
+    if kind != "tts":
+        raise ValueError("Unknown GigaEdge model")
+    if root == CACHE and lock == LOCK and (BUNDLED / "model/text").is_dir():
+        return BUNDLED
     if acoustic_only:
-        if kind != "tts" or text_only:
+        if text_only:
             raise ValueError("Invalid voice selection")
         return BUNDLED
     if root.is_symlink(): raise ValueError("Invalid GigaEdge cache root")
     root.mkdir(parents=True,exist_ok=True)
     with (root/("."+kind+".lock")).open("w") as guard:
         fcntl.flock(guard,fcntl.LOCK_EX)
-        folder = _prepare(kind, root, lock, text_only=kind == "tts" or text_only, text_stages=text_stages)
-        if kind == "tts":
-            return _view(folder.resolve(), BUNDLED)[1]
-        return folder
+        folder = _prepare_tts(root, lock, text_stages)
+        return _view(folder.resolve(), BUNDLED)[1]
 
 
 @lru_cache(maxsize=4)
@@ -128,11 +135,9 @@ def resources(kind, lock=LOCK, *, text_only=False, text_stages=None, acoustic_on
     return repo, rev, files
 
 
-def _prepare(kind,root,lock,*,text_only=False,text_stages=None,acoustic_only=False):
-    repo, rev, files = resources(kind, lock, text_only=text_only, text_stages=text_stages,
-                                 acoustic_only=acoustic_only)
-    if kind!="tts":
-        return _prepare_atomic(kind,root,repo,rev,files)
+def _prepare_tts(root, lock, text_stages):
+    kind = "tts"
+    repo, rev, files = resources(kind, lock, text_only=True, text_stages=text_stages)
     # Cache one verified union under the original directory. Extend in place
     # only via atomic per-file writes. No concurrent producer for this family,
     # no obsolete resource from another revision is accepted.
@@ -146,7 +151,7 @@ def _prepare(kind,root,lock,*,text_only=False,text_stages=None,acoustic_only=Fal
             raise ValueError("Invalid GigaEdge cache path")
         if confirmed(path,meta): continue
         legacy=root/"tts-frontend"/name
-        if kind=="tts" and not any(p.is_symlink() for p in legacy.parents if p.is_relative_to(root)) and confirmed(legacy,meta):
+        if not any(p.is_symlink() for p in legacy.parents if p.is_relative_to(root)) and confirmed(legacy,meta):
             path.parent.mkdir(parents=True,exist_ok=True)
             with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
                 target=Path(tmp)/"resource"
@@ -157,36 +162,3 @@ def _prepare(kind,root,lock,*,text_only=False,text_stages=None,acoustic_only=Fal
             download(f"https://huggingface.co/{repo}/resolve/{rev}/{quote(kind + '/' + name)}",path,meta)
     if not check(folder,files): raise ValueError("GigaEdge cache integrity failure")
     return folder
-
-
-def _prepare_atomic(kind,root,repo,rev,files):
-    # Preserve the original transaction for non-TTS families.
-    folder=root/kind
-    if check(folder,files): return folder
-    with tempfile.TemporaryDirectory(prefix="." + kind + "-", dir=root) as work:
-        staging = Path(work) / kind
-        staging.mkdir()
-        for name, metadata in files.items():
-            current = folder / name
-            path = staging / name
-            if (not folder.is_symlink() and
-                not any(p.is_symlink() for p in current.parents if p.is_relative_to(folder)) and
-                confirmed(current, metadata)):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(current, path)
-            else:
-                print("GigaEdge · загрузка", kind, name, flush=True)
-                download(f"https://huggingface.co/{repo}/resolve/{rev}/{quote(kind + '/' + name)}", path, metadata)
-        if not check(staging, files):
-            raise ValueError("GigaEdge staging integrity failure")
-        old = Path(work) / "old"
-        if folder.exists() or folder.is_symlink():
-            folder.rename(old)
-        try:
-            staging.rename(folder)
-        except BaseException:
-            if old.exists() or old.is_symlink():
-                old.rename(folder)
-            raise
-    return folder
-

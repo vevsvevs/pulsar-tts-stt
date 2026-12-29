@@ -1,3 +1,5 @@
+import asyncio
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,6 +55,7 @@ class MemoryTests(unittest.TestCase):
             self.assertIsNone(actual['pss_bytes'])
             self.assertIsNone(actual['pss_file_bytes'])
             self.assertEqual(memory.tree(None)['pss_file_bytes'], 0)
+            self.assertIsNone(memory.tree(15, proc_root=root)['pss_bytes'])
 
     def test_engine_totals_no_double_count(self):
         tts = Mock()
@@ -82,8 +85,111 @@ class MemoryTests(unittest.TestCase):
             dict(pss_bytes=40,rss_bytes=50,process_count=2)]), patch.object(monitor,'weights_bytes',return_value=None):
             data = monitor.snapshot({'tts':tts,'frontend':frontend})
         self.assertEqual(data['model_engines'], {'pss_bytes':None,'rss_bytes':40})
+        display = data['components'][0]['models'][0]['display']
+        self.assertIsNone(display['pss_bytes'])
+        self.assertEqual(display['rss_bytes'], 65)
         self.assertEqual(next(c for c in data['components'] if c['name']=='frontend')['pss_bytes'],40)
 
+
+
+class SamplerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_one_scan_for_many_viewers_fresh_states_and_pid_switch(self):
+        main = threading.get_ident()
+        worker = Mock(args=())
+        worker.status.return_value = dict(name='stt', pid=7, state='idle', unload_in=5)
+        worker.status.side_effect = lambda: (self.assertEqual(threading.get_ident(), main)
+                                              or worker.status.return_value)
+        sampler = monitor.StatusSampler({'stt': worker})
+
+        def measure(pid, index):
+            self.assertNotEqual(threading.get_ident(), main)
+            return dict(rss_bytes=pid*10, pss_bytes=pid*5, process_count=1)
+
+        with patch.object(memory, 'tree', side_effect=measure) as tree, \
+                patch.object(memory, 'process_index', return_value={}) as scan:
+            scan.assert_not_called()
+            rows = await asyncio.gather(*(sampler.get() for _ in range(12)))
+            self.assertTrue(all(r['components'][1]['rss_bytes'] == 70 for r in rows))
+            worker.status.return_value.update(state='active', unload_in=None)
+            updated = (await sampler.get())['components'][1]
+            self.assertEqual(updated['state'], 'active')
+            self.assertIsNone(updated['unload_in'])
+            self.assertEqual(rows[0]['components'][1]['unload_in'], 5)
+            scan.assert_called_once()
+            tree.assert_called_once()
+            worker.status.return_value['pid'] = 8
+            self.assertEqual((await sampler.get())['components'][1]['rss_bytes'], 80)
+            self.assertEqual(scan.call_count, 2)
+            sampler.until = 0
+            await sampler.get()
+            self.assertEqual(scan.call_count, 3)
+
+    async def test_one_client_aborts_while_pid_changes_during_io(self):
+        worker = Mock(args=())
+        worker.status.return_value = dict(name='stt', pid=7, state='idle')
+        sampler = monitor.StatusSampler({'stt':worker})
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+
+        def sample(pid, index):
+            loop.call_soon_threadsafe(started.set)
+            self.assertTrue(release.wait(2))
+            return dict(rss_bytes=pid*10, pss_bytes=pid*5, process_count=1)
+
+        with patch.object(memory, 'tree', side_effect=sample) as tree:
+            first = asyncio.create_task(sampler.get())
+            await asyncio.wait_for(started.wait(), 1)
+            second = asyncio.create_task(sampler.get())
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            worker.status.return_value['pid'] = 9
+            release.set()
+            result = await asyncio.wait_for(second, 2)
+            self.assertEqual(result['components'][1]['rss_bytes'], 90)
+            self.assertEqual(tree.call_count, 2)
+
+    async def test_weight_cache_rescans_on_replacement_or_profile_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = root / 'selected'
+            model.mkdir()
+            (model / 'speech.onnx').write_bytes(b'1234')
+            (model / 'vocab.txt').write_bytes(b'ignored')
+            stt = Mock(args=('GigaAM', str(model)))
+            stt.status.return_value = dict(name='stt', pid=None, state='unloaded')
+            sampler = monitor.StatusSampler({'stt':stt})
+
+            async def size():
+                return (await sampler.get())['components'][1]['weights_bytes']
+
+            with patch.object(monitor, 'weights_bytes', wraps=monitor.weights_bytes) as scan:
+                self.assertEqual(await size(), 4)
+                sampler.until = 0
+                self.assertEqual(await size(), 4)
+                scan.assert_called_once()
+                model.rename(root / 'previous')
+                model.mkdir()
+                (model / 'speech.onnx').write_bytes(b'123456')
+                sampler.until = 0
+                self.assertEqual(await size(), 6)
+                self.assertEqual(scan.call_count, 2)
+                stt.args = ('GigaAM', str(root / 'previous'))
+                self.assertEqual(await size(), 4)
+                self.assertEqual(scan.call_count, 3)
+
+    async def test_bundled_conversation_and_scene_sizes_remain_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'model').mkdir()
+            (root / 'model' / 'voice.gguf').write_bytes(b'1234')
+            (root / 'model' / 'notes.txt').write_bytes(b'ignored')
+            conversation = Mock(args=(str(root),))
+            conversation.status.return_value = dict(name='conversation', pid=None,
+                                                    state='unloaded', scene_bytes=20)
+            data = await monitor.StatusSampler({'conversation':conversation}).get()
+            self.assertEqual(data['components'][2]['weights_bytes'], 4)
+            self.assertEqual(data['components'][2]['scene_bytes'], 20)
 
 
 if __name__ == '__main__':
