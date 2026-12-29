@@ -1,10 +1,10 @@
 name: Publish
-run-name: Publish ${{ inputs.beta }}
+run-name: Publish ${{ inputs.version }}
 on:
   workflow_dispatch:
     inputs:
-      beta:
-        description: Номер проверенной беты из Home Assistant, например 1.1.3
+      version:
+        description: Номер проверенной версии Dev, например 1.1.3
         required: true
         type: string
       check_only:
@@ -14,7 +14,7 @@ on:
 permissions:
   actions: read
   contents: write
-  packages: read
+  packages: write
 concurrency:
   group: prepare-multiarch-release
   queue: max
@@ -27,12 +27,13 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
+          ref: dev
           fetch-depth: 0
           persist-credentials: false
-      - run: bash tests/release-state.sh && bash tests/beta-promotion.sh
-      - name: Verify the selected beta and promote the tested image
+      - run: bash tests/release-state.sh && bash tests/dev-promotion.sh
+      - name: Verify the selected Dev image and publish the stable catalog
         env:
           CHECK_ONLY: ${{ inputs.check_only }}
-          REQUESTED_BETA: ${{ inputs.beta }}
+          REQUESTED_VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/publish.sh

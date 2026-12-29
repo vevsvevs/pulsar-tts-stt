@@ -46,4 +46,4 @@ services:
 
 После изменения набора служб перезагрузите интеграцию Wyoming в Home Assistant.
 
-[Изменения](pulsar/CHANGELOG.md) · [Компоненты и лицензии](THIRD_PARTY_NOTICES) · [Устройство проекта](docs/haos.md)
+[Изменения](pulsar/CHANGELOG.md) · [Компоненты и лицензии](THIRD_PARTY_NOTICES) · [Исходный код и сборка](https://github.com/vevsvevs/pulsar-tts-stt/tree/dev)
