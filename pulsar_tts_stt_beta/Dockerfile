@@ -1,2 +1,2 @@
 # Pulsar diagnostic image
-FROM ghcr.io/vevsvevs/pulsar-tts-stt@sha256:6a5d77c0e259f8cd38c8e584520730632e58afa0cbcf8eb5dab2bd7cbbaa1c81
+FROM ghcr.io/vevsvevs/pulsar-tts-stt@sha256:d6888c875ce00d55bdf741888dfd4de502c417099f07b2fc0a63c481b33db1da

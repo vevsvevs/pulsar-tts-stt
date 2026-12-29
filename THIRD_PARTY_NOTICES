@@ -106,5 +106,5 @@ Pulsar TTS/STT — дополнительные компоненты распо�
   https://huggingface.co/ai-sage/GigaEdge-LLM/tree/90f4c04fa7611ecec7f8c9294d2055cf5070befc
   Оба голоса, NOTICE и лицензии TTS включены в /opt/gigaedge/tts.
   Обработка текста и словари для синтеза включены в образ.
-  Модель разговорного агента загружается по выбору.
+  Веса и конфигурация разговорного агента включены в /opt/gigaedge/function_calling.
   Фиксация ревизий и SHA-256: runtime/gigaedge_models.json.
