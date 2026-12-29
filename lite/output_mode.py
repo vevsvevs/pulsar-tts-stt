@@ -5,7 +5,7 @@ import time
 
 ORIGINAL = "Оригинал"
 RESAMPLE = "Пересчёт · 48 000 Гц"
-NAME = "Pulsar TTS Beta" if os.getenv("PULSAR_CHANNEL") == "beta" else "Pulsar TTS"
+NAME = "Pulsar TTS Dev" if os.getenv("PULSAR_CHANNEL") == "dev" else "Pulsar TTS"
 
 
 def resolve_mode(mode):

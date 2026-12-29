@@ -6,6 +6,7 @@ only advertise it after a verified native backend has been installed and enabled
 
 import asyncio
 import logging
+import os
 import diagnostics
 from dataclasses import dataclass
 
@@ -26,8 +27,8 @@ class Reply:
     continue_conversation: bool = False
 
 
-def program(beta=False):
-    name = 'Pulsar Conversation' + (' Beta' if beta else '')
+def program():
+    name = 'Pulsar Conversation' + (' Dev' if os.getenv('PULSAR_CHANNEL') == 'dev' else '')
     attr = Attribution(name='GigaChat Team', url='https://huggingface.co/ai-sage/GigaEdge-LLM')
     model = HandleModel(name='gigaedge', description='GigaEdge LLM', version=None,
                         attribution=attr, installed=True, languages=['ru'])

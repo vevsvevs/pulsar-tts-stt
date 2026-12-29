@@ -44,4 +44,4 @@ echo "$IMAGE@$digest" > image.txt
 cat release/changes.md >> "$GITHUB_STEP_SUMMARY"
 printf '\n' >> "$GITHUB_STEP_SUMMARY"
 cat release/memory.md >> "$GITHUB_STEP_SUMMARY"
-bash scripts/beta.sh
+bash scripts/activate-dev.sh

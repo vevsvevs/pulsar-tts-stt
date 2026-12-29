@@ -9,3 +9,4 @@ state/
 report.md
 *.onnx
 *.wav
+pulsar/stable.yaml

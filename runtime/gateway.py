@@ -28,7 +28,7 @@ def error(code, text=None):
 def information(tts, stt, conversation=None):
     info = Info()
     if tts:
-        name = 'Pulsar TTS' + (' Beta' if os.getenv('PULSAR_CHANNEL') == 'beta' else '')
+        name = 'Pulsar TTS' + (' Dev' if os.getenv('PULSAR_CHANNEL') == 'dev' else '')
         voices = [
             TtsVoice(name=voice_id, description=label, installed=True, version=None, languages=['ru'],
                      attribution=ATTR if speaker is None else Attribution(

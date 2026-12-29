@@ -47,7 +47,7 @@ entries=list(gigaam.MODELS.items())
 for i,(label,key) in enumerate(entries):
     print(key+"|"+label+"|stable")
     if i+1==len(entries) or entries[i+1][1].split("_",1)[0]!=key.split("_",1)[0]:
-        print(key+"|"+label+"|beta")
+        print(key+"|"+label+"|dev")
 ')
 test -n "$catalog"
 mapfile -t cases <<< "$catalog"
@@ -55,7 +55,7 @@ for entry in "${cases[@]}"; do
   IFS="|" read -r code label channel <<< "$entry"
   net=bridge
   expected="Pulsar TTS"
-  if [[ $channel == beta ]]; then net=none; expected+=" Beta"; fi
+  if [[ $channel == dev ]]; then net=none; expected+=" Dev"; fi
   printf '{"threads":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "$code" > "$state/options.json"
   cid=$(docker run -d --memory=1500m --network "$net" -v "$state:/data" -v "$state/config:/config:ro" -e CHECK_REPLACEMENTS=1 -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" \
     -e "PULSAR_CHANNEL=$channel" -e "EXPECTED_TTS=$expected" -e "CHECK_MODEL=$label" "$image")
@@ -75,7 +75,7 @@ else: raise TimeoutError()'
   docker exec "$cid" python /tests/stt.py
   after=$(rss)
   echo "STT $label · RSS $before -> $after MiB"
-  if [[ $channel == beta ]]; then
+  if [[ $channel == dev ]]; then
     docker run --init --rm --network none -v "$state:/data:ro" -v "$PWD/tests:/tests:ro" \
       -e "CHECK_MODEL=$label" --entrypoint python "$image" /tests/stt_disconnect_native.py
     docker exec "$cid" python /tests/smoke.py --timeout 60
@@ -152,7 +152,7 @@ done
 
 # The live switch above left exactly the selected model on disk. A persistent
 # recognizer must warm that model offline without counting a synthetic request.
-[[ $channel == beta ]]
+[[ $channel == dev ]]
 printf '{"tts":false,"stt":true,"stt_model":"%s","stt_idle":0,"stt_prepack":true,"keep_models":false}\n' "$code" > "$state/options.json"
 cid=$(docker run -d --memory=1500m --network none -v "$state:/data" \
   -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" -e "CHECK_MODEL=$label" "$image")

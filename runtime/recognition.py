@@ -14,7 +14,7 @@ from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.error import Error
 from wyoming.info import AsrModel, AsrProgram, Attribution, Info
 
-NAME = "Pulsar STT Beta" if os.environ.get("PULSAR_CHANNEL") == "beta" else "Pulsar STT"
+NAME = "Pulsar STT Dev" if os.environ.get("PULSAR_CHANNEL") == "dev" else "Pulsar STT"
 PCM_SECOND = 16000 * 2
 WINDOW = 20 * PCM_SECOND
 

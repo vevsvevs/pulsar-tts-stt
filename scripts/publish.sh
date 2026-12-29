@@ -1,92 +1,98 @@
 #!/bin/bash
+# Publish only the latest tested Dev snapshot. No rebuild or Git version tags.
 set -euo pipefail
 source scripts/release-state.sh
-[[ $GITHUB_REPOSITORY == vevsvevs/pulsar-tts-stt ]]
-if [[ ${CHECK_ONLY:-false} != true ]]; then
-  [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REF == refs/heads/main &&
-     $GITHUB_ACTOR == "$GITHUB_REPOSITORY_OWNER" && $GITHUB_SHA == "$(git rev-parse HEAD)" ]]
-fi
+[[ $GITHUB_REPOSITORY == vevsvevs/pulsar-tts-stt && $GITHUB_REF == refs/heads/main &&
+   $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_ACTOR == "$GITHUB_REPOSITORY_OWNER" ]]
 api="repos/$GITHUB_REPOSITORY"
-image=ghcr.io/vevsvevs/pulsar-tts-stt
+version=$REQUESTED_VERSION
+valid_version "$version"
+main=$(git rev-parse origin/main)
+dev=$(git rev-parse HEAD)
+test "$main" = "$GITHUB_SHA"
+check_heads "$main" "$dev"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export DOCKER_CONFIG="$tmp/docker"
-mkdir "$DOCKER_CONFIG"
-version=$REQUESTED_BETA
-current=$(git rev-parse HEAD)
-test "$(gh api "$api/commits/main" --jq .sha)" = "$current"
-config=pulsar/config.yaml
-if [[ $version == 1.1.2 ]]; then
-  if ! approved_112 "$current" "$tmp/manifest"; then
-    echo "::error::Текущий каталог Home Assistant не соответствует выпуску 1.1.2."
-    exit 1
-  fi
-  rev=$current
-  registry_tag=$(jq -er .diagnostic_tag "$tmp/manifest")
-else
-  if ! find_manifest "$version" "$tmp/manifest"; then
-    echo "::error::Укажите номер проверенной беты из Home Assistant."
-    exit 1
-  fi
-  rev=$(jq -er .revision "$tmp/manifest")
-  if ! check_release_commit "$current" "$rev" "$version"; then
-    echo "::error::Не удалось однозначно подтвердить коммит Release $version. Проверьте историю main и выбранную бету."
-    exit 1
-  fi
-  registry_tag="$image:$version"
+mkdir "$DOCKER_CONFIG" "$tmp/catalog"
+stable=$(git show "$main:pulsar/config.yaml" | app_version /dev/stdin)
+if [[ $version == "$stable" ]]; then
+  # The live catalog is authoritative for idempotent retries, even after
+  # further development. Never retag an image or change a published number.
+  ref=$(git show "$main:pulsar/Dockerfile" | pinned_image /dev/stdin)
+  bash scripts/check-index.sh "$ref"
+  echo "Версия $version уже в main. Образ $ref. Повторной публикации нет." >> "$GITHUB_STEP_SUMMARY"
+  exit 0
 fi
+test "$(next_version "$stable" "$version")" = "$version"
+test "$(app_version config.yaml)" = "$version"
+if ! verify_candidate "$dev" "$version" "$tmp/manifest"; then
+  echo '::error::Эта ревизия dev ещё не прошла полную сборку. Запустите Dev и проверьте результат в Home Assistant.'
+  exit 1
+fi
+test "$(jq -er .base "$tmp/manifest")" = "$main"
+test -z "$(git log --first-parent --format=%H --grep="^Release ${version//./[.]}$" "$main")"
 built=$(jq -er .revision "$tmp/manifest")
-base=$(jq -er .base "$tmp/manifest")
 run=$(jq -er .run "$tmp/manifest")
 attempt=$(jq -er .attempt "$tmp/manifest")
 ref=$(jq -er .image "$tmp/manifest")
-expected=${ref#*@}
-test "$(git show -s --format=%P "$built")" = "$base"
-if [[ $current != "$rev" && $(git show -s --format=%P "$rev") != "$current" ]]; then
-  echo "::error::Ветка main изменилась после подготовки. Нужна новая бета."
-  exit 1
-fi
-git show "$rev:$config" > "$tmp/config"
-grep -Fx "version: \"$version\"" "$tmp/config"
-grep -Fx 'slug: pulsar_tts_stt' "$tmp/config"
-if [[ $version != 1.1.2 ]]; then grep -Fx "image: $image" "$tmp/config"; fi
-git show "$rev:pulsar/CHANGELOG.md" | sed -n '1p' | grep -Fx "## $version"
-git show "$base:$config" | python3 -c '
-import re,sys
-old = re.search(r"^version: \"([0-9.]+)\"", sys.stdin.read(), re.M)[1]
-assert tuple(map(int, sys.argv[1].split("."))) > tuple(map(int, old.split(".")))' "$version"
 gh api "$api/actions/runs/$run/attempts/$attempt" > "$tmp/run"
 verify_run "$tmp/manifest" "$tmp/run"
-test "$(docker buildx imagetools inspect "$registry_tag" | awk '/^Digest:/ {print $2}')" = "$expected"
 bash scripts/check-index.sh "$ref"
 docker pull "$ref"
 test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$built"
 test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$ref")" = "$version"
-# Test public model availability using only the verified image, without credentials.
 docker run --rm --entrypoint python "$ref" -c '
 import gigaam as g, model_store
 for key in g.V4_PARTS:
     for name, _, size, _ in g.resources(g.CACHE, key):
         assert model_store.probe(g.model_base(key) + name, size) == size'
+bash scripts/catalog.sh "$tmp/catalog"
+# No Dev files, environment or repository history enter the stable tree.
+tree=$(
+  export GIT_INDEX_FILE="$tmp/index" GIT_DIR="$(git rev-parse --absolute-git-dir)"
+  cd "$tmp/catalog"
+  export GIT_WORK_TREE="$PWD"
+  git read-tree --empty
+  git add -f .
+  git write-tree
+)
+git config user.name "github-actions[bot]"
+git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+release=$(git commit-tree "$tree" -p "$main" -m "Release $version" -m "Source: $built
+Dev: $dev
+Image: $ref")
 gh auth setup-git
-# Check workflow availability before publishing the stable catalog.
-# On an idempotent retry main itself already contains those files.
-pin=$(workflow_ref "$current" "$rev")
-check_workflow_ref "$pin" "$rev"
-test "$(gh api "$api/commits/main" --jq .sha)" = "$current"
-test "$(docker buildx imagetools inspect "$registry_tag" | awk '/^Digest:/ {print $2}')" = "$expected"
-check_workflow_ref "$pin" "$rev"
-if [[ $current != "$rev" ]]; then
-  # The sole parent was verified above. Also reject concurrent ref changes.
-  options=(--no-follow-tags --force-with-lease="refs/heads/main:$current")
-  if [[ ${CHECK_ONLY:-false} == true ]]; then options+=(--dry-run); fi
-  git push "${options[@]}" origin "$rev:refs/heads/main"
+check_heads "$main" "$dev"
+push=(--no-follow-tags --force-with-lease="refs/heads/main:$main" origin "$release:refs/heads/main")
+git push --dry-run "${push[@]}"
+# Reserve a numeric Docker tag only at final publication. Stable installs
+# themselves use the identical content-addressed index.
+tag="$image:$version"
+inspect_tag() {
+  docker buildx imagetools inspect "$tag" > "$tmp/tag" 2>"$tmp/error"
+}
+echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+if inspect_tag; then
+  test "$(awk '/^Digest:/ {print $2}' "$tmp/tag")" = "${ref#*@}" || {
+    echo "::error::Тег образа $tag уже занят другой сборкой."
+    exit 1
+  }
+else
+  grep -Eiq 'manifest unknown|404|not found' "$tmp/error" || { cat "$tmp/error" >&2; exit 1; }
+  if [[ ${CHECK_ONLY:-true} == false ]]; then
+    check_heads "$main" "$dev"
+    docker buildx imagetools create --prefer-index=false -t "$tag" "$ref"
+  fi
 fi
-if [[ ${CHECK_ONLY:-false} == true ]]; then
-  echo "Проверено без публикации — $version, $rev, $ref" | tee -a "$GITHUB_STEP_SUMMARY"
+if [[ ${CHECK_ONLY:-true} != false ]]; then
+  echo "Проверено без публикации — $version, $built, $ref" | tee -a "$GITHUB_STEP_SUMMARY"
   exit 0
 fi
-test "$(gh api "$api/commits/main" --jq .sha)" = "$rev"
-gh api "$api/contents/$config?ref=main" --jq .content | base64 -d | cmp "$tmp/config" -
-retire_workflow_refs "$base" || echo "::warning::Релиз опубликован. Проверьте временные ветки candidates/publish-*."
-echo "Pulsar $version доступен в основном канале Home Assistant. Проверен образ $ref" | tee -a "$GITHUB_STEP_SUMMARY"
+inspect_tag
+test "$(awk '/^Digest:/ {print $2}' "$tmp/tag")" = "${ref#*@}"
+check_heads "$main" "$dev"
+git push "${push[@]}"
+test "$(gh api "$api/commits/main" --jq .sha)" = "$release"
+gh api "$api/contents/pulsar/config.yaml?ref=main" --jq .content | base64 -d | cmp "$tmp/catalog/pulsar/config.yaml" -
+echo "Pulsar $version доступен в основном канале Home Assistant. Образ $ref" | tee -a "$GITHUB_STEP_SUMMARY"

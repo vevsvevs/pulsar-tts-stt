@@ -244,7 +244,7 @@ class Runtime:
         handle = None
         if cfg['conversation']:
             from conversation import program
-            handle = program(os.getenv('PULSAR_CHANNEL') == 'beta')
+            handle = program()
         info = information(cfg['tts'], recognizer, handle)
         refresh = ha_discovery.capabilities(info.data) != ha_discovery.capabilities(gateway.info.data)
         if refresh and self.token:

@@ -76,9 +76,13 @@ def configure(cfg, startup=False, supervisor_token=None):
         with contextlib.suppress(OSError, IndexError):
             text = Path('/usr/share/doc/pulsar-tts-stt/config.yaml').read_text()
             version = re.findall(r'(?m)^version: "([0-9.]+)"', text)[0]
-        revision = os.getenv('PULSAR_BUILD_REVISION', '')
-        if os.getenv('PULSAR_CHANNEL') == 'beta' and re.fullmatch('[a-f0-9]{40}', revision):
-            version += '  Beta  ' + revision[:8]
+        if os.getenv('PULSAR_CHANNEL') == 'dev':
+            version += '  Dev'
+            # The base image revision can predate the locally rebuilt code.
+            with contextlib.suppress(OSError, UnicodeError):
+                revision = Path('/app/.dev-revision').read_text(encoding='ascii').strip()
+                if re.fullmatch('[a-f0-9]{8,64}', revision):
+                    version += '  ' + revision[:8]
         elif os.getenv('PULSAR_DIAGNOSTIC_BUILD') == '1':
             version += '  диагностика'
         block('Pulsar', [version, f'{os.uname().machine}  потоков CPU {thread_limit()}', resources()])

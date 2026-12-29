@@ -1,5 +1,13 @@
-.git
-sdk
-sdk-output
-__pycache__
-**/__pycache__
+# Only the Home Assistant Dev overlay. The full CI build uses
+# pulsar/Dockerfile.dockerignore next to its own Dockerfile.
+**
+!config.yaml
+!runtime/*.py
+!runtime/gigaam_catalog.json
+!runtime/gigaedge_core.yaml
+!runtime/monitor.html
+!runtime/settings.html
+!lite/boot.py
+!lite/cpu_threads.py
+!lite/resampler.py
+!lite/output_mode.py

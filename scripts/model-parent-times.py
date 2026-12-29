@@ -1,6 +1,6 @@
 """Recover the /opt entry of each original COPY --link layer independently.
 
-The merged image only exposes the last timestamp. Older beta images had no
+The merged image only exposes the last timestamp. Older images had no
 label for these times, and a fresh implicit /opt changes the whole layer ID.
 """
 import json

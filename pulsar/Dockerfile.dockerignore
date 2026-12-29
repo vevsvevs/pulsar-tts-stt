@@ -23,7 +23,7 @@
 !tools/prepare.py
 !voices/alisa/SHA256SUMS
 !voices/alisa/user.txt
-!pulsar/config.yaml
+!pulsar/stable.yaml
 !pulsar/Dockerfile
 
 

@@ -94,7 +94,7 @@ async def run():
         info = Info.from_event(await c.read_event())
     label = os.environ["CHECK_MODEL"]
     key = gigaam.MODELS[label]
-    suffix = " Beta" if os.environ.get("PULSAR_CHANNEL") == "beta" else ""
+    suffix = " Dev" if os.environ.get("PULSAR_CHANNEL") == "dev" else ""
     assert info.tts[0].name == "Pulsar TTS" + suffix
     assert len(info.asr) == 1 and info.asr[0].name == "Pulsar STT" + suffix, info
     (model,) = info.asr[0].models

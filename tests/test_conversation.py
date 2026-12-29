@@ -1,8 +1,9 @@
 """Protocol compatibility of the future native backend, with no HA actions."""
 
 import asyncio
+import os
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from conversation import Reply, handler_factory, program
 from gateway import information
@@ -23,9 +24,12 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         result = Handled.from_event(handler.write_event.await_args.args[0])
         self.assertTrue(result.continue_conversation)
         self.assertEqual(result.text, 'Какую комнату?')
-        info = Info.from_event(information(False, None, program(beta=True)))
-        self.assertEqual(info.handle[0].name, 'Pulsar Conversation Beta')
-        self.assertTrue(info.handle[0].supports_home_control)
+        for channel, suffix in (('stable', ''), ('dev', ' Dev')):
+            with self.subTest(channel=channel), patch.dict(os.environ, PULSAR_CHANNEL=channel):
+                info = Info.from_event(information(True, None, program()))
+                self.assertEqual(info.tts[0].name, 'Pulsar TTS' + suffix)
+                self.assertEqual(info.handle[0].name, 'Pulsar Conversation' + suffix)
+                self.assertTrue(info.handle[0].supports_home_control)
         self.assertFalse(Info.from_event(information(False, None)).handle)
 
     async def test_disabled_language_and_failed_backend(self):

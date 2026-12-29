@@ -216,7 +216,7 @@ if os.getenv("SCAN_UPSTREAM", "true") == "true" and inventory.exists() and scope
     reports.append("- Debian: проверены кандидаты apt на AMD64 и ARM64")
 Path("export-plan.json").write_text(json.dumps(generations)+"\n")
 
-cfg = Path("pulsar/config.yaml")
+cfg = Path("config.yaml")
 pending = Path("pulsar/next.md")
 draft = pending.read_text().strip() if pending.is_file() else ""
 changed = bool(changes or draft) or os.getenv("FORCE_PATCH") == "true"
@@ -225,7 +225,7 @@ if changed:
     if bundle["normalizer"] != pins["normalizer"] or any(x.startswith("Alisa ") for x in changes):
         pins["previous"] = bundle
     root.write_text(json.dumps(pins, indent=2) + "\n")
-    log = Path("pulsar/CHANGELOG.md")
+    log = Path("CHANGELOG.md")
     if changes or draft:
         reports.append("\n### Изменения в сборке\n")
         if draft:
@@ -239,7 +239,7 @@ if changed:
     cfg.write_text(cfg.read_text().replace(f'version: "{version}"', f'version: "{new}"'))
     log.write_text(changelog(log.read_text(), new, changes,
                              stable=os.getenv("PREVIOUS_VERSION"), pending=draft))
-    readme = Path("README.md")
+    readme = Path("pulsar/repository.md")
     readme.write_text(re.sub(r"(ghcr.io/vevsvevs/pulsar-tts-stt:)[0-9]+[.][0-9]+[.][0-9]+",
                              lambda match: match[1] + new, readme.read_text()))
     reports.append(

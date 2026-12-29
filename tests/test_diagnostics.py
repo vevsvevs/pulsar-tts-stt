@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import io
+import os
 import struct
 import unittest
 from types import SimpleNamespace
@@ -26,6 +27,23 @@ class Diagnostics(unittest.IsolatedAsyncioTestCase):
         self.enterContext(contextlib.redirect_stdout(self.log))
         self.addCleanup(diag.configure, {})
         diag.configure({})
+
+    def test_local_dev_fingerprint(self):
+        for channel, revision, expected in [
+            ('dev', 'abcd1234' * 8 + '\n', '1.1.3  Dev  abcd1234'),
+            ('dev', FileNotFoundError(), '1.1.3  Dev'),
+            ('dev', SECRET, '1.1.3  Dev'),
+            ('stable', 'abcd1234' * 8, '1.1.3'),
+        ]:
+            with (self.subTest(channel=channel, revision=revision),
+                  patch.dict(os.environ, PULSAR_CHANNEL=channel,
+                             PULSAR_BUILD_REVISION='f' * 40, PULSAR_DIAGNOSTIC_BUILD='0'),
+                  patch.object(diag.Path, 'read_text', side_effect=['version: "1.1.3"', revision]),
+                  patch.object(diag, 'resources', return_value=''),
+                  patch.object(diag, 'thread_limit', return_value=2),
+                  patch.object(diag, 'block') as block):
+                diag.configure({}, startup=True)
+                self.assertEqual(block.call_args_list[0].args[1][0], expected)
 
     async def test_short_reads_and_timeouts(self):
         for stage, header, count, limit in [

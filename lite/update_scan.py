@@ -75,7 +75,7 @@ def changelog(body, version, changes, *, stable=None, pending=""):
         if section and section not in notes:
             notes.append(section)
     lines = "\n\n".join(notes).splitlines()
-    # A beta can be updated repeatedly before it reaches main. Only collapse
+    # A Dev build can be updated repeatedly before it reaches main. Only collapse
     # exact machine-generated chains, preserving any manually written detail.
     component = re.compile(r"- (.+) — (\S+) → (\S+)")
     for item in changes:

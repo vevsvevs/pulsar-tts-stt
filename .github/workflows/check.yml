@@ -1,0 +1,20 @@
+name: Check Dev
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Check both catalogs and simulate the release pipeline
+        run: |
+          bash scripts/stable-config.sh > pulsar/stable.yaml
+          bash scripts/test-source.sh

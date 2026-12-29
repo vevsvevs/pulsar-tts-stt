@@ -57,7 +57,7 @@ async def describe(client: AsyncTcpClient, reference: bool, timeout: float) -> N
     (program,) = programs
     expected_name = os.getenv("EXPECTED_TTS", "piper")
     require(program.name == expected_name and program.installed, f"Движок: {program.name}")
-    if expected_name in ("Pulsar TTS", "Pulsar TTS Beta"):
+    if expected_name in ("Pulsar TTS", "Pulsar TTS Dev"):
         require(program.voices[0].description == "Alisa", "Неверное имя голоса")
     require(program.supports_synthesize_streaming, "Piper не объявил потоковый синтез")
     voices = [voice for voice in program.voices if voice.name == VOICE]

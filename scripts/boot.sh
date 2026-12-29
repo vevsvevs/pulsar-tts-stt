@@ -3,7 +3,11 @@ set -euo pipefail
 image=$1
 channel=${2:-stable}
 name="Pulsar TTS"
-if [[ $channel == beta ]]; then name+=" Beta"; fi
+case $channel in
+  stable) ;;
+  dev) name+=" Dev" ;;
+  *) echo "Unknown app channel: $channel" >&2; exit 1 ;;
+esac
 state=$(mktemp -d)
 chmod 755 "$state"
 echo '{"threads":1}' >"$state/options.json"
