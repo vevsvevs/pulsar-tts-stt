@@ -66,9 +66,10 @@ class SpeechBridge(Bridge):
 
 
 class Engine:
-    def __init__(self, model, threads, label, prepared=False):
+    def __init__(self, model, threads, label, prepared=False, *, segmented=False):
         self.voice, self.speaker = VOICES[label]
         self.prepared = prepared
+        self.segmented = segmented
         self.threads = int(threads)
         args = ("--acoustic", model, threads) if prepared else (model, threads)
         self.bridge = SpeechBridge("/usr/local/bin/pulsar-gigaedge-tts", args, 24000)
@@ -81,20 +82,23 @@ class Engine:
     async def pcm(self, data, send, speaker=None):
         if len(data) > MAX_TEXT:
             raise ValueError("Text too long")
-        if not data.strip():
+        if not data.strip() or not any(c.isalnum() for c in data.decode('utf-8')):
             return
         async with self.bridge.lock:
             stage, total, begin = "open", 0, time.monotonic()
             try:
                 await self.bridge.open()
                 stage = "segment"
-                utterances = [data]
+                # The native SDK uses +vowel for an explicit stress. Convert
+                # only this representation, including in the full SDK path.
+                from experiment_frontend import sdk_spelling
+                marked = sdk_spelling(data.decode('utf-8'))
+                utterances = [marked.encode('utf-8')]
                 if self.prepared:
-                    from experiment_frontend import sdk_spelling
                     # Split on sentence boundaries before encoding, without
                     # replaying the complete fallback text in streaming mode.
                     utterances = []
-                    for sentence in re.split(r"(?<=[.!?…])\s+", sdk_spelling(data.decode('utf-8'))):
+                    for sentence in re.split(r"(?<=[.!?…])\s+", marked):
                         # A streamed punctuation-only sentence (e.g. an ellipsis)
                         # has no VITS words. Let the following sentence continue.
                         if not any(char.isalnum() for char in sentence):
@@ -111,8 +115,14 @@ class Engine:
                             utterances.append(part.encode())
                 if not utterances:
                     return
+                # The output writer owns one accumulator per audio stream,
+                # including segmented requests. No text crosses in statistics.
+                stats = getattr(getattr(send, '__self__', None), '_pulsar_audio', None)
                 async with asyncio.timeout(240):
                     for utterance in utterances:
+                        started = time.monotonic()
+                        before_segment = total
+                        sending = 0.
                         stage = "send"
                         await self.bridge.send(struct.pack("<II", len(utterance), self.speaker if speaker is None else speaker) + utterance)
                         while True:
@@ -128,8 +138,23 @@ class Engine:
                             stage = "payload"
                             pcm = await self.bridge.read_exact(n)
                             stage = "output"
+                            before = time.monotonic()
                             await send(AudioChunk(rate=24000, width=2, channels=1, audio=pcm).event())
+                            sending += time.monotonic() - before
                             total += n
+                        if isinstance(stats, dict):
+                            seconds = time.monotonic() - started - sending
+                            duration = (total - before_segment) / 48000
+                            stats['segments'] += 1
+                            stats['synth'] += seconds
+                            rtf = seconds / duration if duration else 0
+                            if rtf > stats['slowest']:
+                                stats['slowest'], stats['slowest_id'] = rtf, stats['segments']
+                            letters = sum(c.isalpha() for c in utterance.decode('utf-8'))
+                            ratio = duration / max(1.8, .25 * letters)
+                            if ratio > stats['stretch']:
+                                stats['stretch'], stats['stretch_id'] = ratio, stats['segments']
+                                stats['raw_seconds'] = duration
                 if not total:
                     raise SynthesisFailure("NO_AUDIO")
             except BaseException as exc:
@@ -192,8 +217,8 @@ def handler_factory(engine):
                     self.total += len(text.encode("utf-8"))
                     if self.total > MAX_TEXT:
                         return await self.fail("text_too_long")
-                    if engine.prepared:
-                        # One complete, already-prepared segment from gateway.
+                    if engine.prepared or getattr(engine, 'segmented', False):
+                        # One complete segment from the gateway.
                         # Do not wait for punctuation which a normalizer may remove.
                         await engine.pcm(text.encode('utf-8'), self.write_event, self.speaker)
                         return True
@@ -224,10 +249,23 @@ def handler_factory(engine):
     return Handler
 
 
-async def serve(socket, model, threads, label, prepared=False):
-    engine = Engine(model, threads, label, prepared=prepared)
+async def serve(socket, model, threads, label, prepared=False, *, segmented=False, started=None, fallback=None):
+    engine = Engine(model, threads, label, prepared=prepared, segmented=segmented)
     try:
-        await engine.bridge.open()
+        try:
+            if started is not None:
+                engine.bridge.process = started
+                await engine.bridge.handshake()
+            else:
+                await engine.bridge.open()
+        except Exception as exc:
+            await engine.bridge.close()
+            if fallback is None or fallback == model:
+                raise
+            # No request has been accepted yet. A rejected cache is safe to retry.
+            LOG.warning("GigaEdge TTS · кэш отклонён (%s), загружаю штатные графы", classify(exc))
+            engine = Engine(fallback, threads, label, prepared=prepared, segmented=segmented)
+            await engine.bridge.open()
     except Exception as exc:
         LOG.error("GigaEdge TTS · этап=open · код=%s · потоков=%d", classify(exc), engine.threads)
         raise SystemExit(StartupReported.exit_code) from None
@@ -235,4 +273,3 @@ async def serve(socket, model, threads, label, prepared=False):
         await AsyncServer.from_uri("unix://" + socket).run(handler_factory(engine))
     finally:
         await engine.bridge.close()
-

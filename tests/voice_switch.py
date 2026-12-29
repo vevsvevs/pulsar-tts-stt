@@ -20,14 +20,25 @@ def snapshot():
         return json.load(r)
 
 
-def status():
-    return next(x for x in snapshot()['components'] if x['name'] == 'tts')
+def model(data, family):
+    tts = next(x for x in data['components'] if x['name'] == 'tts')
+    return next(m for m in tts['models'] if m['model_family'] == family)
 
 
 def frontend(data):
     row = next(x for x in data['components'] if x['name'] == 'frontend')
+    assert row['shared'] and row['profile'] == 'gigaedge', row
     assert row['pid'] and live(row['pid']), row
-    assert row['rss_bytes'] > 0 and row['pss_bytes'] > 0, row
+    giga = model(data, 'GigaEdge')
+    if giga['pid'] is None:
+        assert row['rss_bytes'] > 0 and row['pss_bytes'] > 0, row
+        assert row['consumers'] == ['Alisa'], row
+    else:
+        assert row['pid'] == giga['pid'] and row.get('memory_accounted_in') == 'GigaEdge', row
+        assert row['rss_bytes'] is None and row['pss_bytes'] is None, row
+        assert giga['rss_bytes'] > 0 and giga['pss_bytes'] > 0, giga
+        expected = {'GigaEdge', 'Alisa'} if model(data, 'Alisa')['pid'] else {'GigaEdge'}
+        assert set(row['consumers']) == expected, row
     assert row['idle_seconds'] == 0 and row['unload_in'] is None, row
     return row
 
@@ -78,7 +89,7 @@ async def request(c, voice, rate, stream=False):
     if stream:
         assert stopped and (await c.read_event()).type == 'synthesize-stopped'
     assert starts == 1 and len(output) > rate and any(output)
-    row = status()
+    row = model(snapshot(), 'Alisa' if voice == ALISA else 'GigaEdge')
     assert row['pid'] and row['rss_bytes'] > 0 and row['weights_bytes'] > 0
     return row, output
 
@@ -86,13 +97,14 @@ async def main():
     async with AsyncTcpClient('127.0.0.1',10200) as c:
         a, a_audio = await request(c, ALISA, 22050)
         shared = frontend(snapshot())['pid']
+        native = child_pids(shared)
+        assert native
         levels("Alisa", a_audio)
         f, f_audio = await request(c, FEMALE, 24000)
         assert frontend(snapshot())['pid'] == shared
         levels('GigaEdge female', f_audio)
         assert f['pid'] != a['pid'] and live(a['pid'])
-        native = child_pids(f['pid'])
-        assert native
+        assert shared == f['pid'] and native == child_pids(shared)
         m, m_audio = await request(c, MALE, 24000, stream=True)
         assert frontend(snapshot())['pid'] == shared
         levels('GigaEdge male', m_audio)
@@ -106,8 +118,9 @@ async def main():
             assert native == child_pids(f['pid'])
             assert frontend(snapshot())['pid'] == shared
         print('Switched Alisa -> GigaEdge female -> male -> Alisa:', a['pid'],f['pid'],m['pid'],a2['pid'])
-        row = frontend(snapshot())
-        print('SHARED_FRONTEND_SWITCH_OK', shared, 'PSS', row['pss_bytes'], 'RSS', row['rss_bytes'], flush=True)
+        row = model(snapshot(), 'GigaEdge')
+        print('SHARED_FRONTEND_SWITCH_OK', shared, 'combined PSS', row['pss_bytes'],
+              'combined RSS', row['rss_bytes'], flush=True)
 
 async def timed():
     # Real independent 1-minute timers. Repeated cycles check that all worker
@@ -119,26 +132,40 @@ async def timed():
             await asyncio.sleep(1)
         raise TimeoutError('Worker or SDK child still alive')
     previous_shared = None
-    for cycle in range(2):
+    # Change the order so each family gets to keep the SDK after the other
+    # family times out. Both must release it at the end of each cycle.
+    for cycle, (first, last) in enumerate(((ALISA, FEMALE), (FEMALE, ALISA))):
         async with AsyncTcpClient('127.0.0.1',10200) as c:
-            a, _ = await request(c, ALISA, 22050)
+            def rate(voice):
+                return 22050 if voice == ALISA else 24000
+
+            early, _ = await request(c, first, rate(first))
             shared = frontend(snapshot())['pid']
             assert shared != previous_shared, 'frontend must restart after complete unload'
             previous_shared = shared
-            shared_native = child_pids(shared)
-            assert shared_native, 'mixed profile must use the native text child'
-            g, _ = await request(c, FEMALE, 24000)
-            assert frontend(snapshot())['pid'] == shared
-            native = child_pids(g['pid'])
-            assert native and live(a['pid'])
+            native = child_pids(shared)
+            assert native, 'shared frontend must have a native SDK child'
+            late, _ = await request(c, last, rate(last))
+            assert frontend(snapshot())['pid'] == shared and child_pids(shared) == native
             await asyncio.sleep(30)
-            a2, _ = await request(c, ALISA, 22050)
-            assert a2['pid'] == a['pid']
-            await gone(g['pid'], native)
-            assert live(a['pid']), 'GigaEdge timer must not unload Alisa'
-            assert frontend(snapshot())['pid'] == shared
-            await gone(a['pid'])
-            await gone(shared, shared_native)
+            refreshed, _ = await request(c, last, rate(last))
+            assert refreshed['pid'] == late['pid']
+            # The GigaEdge process stays alive as long as Alisa needs the SDK.
+            # Its idle timeout detaches only the acoustic model in that case.
+            for _ in range(50):
+                data = snapshot()
+                if model(data, early['model_family'])['pid'] is None:
+                    break
+                await asyncio.sleep(1)
+            else:
+                raise TimeoutError('First voice failed to expire')
+            assert model(data, late['model_family'])['pid'] == late['pid']
+            assert frontend(data)['pid'] == shared and child_pids(shared) == native
+            if first == ALISA:
+                await gone(early['pid'])
+            else:
+                await gone(late['pid'])
+            await gone(shared, native)
         data = snapshot()
         tts = next(x for x in data['components'] if x['name'] == 'tts')
         assert all(m['pid'] is None for m in tts['models']), tts

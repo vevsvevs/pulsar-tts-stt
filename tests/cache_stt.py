@@ -180,22 +180,23 @@ with tempfile.TemporaryDirectory() as work:
         store.migrate_bundled()
         store.migrate_bundled()
         assert user.read_text() == 'keep' and not list(legacy.rglob('*.tar.gz'))
-        assert {p.relative_to(edge).as_posix() for p in edge.rglob('*') if p.is_file()} == set(text)
+        # Text profiles and voices must work without any files under /data.
+        assert not any((edge/n).is_file() for n in acoustic)
         for label in settings.VOICES:
-            assert list(store.groups(dict(settings.DEFAULTS, tts_model=label))) == []
-        store.cleanup(dict(cfg, keep_models=False, frontend_normalizer='gigaedge'))
-        assert {p.relative_to(edge).as_posix() for p in edge.rglob('*') if p.is_file()} == set(text)
+            for profile in settings.FRONTEND_PROFILES:
+                active = dict(settings.DEFAULTS, tts_model=label, frontend_profile=profile)
+                assert store.plan(active, settings.DEFAULTS) == ([], [], {})
+        get.assert_not_called()
         english = edge / 'model/text/ru/english.dict'
         english.parent.mkdir(parents=True, exist_ok=True)
         english.write_bytes(b'dict')
         ru_file = store.ru.CACHE / 'small' / next(iter(store.ru.FILES))
         ru_file.parent.mkdir(parents=True, exist_ok=True)
         ru_file.write_bytes(b'accent')
-        active = dict(cfg, stt=False, frontend_foreign='gigaedge', frontend_accent='ruaccent')
-        store.cleanup(dict(active, keep_models=False))
-        assert english.exists() and ru_file.exists()
-        store.cleanup(dict(active, tts=False, keep_models=True))
-        assert english.exists() and ru_file.exists()
-        store.cleanup(dict(active, tts=False, keep_models=False, frontend_unload_with_tts=False))
-        assert not english.exists() and not ru_file.exists() and store.cache_size() == 0
+        for profile in settings.FRONTEND_PROFILES:
+            active = dict(cfg, stt=False, frontend_profile=profile, keep_models=False)
+            store.cleanup(active)
+            assert not english.exists() and not ru_file.exists() and store.cache_size() == 0
+            assert store.plan(active, cfg) == ([], [], {})
+        get.assert_not_called()
 print('Multi-model cache and shared files OK')

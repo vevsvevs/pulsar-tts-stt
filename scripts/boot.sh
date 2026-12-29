@@ -22,7 +22,15 @@ else: raise TimeoutError()'
   docker exec "$cid" python -c 'import urllib.request,json; data=json.load(urllib.request.urlopen("http://127.0.0.1:8099/api/status",timeout=5)); assert data["components"] and "auxiliary" not in data'
   docker exec "$cid" python /tests/smoke.py --timeout 60
   docker exec "$cid" python /tests/voice_switch.py
-  docker exec "$cid" python -c 'import model_store as s; assert s.cache_size() == 0'
+  # A clean offline start stores only generated ONNX graphs and their indices.
+  docker exec "$cid" python -c '
+import model_store as s
+root = s.graph_cache.ROOT
+for family in ("alisa", "gigaedge"):
+    assert (root / family / "index.json").is_file(), family
+size = sum(p.stat().st_size for p in root.rglob("*")
+           if p.is_file() and not p.is_symlink() and not p.name.startswith("."))
+assert 0 < size == s.cache_size(), (size, s.cache_size())'
   docker exec "$cid" test ! -e /data/gigaedge/tts
   docker exec "$cid" test ! -e /data/ruaccent
   docker exec "$cid" test ! -e /data/assets-v1/sources/mitrokun.tar.gz

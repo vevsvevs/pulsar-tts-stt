@@ -21,6 +21,14 @@ FROM python AS edge
 COPY runtime/gigaedge_models.json runtime/gigaedge_models.py lite/bake_edge.py /tools/
 RUN python /tools/bake_edge.py && find /opt/gigaedge -exec touch -d @0 {} +
 
+FROM python AS giga-text
+COPY runtime/gigaedge_models.json runtime/gigaedge_models.py runtime/frontend_contract.py lite/bake_text.py /tools/
+RUN python /tools/bake_text.py gigaedge && mkdir -p /bundle/opt && mv /opt/gigaedge /bundle/opt/ && find /bundle -exec touch -d @0 {} +
+
+FROM python AS ru-text
+COPY runtime/ruaccent_models.json runtime/ruaccent_models.py runtime/gigaedge_models.py lite/bake_text.py /tools/
+RUN python /tools/bake_text.py ruaccent && mkdir -p /bundle/opt && mv /opt/ruaccent /bundle/opt/ && find /bundle -exec touch -d @0 {} +
+
 FROM python AS builder
 ARG TARGETARCH
 WORKDIR /src
@@ -62,7 +70,8 @@ FROM $STRESS_SOURCE AS stress-src
 FROM python AS edge-layer
 ARG EDGE_PARENT_TIME
 RUN --network=none --mount=from=edge-src,source=/opt/gigaedge,target=/model \
-    mkdir -p /bundle/opt && cp -a /model /bundle/opt/gigaedge && touch -d "@$EDGE_PARENT_TIME" /bundle/opt
+    mkdir -p /bundle/opt && cp -a /model /bundle/opt/gigaedge && \
+    rm -rf /bundle/opt/gigaedge/tts/model/text && find /bundle/opt/gigaedge -exec touch -d @0 {} + && touch -d "@$EDGE_PARENT_TIME" /bundle/opt
 FROM python AS stress-layer
 ARG STRESS_PARENT_TIME
 RUN --network=none --mount=from=stress-src,source=/opt/stress,target=/model \
@@ -72,6 +81,8 @@ FROM python
 COPY --from=alisa-src --link /voice/ /voice/
 COPY --from=edge-layer --link /bundle/ /
 COPY --from=stress-layer --link /bundle/ /
+COPY --from=giga-text --link /bundle/ /
+COPY --from=ru-text --link /bundle/ /
 COPY --from=alisa-src --link /usr/share/doc/pulsar-tts-stt/alisa/ /usr/share/doc/pulsar-tts-stt/alisa/
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app:/opt/stress OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2 HOME=/tmp
 WORKDIR /usr/share/doc/pulsar-tts-stt
@@ -80,12 +91,21 @@ COPY lite/fix_ipa.py lite/
 RUN --network=none python lite/fix_ipa.py && python -W error::SyntaxWarning -c "import eng_to_ipa"
 ARG APT_FINGERPRINT
 RUN echo "$APT_FINGERPRINT" >/dev/null && apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends libcurl4 libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/* && dpkg-query -W -f='${binary:Package}\t${source:Package}\t${source:Version}\n' > debian-sources.tsv
+# Keep the compute libraries reusable across bridge/runtime-only changes.
+COPY --link build/gigaedge/llm/ /usr/local/lib/pulsar-llm/
+RUN --network=none cd /usr/local/lib/pulsar-llm && sha256sum -c SHA256SUMS
 COPY build/gigaedge/pulsar-gigaedge-tts build/gigaedge/pulsar-gigaedge-conversation /usr/local/bin/
 COPY build/gigaedge/licenses/ /usr/share/doc/pulsar-tts-stt/licenses/gigaedge/
 COPY build/gigaedge/SHA256SUMS /usr/share/doc/pulsar-tts-stt/gigaedge-SHA256SUMS
-RUN --network=none cd /usr/local/bin && sha256sum -c /usr/share/doc/pulsar-tts-stt/gigaedge-SHA256SUMS && \
+RUN --network=none set -eu; notices=/usr/share/doc/pulsar-tts-stt/licenses/gigaedge/share; \
+    test -s "$notices/llama.cpp/LICENSE"; \
+    if [ "$(uname -m)" = aarch64 ]; then \
+        test -s "$notices/kleidiai/LICENSE-Apache-2.0.txt"; \
+        test -s "$notices/kleidiai/LICENSE-BSD-3-Clause.txt"; \
+    fi; \
+    cd /usr/local/bin && sha256sum -c /usr/share/doc/pulsar-tts-stt/gigaedge-SHA256SUMS && \
     for name in pulsar-gigaedge-tts pulsar-gigaedge-conversation; do \
-       ldd "$name" | tee /tmp/gigaedge-ldd; ! grep -F "not found" /tmp/gigaedge-ldd; \
+       ldd "$name" | tee /tmp/gigaedge-ldd; if grep -F "not found" /tmp/gigaedge-ldd; then exit 1; fi; \
     done && rm /tmp/gigaedge-ldd
 COPY LICENSE THIRD_PARTY_NOTICES pulsar/Dockerfile ./
 COPY lite/ lite/
@@ -98,7 +118,8 @@ COPY tools/prepare.py /tools/prepare.py
 COPY voices/alisa/manifest.json voices/alisa/SHA256SUMS voices/alisa/user.txt /voices/alisa/
 RUN --network=none --mount=type=bind,source=build/sources/mitrokun.tar.gz,target=/tmp/mitrokun.tar.gz \
     PYTHONPATH=/tools python /usr/share/doc/pulsar-tts-stt/lite/install_language.py
-RUN --network=none python lite/index_yo.py
+RUN --mount=type=bind,source=build/sources/mitrokun.tar.gz,target=/tmp/mitrokun.tar.gz \
+    python lite/install_profiles.py --current /tmp/mitrokun.tar.gz
 WORKDIR /app
 COPY runtime/*.py runtime/gigaedge_models.json runtime/ruaccent_models.json runtime/gigaam_catalog.json runtime/gigaedge_core.yaml voices/alisa/manifest.json ./
 COPY lite/boot.py lite/cpu_threads.py lite/resampler.py lite/output_mode.py ./
@@ -109,7 +130,7 @@ RUN --network=none python /usr/share/doc/pulsar-tts-stt/lite/check_resampler.py 
       python -P -c 'import runpy; runpy.run_path("/usr/share/doc/pulsar-tts-stt/lite/check_output.py")' "$mode" || exit 1; \
     done
 RUN --network=none python -c "import importlib.util, silero_stress as s; assert importlib.util.find_spec('torch') is None; assert importlib.util.find_spec('nvidia') is None; assert s.load_accentor()('Домой.')"
-RUN --network=none python -c "import gigaedge_models as e; assert e.check(e.BUNDLED, e.resources('tts', acoustic_only=True)[2])"
+RUN --network=none python -c "import gigaedge_models as e,ruaccent_models as r,json; assert e.check(e.BUNDLED,e.spec('tts')[2]); assert e.check(r.prepare(), r.validate(json.loads(r.LOCK.read_text()))[1])"
 ARG ALISA_KEY
 ARG EDGE_KEY
 ARG STRESS_KEY
@@ -119,6 +140,7 @@ LABEL io.pulsar.edge.parent-time="$EDGE_PARENT_TIME" io.pulsar.stress.parent-tim
 LABEL io.pulsar.alisa="$ALISA_KEY" io.pulsar.edge="$EDGE_KEY" io.pulsar.stress="$STRESS_KEY"
 ARG VERSION
 ARG REVISION
+ENV PULSAR_BUILD_REVISION="${REVISION}"
 ARG HASS_ARCH=amd64
 ARG TARGETARCH
 RUN case "$TARGETARCH/$HASS_ARCH" in amd64/amd64|arm64/aarch64) true ;; *) exit 1 ;; esac

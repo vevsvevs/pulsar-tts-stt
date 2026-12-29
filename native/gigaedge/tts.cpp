@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <malloc.h>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -43,6 +44,13 @@ void WriteU32(uint32_t value) {
   if (fwrite(buffer,1,4,protocol)!=4) throw std::runtime_error("output closed");
 }
 void Finish(uint32_t status) { WriteU32(status); if (fflush(protocol)) throw std::runtime_error("output closed"); }
+void WriteText(const std::string& output) {
+  if (output.size()>262144) throw std::runtime_error("oversized normalized text");
+  WriteU32(static_cast<uint32_t>(output.size()));
+  if (!output.empty() && fwrite(output.data(),1,output.size(),protocol)!=output.size())
+    throw std::runtime_error("output closed");
+  if (fflush(protocol)) throw std::runtime_error("output closed");
+}
 bool ReadU32(uint32_t& value) {
   unsigned char buffer[4];
   auto n=fread(buffer,1,4,stdin);
@@ -103,11 +111,7 @@ int RunTextFrontend(const std::filesystem::path& directory, const std::string& s
       else if (input[0]=='S') output = frontend.Stressed(std::string_view(input).substr(1));
       else if (input[0]=='F') output = frontend.Foreign(std::string_view(input).substr(1));
       else throw std::runtime_error("bad text stage");
-      if (output.size() > 262144) throw std::runtime_error("oversized normalized text");
-      WriteU32(static_cast<uint32_t>(output.size()));
-      if (!output.empty() && fwrite(output.data(), 1, output.size(), protocol) != output.size())
-        throw std::runtime_error("output closed");
-      if (fflush(protocol)) throw std::runtime_error("output closed");
+      WriteText(output);
     } catch (const std::exception&) {
       Finish(kError);
       return 1;
@@ -138,22 +142,33 @@ int main(int argc,char** argv) {
       return RunTextFrontend(argv[2], stages, argc==5 ? thread_count(argv[4]) : 1);
     }
     const bool acoustic_only=argc==4 && std::string(argv[1])=="--acoustic";
-    if(argc!=3 && !acoustic_only) throw std::runtime_error("usage: bridge model-directory threads");
+    const bool shared=(argc==4 || argc==5) && std::string(argv[1])=="--shared";
+    if(argc!=3 && !acoustic_only && !shared) throw std::runtime_error("usage: bridge model-directory threads");
     startup=kConfig;
-    int threads=std::stoi(argv[acoustic_only?3:2]); if(threads<1 || threads>16) throw std::runtime_error("invalid thread count");
-    auto root=std::filesystem::canonical(argv[acoustic_only?2:1]);
+    const int threads=thread_count(argv[acoustic_only || shared ? 3 : 2]);
+    auto root=std::filesystem::canonical(argv[acoustic_only || shared ? 2 : 1]);
     auto params=giga_edge::ParseConfig<giga_edge::VitsTtsInterpreterParams>(Params(root,threads));
     auto reader=giga_edge::CreateDataReader(root.string());
     startup=kVoice;
     const auto config=giga_edge::vits::ReadVoiceConfig(reader,params.acoustic.models_path+"/voice.json");
     if(config.sample_rate!=24000 || !params.voices.count("voice_1") || !params.voices.count("voice_2")) throw std::runtime_error("unexpected voice package");
     startup=kModel;
-    giga_edge::VitsTtsInterpreter tts;
     // The VITS submodels run sequentially. Give them one intra-op pool for
     // this worker instead of a separate set of runnable threads per session.
+    // The pool must outlive the interpreter and every attached session.
     std::map<std::string, giga_edge::EnvironmentPtr> pools;
+    giga_edge::VitsTtsInterpreter tts;
     std::unique_ptr<giga_edge::vits::AcousticModel> acoustic;
-    if(acoustic_only) {
+    if(shared) {
+      // The first Ort::Env fixes the global pool for the entire process.
+      // Create it before the text model opens its own per-session pool.
+      // Keep the environment (no weights) alive across acoustic unloads.
+      pools.emplace("pulsar_vits",
+                    std::make_shared<giga_edge::OnnxEnvironment>(giga_edge::OnnxEnvironmentParams{threads,1}));
+      params.stress.pulsar_threads=argc==5 ? thread_count(argv[4]) : 1;
+      if(!tts.PulsarOpenText(params,reader,nullptr) || tts.IsReady())
+        throw std::runtime_error("VITS text load failed");
+    } else if(acoustic_only) {
       params.acoustic.onnx_environment="pulsar_vits";
       pools.emplace(params.acoustic.onnx_environment,
                     std::make_shared<giga_edge::OnnxEnvironment>(giga_edge::OnnxEnvironmentParams{threads,1}));
@@ -163,8 +178,41 @@ int main(int argc,char** argv) {
     Finish(static_cast<uint32_t>(config.sample_rate));
     uint32_t size=0, voice=0;
     while(ReadU32(size)) {
-      if(size>kMaxTextBytes || !ReadU32(voice) || voice<1 || voice>2) throw std::runtime_error("invalid request");
+      if(size>kMaxTextBytes || !ReadU32(voice) || (shared ? voice>4 : (voice<1 || voice>2)))
+        throw std::runtime_error("invalid request");
       std::string text(size,'\0'); if(fread(text.data(),1,size,stdin)!=size) throw std::runtime_error("truncated text");
+      // The private parent sends commands between requests, never in the
+      // middle of PCM. Only ids 1 and 2 can originate from a voice request.
+      if(shared && voice==0) {
+        startup=kSymbols;
+        auto output=tts.PulsarText(text);
+        startup=0;
+        WriteText(output);
+        continue;
+      }
+      if(shared && voice==3) {
+        startup=kModel;
+        if(!tts.IsReady()) {
+          if(!text.empty() && (text.find('\0')!=std::string::npos || !std::filesystem::path(text).is_absolute()))
+            throw std::runtime_error("invalid acoustic path");
+          auto folder=text.empty() ? root : std::filesystem::canonical(text);
+          auto selected=giga_edge::ParseConfig<giga_edge::VitsTtsInterpreterParams>(Params(folder,threads));
+          selected.acoustic.onnx_environment="pulsar_vits";
+          tts.PulsarAttach(selected.acoustic,giga_edge::CreateDataReader(folder.string()),&pools);
+        }
+        startup=0;
+        Finish(0);
+        continue;
+      }
+      if(shared && voice==4) {
+        startup=kReset;
+        if(size) throw std::runtime_error("invalid detach");
+        tts.PulsarDetach();
+        malloc_trim(0);
+        startup=0;
+        Finish(0);
+        continue;
+      }
       TtsFailure stage=kSymbols;
       try {
         pulsar::SpeechDynamics dynamics(voice);
@@ -201,7 +249,10 @@ int main(int argc,char** argv) {
     return 0;
   } catch(const std::bad_alloc&) {
     if(startup) Finish(kMemory);
-  } catch(const std::exception&) {
+  } catch(const std::exception& error) {
+    const char* report=std::getenv("PULSAR_LAB_MODEL_ERROR");
+    if(startup==kModel && report && std::string(report)=="1")
+      std::cerr << "PULSAR_LAB_MODEL_ERROR " << error.what() << std::endl;
     if(startup) Finish(startup);
   }
   return 1;

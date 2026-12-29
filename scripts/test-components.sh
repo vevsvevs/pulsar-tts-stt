@@ -2,7 +2,7 @@
 set -euo pipefail
 image=$1
 state=$(mktemp -d)
-cleanup(){ if [[ -n ${cid:-} ]]; then docker logs "$cid"; docker rm -f "$cid"; fi; rm -rf "$state"; }
+cleanup(){ if [[ -n ${cid:-} ]]; then docker logs "$cid"; docker rm -f "$cid"; fi; rm -rf -- "$state" 2>/dev/null || sudo -n rm -rf -- "$state"; }
 trap cleanup EXIT
 # A saved legacy option cannot disable the dashboard.
 printf '{"tts":false,"stt":false,"conversation":true,"webui":false}\n' > "$state/options.json"
@@ -35,8 +35,7 @@ docker stop -t 10 "$cid" >/dev/null
 test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
 docker rm "$cid"
 cid=
-# Existing verified Alisa cache, no network; idle frees the entire model worker.
-cp -r assets "$state/assets-v1"
+# Use the bundled voice offline and verify that idle frees the entire model worker.
 printf '{"tts":true,"tts_idle":1,"stt":false}\n' > "$state/options.json"
 cid=$(docker run -d --network none -v "$state:/data" -v "$PWD/tests:/tests:ro" "$image")
 docker exec "$cid" python -c '
@@ -52,7 +51,8 @@ docker exec "$cid" python -c '
 import json,urllib.request
 data=json.load(urllib.request.urlopen("http://127.0.0.1:8099/api/status",timeout=5))
 row=next(c for c in data["components"] if c["name"]=="frontend")
-assert row["pid"] is None and row["unload_with_tts"] and row["threads"]==1, row'
+assert row["pid"] is None and row["shared"] and row["profile"]=="gigaedge", row
+assert row["threads"]==1 and not row["consumers"], row'
 docker exec -e 'EXPECTED_TTS=Pulsar TTS' "$cid" python /tests/smoke.py --timeout 60
 frontend_pid() {
     docker exec "$cid" python -c '
@@ -60,7 +60,7 @@ import json,urllib.request
 data=json.load(urllib.request.urlopen("http://127.0.0.1:8099/api/status",timeout=5))
 row=next(c for c in data["components"] if c["name"]=="frontend")
 assert row["pid"] and row["pss_bytes"]>0 and row["rss_bytes"]>0, row
-assert row["idle_seconds"]==0 and row["unload_in"] is None and row["unload_with_tts"], row
+assert row["idle_seconds"]==0 and row["unload_in"] is None and row["consumers"]==["Alisa"], row
 print(row["pid"])'
 }
 shared=$(frontend_pid)

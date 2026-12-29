@@ -17,9 +17,13 @@ SETTINGS_HTML = Path(__file__).with_name('settings.html')
 def weights_bytes(worker, row):
     """Actual bytes of main model files present on disk, not a RAM estimate."""
     name = row['name']
+    exclude = None
     if name == 'tts':
         if row.get('model_family') == 'GigaEdge':
             root = Path('/opt/gigaedge/tts/model')
+            if getattr(getattr(worker, 'frontend', None), 'profile', None) == 'gigaedge':
+                # Text weights are already shown in their own card.
+                exclude = root / 'text'
         else:
             root = Path('/voice')
     elif name == 'stt' and len(getattr(worker, 'args', ())) >= 2:
@@ -28,9 +32,11 @@ def weights_bytes(worker, row):
         root = Path(worker.args[0]) / 'model'
     elif name == 'frontend':
         # Text ONNX files, external tensors and Silero's embeddings on disk.
-        # Include cached resources regardless of whether a worker is loaded.
         try:
-            paths = [p for root in (Path('/opt/stress'), Path('/data/gigaedge/tts/model/text'))
+            profile = getattr(worker, 'profile', 'gigaedge')
+            root = {'silero': Path('/opt/stress'), 'gigaedge': Path('/opt/gigaedge/tts/model/text')}.get(
+                profile, Path('/opt/ruaccent/small'))
+            paths = [p
                      for p in root.rglob('*') if p.is_file()
                      and p.name.endswith(('.onnx', '.data', '.npy'))]
             return sum(p.stat().st_size for p in paths) if paths else None
@@ -40,8 +46,8 @@ def weights_bytes(worker, row):
         return None
     try:
         # GigaEdge includes separate .onnx.data tensors; use only model files.
-        paths = [p for p in root.rglob('*') if p.name.endswith(('.onnx', '.onnx.data', '.gguf')) and p.is_file()
-                 and not (name == 'tts' and row.get('model_family') == 'GigaEdge' and p.is_relative_to(root / 'text'))]
+        paths = [p for p in root.rglob('*') if p.name.endswith(('.onnx', '.onnx.data', '.gguf'))
+                 and (exclude is None or exclude not in p.parents) and p.is_file()]
         return sum(p.stat().st_size for p in paths) if paths else None
     except OSError:
         return None
@@ -49,6 +55,7 @@ def weights_bytes(worker, row):
 
 def snapshot(workers):
     components = []
+    giga_pid = None
     index = memory.process_index()
     for name in ('tts',) + (('frontend',) if 'frontend' in workers else ()) + ('stt', 'conversation'):
         worker = workers.get(name)
@@ -59,6 +66,8 @@ def snapshot(workers):
         row = worker.status()
         if name == 'tts' and 'models' in row:
             for model in row['models']:
+                if model.get('model_family') == 'GigaEdge':
+                    giga_pid = model['pid']
                 model.update(memory.tree(model['pid'], index))
                 model['weights_bytes'] = weights_bytes(worker, model)
             # PSS adds across process trees without double-counting shared
@@ -69,13 +78,20 @@ def snapshot(workers):
             sizes = [m['weights_bytes'] for m in row['models'] if m['weights_bytes'] is not None]
             row['weights_bytes'] = sum(sizes) if sizes else None
         else:
-            row.update(memory.tree(row['pid'], index))
+            if name == 'frontend' and row.get('shared') and giga_pid is not None and row['pid'] == giga_pid:
+                # The SDK process also owns the acoustic model. Its total is
+                # already reported in GigaEdge. Per-model PSS is unavailable.
+                row.update(dict.fromkeys(memory.PROCESS_FIELDS))
+                row.update(memory_accounted_in='GigaEdge', process_count=0)
+            else:
+                row.update(memory.tree(row['pid'], index))
             row['weights_bytes'] = weights_bytes(worker, row)
         components.append(row)
     gateway = memory.process(os.getpid())
     # The TTS row already aggregates both worker trees. Never sum them again.
-    engines = {field: sum(row[field] for row in components)
-               if all(row[field] is not None for row in components) else None
+    counted = [row for row in components if not row.get('memory_accounted_in')]
+    engines = {field: sum(row[field] for row in counted)
+               if all(row[field] is not None for row in counted) else None
                for field in ('pss_bytes', 'rss_bytes')}
     model_rows = [row for row in components if row['name'] != 'frontend']
     model_engines = {field: sum(row[field] for row in model_rows)
@@ -131,7 +147,7 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                     await reply('200 OK', snapshot(workers))
                 elif path in ('/', '/monitor', '/api/status'):
                     await reply('405 Method Not Allowed', {'error': 'Метод не поддерживается'}, allow='GET')
-                elif path in ('/api/settings', '/api/settings/progress') and control is not None:
+                elif path in ('/api/settings', '/api/settings/progress', '/api/settings/areas') and control is not None:
                     if not control.allowed(headers):
                         await reply('401 Unauthorized', {'error': 'Требуется ключ администратора'})
                         return
@@ -140,6 +156,8 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                             await reply('200 OK', control.result)
                         else:
                             await reply('405 Method Not Allowed', {'error': 'Метод не поддерживается'}, allow='GET')
+                    elif path == '/api/settings/areas' and method != 'POST':
+                        await reply('405 Method Not Allowed', {'error': 'Метод не поддерживается'}, allow='POST')
                     elif method == 'GET':
                         await reply('200 OK', control.view())
                     elif method == 'POST':
@@ -151,6 +169,10 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                             n = int(headers.get('content-length', ''))
                             if not 0 < n <= 1024 * 1024: raise ValueError()
                             body = json.loads(await reader.readexactly(n))
+                            if path == '/api/settings/areas':
+                                result = await control.areas(body, headers)
+                                await reply('200 OK', result)
+                                return
                             result = control.submit(body, headers)
                         except PermissionError:
                             await reply('403 Forbidden', {'error': 'Обновите страницу и повторите'})

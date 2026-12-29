@@ -87,6 +87,8 @@ def download(url, path, metadata, *, progress=None):
 
 
 def prepare(kind, root=CACHE, lock=LOCK, *, text_only=False, text_stages=None, acoustic_only=False):
+    if kind == "tts" and root == CACHE and lock == LOCK and (BUNDLED / "model/text").is_dir():
+        return BUNDLED
     if acoustic_only:
         if kind != "tts" or text_only:
             raise ValueError("Invalid voice selection")
@@ -189,4 +191,3 @@ def _prepare_atomic(kind,root,repo,rev,files):
                 old.rename(folder)
             raise
     return folder
-

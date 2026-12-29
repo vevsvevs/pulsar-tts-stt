@@ -37,7 +37,8 @@ def threads(path: Path, env: Mapping[str, str]) -> int:
 def main(engine=None, uri="tcp://0.0.0.0:10200", prepared=False):
     try:
         from settings import load
-        os.environ["TTS_THREADS"] = str(load()["threads"])
+        cfg = load()
+        os.environ["TTS_THREADS"] = str(cfg["threads"])
     except SettingsError as exc:
         sys.exit(str(exc))
 
@@ -55,16 +56,18 @@ def main(engine=None, uri="tcp://0.0.0.0:10200", prepared=False):
         from experiment_frontend import Frontend
         from gigaedge_models import prepare
         frontend = Frontend(prepare("tts", text_only=True) / "model")
-    else:
-        import latin_ru
-        import stress_fix_ru
-        import units_ru
-        units_ru.install()
-        stress_fix_ru.install()
-        latin_ru.install()
 
     from wyoming.error import Error
     from wyoming.tts import Synthesize, SynthesizeChunk, SynthesizeStart
+    if prepared:
+        import logging
+        # The shared frontend owns language resources. Piper's optional
+        # normalizers and accentor are intentionally bypassed in this worker.
+        class SharedFrontendFilter(logging.Filter):
+            def filter(self, record):
+                return record.levelno >= logging.WARNING or not any(
+                    marker in record.getMessage() for marker in ('Normalizer:', 'Automatic stress is disabled'))
+        logging.getLogger('wyoming_piper.__main__').addFilter(SharedFrontendFilter())
     from wyoming_piper import __main__ as server
     from wyoming_piper import handler as piper_handler
 
@@ -87,8 +90,11 @@ def main(engine=None, uri="tcp://0.0.0.0:10200", prepared=False):
         # The pinned Wyoming fork loads PiperVoice only on the first synthesis.
         # Mark immediately after all neural sessions (including the voice) exist.
         load_voice = piper_handler.PiperVoice.load
+        from graph_cache import alisa_voice
         def observed_load(*args, **kwargs):
-            result = load_voice(*args, **kwargs)
+            if cfg.get('frontend_profile') == 'silero':
+                kwargs['espeak_data_dir'] = '/opt/mitrokun/espeak-ng-data'
+            result = alisa_voice(piper_handler.PiperVoice, load_voice, *args, **kwargs)
             mark_model_ready(uri[len("unix://"):])
             return result
         piper_handler.PiperVoice.load = staticmethod(observed_load)
@@ -117,6 +123,25 @@ def main(engine=None, uri="tcp://0.0.0.0:10200", prepared=False):
             return await super()._handle_synthesize(synthesize, *args, **kwargs)
 
         async def handle_event(self, event):
+            if uri.startswith("unix://") and event.type == "pulsar-preload":
+                from wyoming.event import Event
+                # Populate the pinned fork's actual voice cache. The only
+                # key is the bundled manifest ID, never a request parameter.
+                if event.data or event.payload or self.is_streaming:
+                    await self.write_event(Error(text="Invalid preload", code="invalid_preload").event())
+                    return False
+                try:
+                    async with piper_handler._VOICE_LOCK:
+                        if voice not in piper_handler._VOICES_CACHE:
+                            model, config = piper_handler.find_voice(voice, self.cli_args.data_dir)
+                            piper_handler._VOICES_CACHE[voice] = piper_handler.PiperVoice.load(
+                                model, config, use_cuda=self.cli_args.use_cuda
+                            )
+                except Exception:
+                    await self.write_event(Error(text="Voice load failed", code="preload_failed").event())
+                    return False
+                await self.write_event(Event(type="pulsar-ready"))
+                return True
             if prepared and SynthesizeChunk.is_type(event.type) and self.is_streaming:
                 # The shared frontend has already segmented and prepared this
                 # sentence. A second boundary detector would wait for lookahead
