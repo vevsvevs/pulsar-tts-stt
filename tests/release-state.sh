@@ -51,6 +51,18 @@ verify_run diagnostic validated
 if verify_run selected validated; then exit 1; fi
 echo 'Exact beta and successful build checks OK'
 
+# An exact first-parent match reserves the number even after a revert.
+candidate=$(git commit-tree "$(git write-tree)" -p "$base" -m 'Release 1.1.3')
+other=$(git commit-tree "$(git write-tree)" -p "$base" -m 'Release 1.1.30')
+retry=$(git commit-tree "$(git write-tree)" -p "$candidate" -m 'Maintenance')
+replacement=$(git commit-tree "$(git write-tree)" -p "$retry" -m 'Release 1.1.3')
+check_release_commit "$base" "$candidate" 1.1.3
+check_release_commit "$candidate" "$candidate" 1.1.3
+check_release_commit "$other" "$candidate" 1.1.3
+if check_release_commit "$retry" "$replacement" 1.1.3; then exit 1; fi
+if check_release_commit "$base" "$other" 1.1.3; then exit 1; fi
+echo 'Exact release titles and duplicate version rejection OK'
+
 # Real local refs, including a depth-one checkout like the stage job.
 git init -q --bare -b main "$tmp/remote.git"
 git remote add origin "file://$tmp/remote.git"

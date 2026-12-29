@@ -36,7 +36,8 @@ git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 git fetch --no-tags origin main
 test "$(git rev-parse origin/main)" = "$BASE_SHA"
 git reset --soft "$BASE_SHA"
-git commit -m "Prepare Pulsar TTS/STT $version from $source_revision"
+# Publish advances main to this exact tested commit, preserving its SHA.
+git commit -m "Release $version" -m "Source: $source_revision"
 gh auth setup-git
 git push origin "HEAD:refs/heads/candidates/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-plan"
 echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

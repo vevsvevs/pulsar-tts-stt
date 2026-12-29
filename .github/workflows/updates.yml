@@ -39,7 +39,6 @@ jobs:
     outputs:
       source: ${{ steps.select.outputs.source }}
       base: ${{ steps.select.outputs.base }}
-      pending: ${{ steps.select.outputs.pending }}
       catalog: ${{ steps.select.outputs.catalog }}
       model_image: ${{ steps.select.outputs.model_image }}
       beta: ${{ steps.select.outputs.beta }}
@@ -141,7 +140,7 @@ jobs:
       - if: steps.scan.outputs.errors == 'true'
         run: exit 1
       - id: commit
-        if: steps.scan.outputs.changed == 'true' && needs.select.outputs.pending != 'true'
+        if: steps.scan.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.select.outputs.base }}
@@ -352,7 +351,7 @@ jobs:
         run: test "$PUBLISH_RESULT" = success
   recover:
     needs: [select, inventory, plan, test, stage, result]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.result == 'success' && needs.select.outputs.pending != 'true' && needs.stage.result != 'failure'
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.select.result == 'success' && needs.stage.result != 'failure'
     runs-on: ubuntu-24.04
     permissions:
       actions: write

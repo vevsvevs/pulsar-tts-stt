@@ -56,6 +56,16 @@ verify_run() {
   ' "$2" >/dev/null
 }
 
+# Only first-parent commits on main represent published releases. A beta
+# can have the same subject on another branch without reserving it here.
+check_release_commit() {
+  local main=$1 rev=$2 version=$3 published
+  [[ $(git show -s --format=%s "$rev") == "Release $version" ]] || return 1
+  published=$(git log --first-parent --fixed-strings --grep="Release $version" \
+    --format='%H %s' "$main" | awk -v v="$version" 'NF==3 && $2=="Release" && $3==v {print $1}') || return 1
+  [[ -z "$published" || "$published" == "$rev" ]]
+}
+
 # The catalog's second parent keeps the commit reachable, but GitHub also
 # requires changed workflow files to be present on a branch at Publish time.
 # Only pin verified commits that differ from their base under workflows/.
@@ -117,6 +127,7 @@ retire_workflow_refs() {
 # The previous numeric 1.1.2 beta is retired. Keep this release pinned
 # to the diagnostic image actually tested by the owner.
 catalog112=b319277e201e65df3a3ec1bb0bde59b818eee852
+release112=dc3817d92604d7273e6e643efc2612ccb1ddf7bb
 source112=aa623803cf653452b5d3e33179af0e0285ee777e
 image112=ghcr.io/vevsvevs/pulsar-tts-stt@sha256:d6888c875ce00d55bdf741888dfd4de502c417099f07b2fc0a63c481b33db1da
 
@@ -144,8 +155,11 @@ stable_image() {
 }
 
 approved_112() {
-  local main=$1 target=$2 manifest=$3
-  [[ $target =~ ^[0-9a-f]{40}$ ]] || return 1
+  # Already released. Verify the original snapshot and the live HA catalog,
+  # allowing maintenance on main without ever resetting it to the release.
+  local main=$1 manifest=$2 target=$release112
+  git merge-base --is-ancestor "$target" "$main" || return 1
+  git diff --quiet "$target" "$main" -- pulsar repository.yaml || return 1
   git merge-base --is-ancestor "$catalog112" refs/remotes/origin/beta || return 1
   git show "$catalog112:beta.json" > "$manifest" || return 1
   jq -e --arg rev "$source112" --arg digest "$image112" '
@@ -154,7 +168,7 @@ approved_112() {
   [[ $(git show -s --format=%P "$catalog112^2") == "$source112" ]] || return 1
   local parent
   parent=$(git show -s --format=%P "$target") || return 1
-  [[ $parent =~ ^[0-9a-f]{40}$ && ( $main == "$parent" || $main == "$target" ) ]] || return 1
+  [[ $parent =~ ^[0-9a-f]{40}$ ]] || return 1
   [[ $(git show -s --format=%P "$parent") == 8c3c662a759d50e52740181da44acd0f665b004d ]] || return 1
   [[ $(git show -s --format=%P "$parent^") == "$(jq -r .base "$manifest")" ]] || return 1
   [[ $(git show "$parent:.github/approved-1.1.2") == "$(git rev-parse "$target^{tree}")" ]] || return 1

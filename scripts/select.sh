@@ -12,21 +12,7 @@ beta_version=$(catalog_counter beta.json "$catalog")
 [[ $beta =~ ^[0-9a-f]{40}$ && $beta_version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
 app_version=$(catalog_version beta.json)
 previous=$(stable_image "$stable" "$IMAGE")
-pending=false
-if [[ -f .github/approved-1.1.2 ]]; then
-  # Continue scheduled scans while the owner is reviewing this release.
-  # Do not replace the catalog under their feet or fork from old 1.1.1.
-  [[ $catalog == "$catalog112" && $stable == 1.1.1 ]]
-  pending=true
-  source=$(git rev-parse refs/remotes/origin/candidates/promote-1.1.2-final)
-  approved_112 "$base" "$source" approved.json
-  scan=true; force=false
-  if [[ $GITHUB_EVENT_NAME == push || ${PATCH:-false} == true ]]; then
-    echo "::error::Сначала завершите Publish 1.1.2. Кандидат защищён от замены."
-    exit 1
-  fi
-  echo "До публикации 1.1.2 изменения будут показаны только в отчёте." >> "$GITHUB_STEP_SUMMARY"
-elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+if [[ "$GITHUB_EVENT_NAME" == push ]]; then
   [[ "$GITHUB_REF" == refs/heads/candidates/manual-* ]]
   test "$(gh api "$api/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
   source=$GITHUB_SHA
@@ -59,5 +45,5 @@ else
 fi
 version=$(next_beta_version "$stable" "$beta_version" "$version")
 printf 'base=%s\nsource=%s\nbeta=%s\nversion=%s\nstable=%s\nprevious=%s\nidentity=Pulsar TTS\nscan=%s\nforce=%s\n' "$base" "$source" "$beta" "$version" "$stable" "$previous" "$scan" "$force" >> "$GITHUB_OUTPUT"
-printf 'catalog=%s\nmodel_image=%s\npending=%s\n' "$catalog" "$model_image" "$pending" >> "$GITHUB_OUTPUT"
+printf 'catalog=%s\nmodel_image=%s\n' "$catalog" "$model_image" >> "$GITHUB_OUTPUT"
 echo "Stable $stable; beta $app_version; candidate $version ($source)" >> "$GITHUB_STEP_SUMMARY"
