@@ -132,7 +132,7 @@ class SettingsControl:
             except TimeoutError:
                 result = dict(state='error', message='Завершите активный запрос и повторите сохранение.')
             except Exception as exc:
-                print('Pulsar · настройки', type(exc).__name__, flush=True)
+                print('Pulsar TTS/STT · настройки', type(exc).__name__, flush=True)
                 result = dict(state='error', message='Не удалось применить настройки. Проверьте журнал и свободное место.')
             self.result = dict(id=identity, **result)
         self.task = asyncio.create_task(run())

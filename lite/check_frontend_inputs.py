@@ -26,7 +26,7 @@ REQUIRED={
 def profile_files():
     import prepare
     files = prepare.language_files()
-    # install_language uses the Pulsar dictionary, but install_profiles also
+    # install_language uses the Pulsar Voices dictionary, but install_profiles also
     # installs the original user.txt from this revision for Mitrokun RUAccent.
     files[FOLDER + 'user.txt'] = 'wyoming_piper/user.txt'
     return files
@@ -41,11 +41,11 @@ def validate_dictionary(data):
         # Its adapter maps it to the common pre-vowel representation.
         if word=='О+рдена': word='+Ордена'
         if not re.fullmatch(r'[а-яА-ЯёЁ+\-]+',word) or re.search(r'\+(?![аеёиоуыэюяАЕЁИОУЫЭЮЯ])',word):
-            raise ValueError('Incompatible Pulsar user dictionary entry')
+            raise ValueError('Incompatible Pulsar Voices user dictionary entry')
         if '+' not in word and 'ё' not in word.lower():
-            raise ValueError('Unmarked Pulsar user dictionary entry')
+            raise ValueError('Unmarked Pulsar Voices user dictionary entry')
         n+=1
-    if not n:raise ValueError('Empty Pulsar user dictionary')
+    if not n:raise ValueError('Empty Pulsar Voices user dictionary')
     return n
 
 
@@ -88,7 +88,7 @@ def catalog_report(pins=None):
     n=validate_dictionary((ROOT/'voices/alisa/user.txt').read_bytes())
     return (f'GigaEdge SDK {sdk[:12]}, TTS {giga["revision"][:12]}, Conversation {llm["revision"][:12]}. '
             f'Alisa — GigaEdge, Mitrokun {pins["normalizer"]["rev"][:12]} с RUAccent Small {small[:12]}, '
-            f'Mitrokun {SILERO_REV[:12]} с Silero Stress. Словарь Pulsar — {n} записей.')
+            f'Mitrokun {SILERO_REV[:12]} с Silero Stress. Словарь Pulsar Voices — {n} записей.')
 
 
 if __name__=='__main__':

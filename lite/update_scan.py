@@ -93,7 +93,7 @@ def changelog(body, version, changes, *, stable=None, pending=""):
                 lines.append(bullet)
         else:
             lines.append(bullet)
-    text = "\n".join(lines) or "- Обновлено приложение Pulsar."
+    text = "\n".join(lines) or "- Обновлено приложение Pulsar TTS/STT."
     return f"## {version}\n\n{text}\n\n{body}".rstrip() + "\n"
 
 

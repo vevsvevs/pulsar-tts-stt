@@ -410,8 +410,8 @@ class StandaloneBoundary(unittest.IsolatedAsyncioTestCase):
             deadline = conversation.deadline
             self.assertIsNotNone(deadline)
             self.assertEqual(conversation.pid, 42)
-            # Other Assist agents may use Pulsar STT/TTS; neither resets or
-            # prolongs the actual idle deadline of our LLM.
+            # Other Assist agents may use Pulsar TTS/STT without extending
+            # the idle deadline of our LLM.
             await send(good_w, 'transcribe')
             self.assertEqual((await receive(good_r)).type, 'transcript')
             await send(good_w, 'synthesize')

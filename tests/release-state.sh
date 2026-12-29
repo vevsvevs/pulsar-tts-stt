@@ -17,7 +17,7 @@ reject() {
 
 # Dev retains its number across edits until stable catches up.
 for v in 0.0.0 1.1.3 1.10.12 20.0.0; do
-  printf 'name: Pulsar\nversion: "%s"\nboot: manual\n' "$v" > config.yaml
+  printf 'name: Pulsar TTS/STT Dev\nversion: "%s"\nboot: manual\n' "$v" > config.yaml
   test "$(app_version config.yaml)" = "$v"
   test "$(app_version /dev/stdin < config.yaml)" = "$v"
 done

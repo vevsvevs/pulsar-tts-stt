@@ -80,7 +80,7 @@ def start(api, port=0):
             if self.path == '/test/state':
                 return self.reply(200, api.house.values)
             if self.path == '/addons/self/info' and self.auth():
-                return self.reply(200, {'data': {'name':'Pulsar test', 'slug':'pulsar-test', 'host_network': False,'network': {'10200/tcp': None}, 'options': {}}})
+                return self.reply(200, {'data': {'name':'Pulsar TTS/STT test', 'slug':'pulsar-test', 'host_network': False,'network': {'10200/tcp': None}, 'options': {}}})
             if self.path == '/core/api/config/config_entries/entry?domain=wyoming' and self.auth():
                 return self.reply(200, [])
             self.reply(404, {})

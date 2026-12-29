@@ -38,8 +38,8 @@ class TextFrontend {
         [this](std::string_view word) {
           if (auto it=translations_.find(word);it!=translations_.end()) return it->second;
           if (!english_) {
-            // Mapping is built by the selected Pulsar foreign stage before
-            // this call; a miss permits SDK's intrinsic spelled-letter fallback.
+            // The selected foreign-word stage builds the mapping before this call.
+            // A miss lets the SDK fall back to spelling out the letters.
             return std::string{};
           }
           return Foreign(word);

@@ -144,7 +144,7 @@ def install(pending, notify):
             group.install()
             received.update(group.urls)
         except Exception as exc:
-            print('Pulsar · загрузка не завершена', group.label, type(exc).__name__, flush=True)
+            print('Pulsar TTS/STT · загрузка не завершена', group.label, type(exc).__name__, flush=True)
             return group
         finally:
             transfer.reset(handle)

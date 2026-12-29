@@ -1,6 +1,6 @@
 """Build the two isolated text profiles and the alternate Alisa eSpeak data.
 
-Run this inside the assembled Pulsar environment. The current version follows
+Run this inside the assembled Pulsar TTS/STT environment. The current version follows
 lite/sources.json. The last Silero code is frozen, including its dictionaries.
 Do not install PyTorch or a second copy of the voice or language engine.
 """

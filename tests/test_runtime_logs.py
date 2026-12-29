@@ -43,7 +43,7 @@ class RuntimeLogsTests(unittest.TestCase):
 
     def test_errors_fail_even_after_readiness(self):
         for error in ('ERROR:pulsar.gateway:tts worker', 'RuntimeWarning: example',
-                      'Pulsar · общий конвейер не готов; повтор при обращении'):
+                      'Pulsar TTS/STT · общий конвейер не готов; повтор при обращении'):
             with self.subTest(error=error):
                 result = self.check_logs(MODE + READY + error + '\n')
                 self.assertNotEqual(result.returncode, 0)

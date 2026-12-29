@@ -311,7 +311,7 @@ class Runtime:
             try:
                 os.utime(recognizer.folder, follow_symlinks=False)
             except OSError:
-                LOG.warning('Pulsar · не удалось отметить последний комплект STT')
+                LOG.warning('Pulsar TTS/STT · не удалось отметить последний комплект STT')
         if refresh and not startup and self.token:
             await self.cancel(self.discovery)
             self.discover()

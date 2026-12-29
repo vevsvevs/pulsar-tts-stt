@@ -24,7 +24,7 @@ async def build(out):
         except (OSError, TimeoutError):
             await asyncio.sleep(1)
     else:
-        raise TimeoutError('Pulsar stable TTS unavailable')
+        raise TimeoutError('Stable Pulsar TTS unavailable')
     rows = []
     for i, text in enumerate(Path(__file__).with_name('gigaam-corpus.txt').read_text(encoding='utf-8').splitlines()):
         result = await synthesize('127.0.0.1', 10200, text, voice='ru_RU-alisa-medium')

@@ -1,4 +1,4 @@
-"""Adapters for the pinned Pulsar/Mitrokun and Silero resources.
+"""Adapters for the pinned Pulsar Voices, Mitrokun and Silero resources.
 
 The stages exchange ordinary Russian spelling with explicit '+vowel' marks.
 The model's own vocabulary and binary class mapping stay with the model.

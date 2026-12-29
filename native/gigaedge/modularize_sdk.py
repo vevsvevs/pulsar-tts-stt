@@ -112,7 +112,7 @@ def apply(root):
     if 'pulsar_threads' in a:
         raise ValueError('SDK checkout already modified')
     a = replace(a, 'bool mmap_models = false;', '''bool mmap_models = false;
-  // Pulsar private selection; original SDK defaults remain unchanged.
+  // Private settings for Pulsar TTS/STT. Keep the original SDK defaults.
   bool pulsar_accent = true;
   bool pulsar_pause = true;
   int pulsar_threads = 1;''')

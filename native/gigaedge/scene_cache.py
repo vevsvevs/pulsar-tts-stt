@@ -34,7 +34,7 @@ def apply(root):
         ('  bool pin_after_prefill_ = false;', '''  bool pin_after_prefill_ = false;
   bool host_scene_ = false;
   bool restored_scene_ = false;''')])
-    # One model and one serialized request stream per Pulsar native process.
+    # One model and one serialized request stream per native Pulsar TTS/STT process.
     node = llm/'src/nodes/llm_generate/node.cpp'
     replace(node, [
         ('#include <algorithm>', '''#include <algorithm>

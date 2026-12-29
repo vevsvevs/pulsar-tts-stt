@@ -52,7 +52,7 @@ def block(label, lines):
 
 
 def emit(line):
-    block('Pulsar', [line.replace(' · ', '  ')])
+    block('Pulsar TTS/STT', [line.replace(' · ', '  ')])
 
 
 def ms(seconds):
@@ -86,7 +86,7 @@ def configure(cfg, startup=False, supervisor_token=None):
                     version += '  ' + revision[:8]
         elif os.getenv('PULSAR_DIAGNOSTIC_BUILD') == '1':
             version += '  диагностика'
-        block('Pulsar', [version, f'{os.uname().machine}  потоков CPU {thread_limit()}', resources()])
+        block('Pulsar TTS/STT', [version, f'{os.uname().machine}  потоков CPU {thread_limit()}', resources()])
     if startup or old != (DETAIL, DIALOGUE, TTS_TEXT):
         block('Диагностика', ['подробно' if DETAIL else 'только отклонения',
                               'Диалоги ' + ('ВКЛ' if DIALOGUE else 'выкл') +

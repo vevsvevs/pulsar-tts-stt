@@ -289,7 +289,7 @@ def migrate_supervised(value, token):
     except (OSError, ValueError, http.client.HTTPException, AttributeError):
         # Never clear the Supervisor before a successful durable save. A
         # failed migration must not stop speech services; retry next boot.
-        print('Pulsar · не удалось убрать настройки Supervisor', flush=True)
+        print('Pulsar TTS/STT · не удалось убрать настройки Supervisor', flush=True)
 
 
 def public(value):

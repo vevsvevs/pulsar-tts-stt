@@ -95,4 +95,4 @@ check_heads "$main" "$dev"
 git push "${push[@]}"
 test "$(gh api "$api/commits/main" --jq .sha)" = "$release"
 gh api "$api/contents/pulsar/config.yaml?ref=main" --jq .content | base64 -d | cmp "$tmp/catalog/pulsar/config.yaml" -
-echo "Pulsar $version доступен в основном канале Home Assistant. Образ $ref" | tee -a "$GITHUB_STEP_SUMMARY"
+echo "Pulsar TTS/STT $version доступен в основном канале Home Assistant. Образ $ref" | tee -a "$GITHUB_STEP_SUMMARY"

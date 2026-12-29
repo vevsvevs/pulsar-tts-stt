@@ -2,7 +2,7 @@
 
 Keep each release in a separate package so that RussianNormalizer's shared
 dictionaries, cached homograph lists and selected marker rules cannot leak
-between versions. Audio and Wyoming transport remain owned by Pulsar.
+between versions. Audio and Wyoming transport remain owned by Pulsar TTS/STT.
 """
 from functools import lru_cache
 import importlib

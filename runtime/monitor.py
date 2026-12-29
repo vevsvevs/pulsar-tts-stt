@@ -285,5 +285,5 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
             with contextlib.suppress(OSError):
                 await writer.wait_closed()
     server = await asyncio.start_server(handle, host, port, limit=16384)
-    print('Pulsar · веб-интерфейс включён (порт 8099)', flush=True)
+    print('Pulsar TTS/STT · веб-интерфейс включён (порт 8099)', flush=True)
     return server

@@ -29,7 +29,7 @@ async def main(token):
             error = str(exc)
         except Exception as exc:
             error = 'Не удалось запустить движки. Проверьте настройки и журнал приложения.'
-            print('Pulsar · ошибка запуска', type(exc).__name__, flush=True)
+            print('Pulsar TTS/STT · ошибка запуска', type(exc).__name__, flush=True)
         control = SettingsControl(cfg, bool(token), runtime, error=error)
         gateway = runtime.gateway
         server = await asyncio.start_server(gateway.handle, '0.0.0.0', 10200)
