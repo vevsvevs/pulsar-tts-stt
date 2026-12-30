@@ -40,7 +40,7 @@ if os.environ["PREVIOUS_GRAPHS"]:
 print(json.dumps(current))')
   # Exercise the first real request from the post-warmup unloaded state.
   docker exec -e "FIRST_FAMILY=$first" "$cid" python /tests/voice_switch.py
-  docker exec "$cid" python /tests/smoke.py --timeout 60
+  docker exec "$cid" python /tests/smoke.py --probe --timeout 60
   # A clean offline start stores only generated ONNX graphs and their indices.
   docker exec "$cid" python -c '
 import model_store as s

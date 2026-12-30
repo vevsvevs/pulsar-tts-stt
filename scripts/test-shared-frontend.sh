@@ -1,15 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 image=$1
-state=${2:?use the verified model cache from test-gigaedge.sh}
+state=${2:?expected a disposable data directory}
 cid=
 trap 'if [[ -n "$cid" ]]; then docker logs "$cid" || true; docker rm -f "$cid" >/dev/null || true; fi' EXIT
-# Both mitrokun frontends must be usable from the image alone.
-matrix_status=0
-docker run --init --rm --network none --memory=3g -v "$PWD/tests:/tests:ro" --entrypoint python "$image" /tests/test_mitrokun_profiles.py || matrix_status=$?
-if (( matrix_status != 0 )); then
-    echo "::error::Upstream mitrokun comparison failed (exit $matrix_status); continuing independent Wyoming checks"
-fi
 # Enable TTS live so each profile begins cold, without the boot-only preload.
 printf '{"tts":false,"stt":false,"conversation":false}\n' > "$state/options.json"
 rm -f "$state/pulsar-settings.json"
@@ -34,14 +28,15 @@ def get(path, key=None, data=None, csrf=None):
     return json.load(urllib.request.urlopen(req,timeout=10))
 
 def wait_settings():
-    for _ in range(300):
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline:
         try:
             key=Path('/data/web-admin.token').read_text().strip()
             result=get('/api/settings',key)
             assert not result['error'],result['error']
             return key,result
         except (OSError,ValueError): pass
-        time.sleep(2)
+        time.sleep(.1)
     raise TimeoutError('settings')
 
 def apply(key, view, patch):
@@ -135,11 +130,13 @@ resample=os.getenv('PROBE_48K')=='1'
 assert set(FRONTEND_PROFILES)=={'gigaedge','ruaccent','silero'}
 assert view['settings']['frontend_profile']=='gigaedge'
 assert view['settings']['tts_idle']==0
+assert 'frontend_threads' not in view['settings']
 assert 'frontend_unload_with_tts' not in view['settings']
 previous_alisa=None
 for profile in FRONTEND_PROFILES:
+    # Cycle the thread count at native rates and keep it fixed at 48 kHz.
     patch = dict(tts=True, frontend_profile=profile, diagnostics=True, log_tts_text=True, mode=MODES[int(resample)],
-                 frontend_threads=min(2,thread_limit()) if profile=='ruaccent' else 1)
+                 threads=min(2,thread_limit()) if resample or profile=='ruaccent' else 1)
     if any(view['settings'][k]!=v for k,v in patch.items()):
         view=apply(key,view,patch)
     assert all(view['settings'][k]==v for k,v in patch.items()),view['settings']
@@ -170,7 +167,7 @@ for profile in FRONTEND_PROFILES:
         samples=[asyncio.run(audio(MALE,'Свет выключен')) for _ in range(3)]
         print('SHORT_TTS', profile, *(round(n/(96000 if resample else 48000), 3) for n in samples))
     row=component('frontend')
-    assert row['pid']==shared and row['threads']==patch['frontend_threads'],row
+    assert row['pid']==shared and row['threads']==view['settings']['threads'],row
     assert row['idle_seconds']==0 and row['unload_in'] is None,row
     assert 'unload_with_tts' not in row,row
     if shared_sdk:
@@ -232,4 +229,3 @@ for block in stream:
     assert inputs == ['В детской 18.5 градусов.', 'Сейчас 02:57'], block
 print('DIAGNOSTICS_MATRIX_OK',len(full),len(stream))
 PY
-exit "$matrix_status"

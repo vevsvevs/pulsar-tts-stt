@@ -2,11 +2,14 @@
 
 import asyncio
 import contextlib
+import http.client
 import json
+import re
 import os
 import time
 from pathlib import Path
 
+import ha_discovery
 import memory
 
 START = time.monotonic()
@@ -213,8 +216,34 @@ async def respond(writer, status, content_type, body, allow=None):
     await writer.drain()
 
 
+class AppLink:
+    """Resolve the installed repository-prefixed slug only on Ingress page requests."""
+    def __init__(self, token):
+        self.token = token
+        self.href = None
+        self.lock = asyncio.Lock()
+
+    async def render(self, page):
+        if not self.token:
+            return page
+        async with self.lock:
+            if self.href is None:
+                try:
+                    info = await asyncio.wait_for(asyncio.to_thread(
+                        ha_discovery.request, self.token, 'GET', '/addons/self/info'), 1.5)
+                    slug = info['data']['slug']
+                    if not isinstance(slug, str) or not re.fullmatch(r'[a-zA-Z0-9_-]+', slug):
+                        return page
+                    self.href = f'href="/config/app/{slug}/info"'.encode('ascii')
+                except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+                    # An unavailable Supervisor must not break the UI. Retry next page.
+                    return page
+        return page.replace(b'data-ha-back hidden', self.href, 1)
+
+
 async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=None):
     sampler = StatusSampler(workers)
+    link = AppLink(control.runtime.token if ingress_only and control is not None else None)
     pages = {'/': HTML, '/monitor': HTML}
     if control is not None:
         pages['/settings'] = SETTINGS_HTML
@@ -246,7 +275,7 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                     await respond(writer, status, 'application/json; charset=utf-8',
                                   json.dumps(obj, ensure_ascii=False).encode(), allow=allow)
                 if method == 'GET' and path in pages:
-                    await respond(writer, '200 OK', 'text/html; charset=utf-8', pages[path].read_bytes())
+                    await respond(writer, '200 OK', 'text/html; charset=utf-8', await link.render(pages[path].read_bytes()))
                 elif method == 'GET' and path == '/api/status':
                     await reply('200 OK', await sampler.get())
                 elif path in pages or path == '/api/status':

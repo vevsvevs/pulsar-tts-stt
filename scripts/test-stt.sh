@@ -1,14 +1,16 @@
 #!/bin/bash
 set -euo pipefail
 image=$1
+suite=${STT_SUITE:-full}
+extra_tts=${STT_EXTRA_TTS:-true}
+case "$suite" in full|quick) ;; *) echo "Invalid STT_SUITE: $suite" >&2; exit 1 ;; esac
+case "$extra_tts" in true|false) ;; *) echo "Invalid STT_EXTRA_TTS: $extra_tts" >&2; exit 1 ;; esac
 state=$(mktemp -d)
-# Reuse TTS archives only. The recognizer begins with an empty store.
-cp -r assets "$state/assets-v1"
+# The recognizer begins with an empty store. All voices are bundled.
 mkdir "$state/config"
 # Check file/option precedence on stable nouns. Different ASR models hear
 # the preceding verb differently. Multiword matching is covered by test_recognition.
 echo '[{"heard":"дома","replace_with":"низкий приоритет"},{"heard":"двери","replace_with":"ДвериФайл"}]' > "$state/config/stt-replacements.json"
-docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_cpu_limits.py
 # Verify actual Docker affinity and quota handling without accessing a live HA.
 first_cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
 for restriction in "--cpuset-cpus=$first_cpu" --cpus=1.5 --cpus=2; do
@@ -18,7 +20,7 @@ from web_settings import SettingsControl
 case=os.environ["LIMIT_CASE"]
 n=min(len(os.sched_getaffinity(0)),2 if case=="--cpus=2" else 1)
 cfg=settings.load()
-assert not cfg["stt"] and gigaam.MODELS[cfg["stt_model"]]=="v4_rnnt"
+assert not cfg["stt"] and cfg["stt_model"]==gigaam.DEFAULT
 assert cfg["stt_threads"]==cfg["conversation_threads"]==n
 settings.save(dict.fromkeys(settings.THREAD_FIELDS,12) | {"stt_model":"GigaAM v3 CTC"})
 cfg=settings.load()
@@ -31,18 +33,14 @@ for managed in (True,False):
     else: raise AssertionError("excess threads accepted")
 print("CPU_LIMIT_AND_STT_DEFAULT_OK",case,n)'
 done
-for t in recognition stt_preload voice_session preload_lookup; do
-  docker run --init --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" "/tests/test_$t.py"
-done
-docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_gateway.py
-docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_disconnect.py
-docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_voice_routing.py
-docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_worker.py
-docker run --rm --network none --entrypoint python -v "$PWD/tests:/tests:ro" "$image" /tests/test_conversation.py
-# The runtime catalogue is the test matrix; new generations automatically
-# get all four variants and a repeated offline/cache-unload run.
-catalog=$(PYTHONPATH=runtime python3 -c '
+# Full runs repeat the last model of each generation offline. The short
+# route uses the default model for both real recordings and offline preload.
+catalog=$(STT_SUITE="$suite" PYTHONPATH=runtime python3 -c '
+import os
 import gigaam
+if os.environ["STT_SUITE"] == "quick":
+    print(gigaam.MODELS[gigaam.DEFAULT]+"|"+gigaam.DEFAULT+"|stable")
+    raise SystemExit
 entries=list(gigaam.MODELS.items())
 for i,(label,key) in enumerate(entries):
     print(key+"|"+label+"|stable")
@@ -77,12 +75,12 @@ else: raise TimeoutError(row)' "$1"
 for entry in "${cases[@]}"; do
   IFS="|" read -r code label channel <<< "$entry"
   net=bridge
-  expected="Pulsar TTS"
-  if [[ $channel == dev ]]; then net=none; expected+=" Dev"; fi
-  # Keep both acoustic families out of the 1500 MiB STT measurement.
-  printf '{"threads":1,"tts_idle":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "$code" > "$state/options.json"
+  if [[ $channel == dev ]]; then net=none; fi
+  # Never warm both voices for every STT variant. The combined check
+  # enables TTS live once after recognition, within the same 1500 MiB.
+  printf '{"tts":false,"tts_idle":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "$code" > "$state/options.json"
   cid=$(docker run -d --memory=1500m --network "$net" -v "$state:/data" -v "$state/config:/config:ro" -e CHECK_REPLACEMENTS=1 -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" \
-    -e "PULSAR_CHANNEL=$channel" -e "EXPECTED_TTS=$expected" -e "CHECK_MODEL=$label" "$image")
+    -e "PULSAR_CHANNEL=$channel" -e "STT_SUITE=$suite" -e "CHECK_MODEL=$label" "$image")
   trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
   docker exec "$cid" python -c '
 import socket,time
@@ -94,27 +92,27 @@ for _ in range(360):
         time.sleep(1)
 else: raise TimeoutError()'
   rss() { docker exec "$cid" python -c 'from memory import tree; print(tree(1)["rss_bytes"] // 1048576)'; }
-  docker exec "$cid" python /tests/voice_switch.py --startup --timed
   check_stt_unloaded startup
   before=$(rss)
   docker exec "$cid" python /tests/stt.py
   after=$(rss)
   echo "STT $label · RSS $before -> $after MiB"
-  if [[ $channel == dev ]]; then
-    docker run --init --rm --network none -v "$state:/data:ro" -v "$PWD/tests:/tests:ro" \
+  if [[ $channel == dev || $suite == quick ]]; then
+    docker run --init --rm --network none -v "$state:/data:ro" -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" \
       -e "CHECK_MODEL=$label" --entrypoint python "$image" /tests/stt_disconnect_native.py
-    docker exec "$cid" python /tests/smoke.py --timeout 60
-    echo "RSS TTS + STT $(rss) MiB"
+  fi
+  probe=(--stt-only)
+  if [[ $channel == dev ]]; then
     check_stt_unloaded idle
     docker logs "$cid" 2>&1 | grep -F 'stt · модель выгружена'
     idle=$(rss)
     echo "RSS after idle $idle MiB"
     docker exec "$cid" python /tests/stt.py
-    bash scripts/check-logs.sh "$cid"
+    if [[ $extra_tts == true && $entry == "${cases[-1]}" ]]; then probe=(); fi
     # Change the active model twice with networking disabled. Both the HTTP
     # settings API and the original Wyoming connection must remain available.
-    docker exec -i "$cid" python - <<'PY'
-import asyncio, json, os, time, urllib.request
+    docker exec -i -e 'EXPECTED_TTS=Pulsar TTS Dev' "$cid" python - "${probe[@]}" <<'PY'
+import asyncio, json, os, sys, time, urllib.request
 from pathlib import Path
 from wyoming.client import AsyncTcpClient
 from wyoming.info import Describe, Info
@@ -144,6 +142,16 @@ async def check():
     assert not saved.exists()
     original=os.environ['CHECK_MODEL']
     before={p.name for p in gigaam.CACHE.iterdir()}
+    if '--stt-only' not in sys.argv:
+        sys.path.insert(0, '/tests')
+        from memory import tree
+        from smoke import run
+        from stt import stt_status
+        pid = stt_status()['pid']
+        apply(tts=True)
+        await run(10200, 60, False, probe=True)
+        assert pid and stt_status()['pid'] == pid
+        print('RSS TTS + STT', tree(1)['rss_bytes'] // 1048576, 'MiB')
     async with AsyncTcpClient('127.0.0.1',10200) as c:
         # On the first offline pass only v3 has been downloaded.
         alternate = gigaam.DEFAULT if gigaam.MODELS[gigaam.DEFAULT] in before else gigaam.ALIASES['v3_ctc']
@@ -164,15 +172,16 @@ async def check():
 asyncio.run(check())
 PY
   fi
+  bash scripts/check-logs.sh "$cid" "${probe[@]}"
   docker stop -t 10 "$cid" >/dev/null
   test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
   docker rm "$cid"
   trap - EXIT
 done
 
-# The live switch above left exactly the selected model on disk. A persistent
-# recognizer must warm that model offline without counting a synthetic request.
-[[ $channel == dev ]]
+# Both routes leave only the selected model on disk. Verify a persistent
+# recognizer warms it offline without counting a synthetic request.
+[[ $suite == quick || $channel == dev ]]
 printf '{"tts":false,"stt":true,"stt_model":"%s","stt_idle":0,"stt_prepack":true,"keep_models":false}\n' "$code" > "$state/options.json"
 cid=$(docker run -d --memory=1500m --network none -v "$state:/data" \
   -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" -e "CHECK_MODEL=$label" "$image")
@@ -197,6 +206,8 @@ docker rm "$cid"
 trap - EXIT
 
 # Use the last verified model offline. Disposable settings and fast idle timers.
+args=()
+if [[ $extra_tts == false ]]; then args=(--stt-only); fi
 docker run --init --rm --cpus=2 --memory=3g --network none \
   -v "$state/gigaam:/data/gigaam:ro" -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" \
-  -e "CHECK_MODEL=$label" --entrypoint python "$image" /tests/test_process_retention_native.py
+  -e "CHECK_MODEL=$label" --entrypoint python "$image" /tests/test_process_retention_native.py "${args[@]}"

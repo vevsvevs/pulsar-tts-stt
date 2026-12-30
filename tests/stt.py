@@ -95,15 +95,19 @@ async def run():
     label = os.environ["CHECK_MODEL"]
     key = gigaam.MODELS[label]
     suffix = " Dev" if os.environ.get("PULSAR_CHANNEL") == "dev" else ""
-    assert info.tts[0].name == "Pulsar TTS" + suffix
+    assert not info.tts, info
     assert len(info.asr) == 1 and info.asr[0].name == "Pulsar STT" + suffix, info
     (model,) = info.asr[0].models
     generation = key.partition("_")[0].removeprefix("v")
     assert model.name == label and model.languages == ["ru"] and model.installed and model.version == generation
-    # test-stt.sh visits the catalog in order, repeating each generation's
-    # last model offline. Wyoming must advertise only the selected variant.
+    # Full runs visit each catalog entry in order. A quick run starts with
+    # an empty store and exercises only the default model.
     keys = list(gigaam.MODELS.values())
-    expected = set(keys[:keys.index(key) + 1])
+    if os.environ.get("STT_SUITE") == "quick":
+        assert label == gigaam.DEFAULT, label
+        expected = {key}
+    else:
+        expected = set(keys[:keys.index(key) + 1])
     cached = {p.name for p in gigaam.CACHE.iterdir()}
     assert cached == expected, (cached, expected)
     for variant in expected:

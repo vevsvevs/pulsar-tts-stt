@@ -13,7 +13,7 @@ READY = 'SHARED_FRONTEND_READY\n'
 
 
 class RuntimeLogsTests(unittest.TestCase):
-    def check_logs(self, lines):
+    def check_logs(self, lines, *args):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / 'container.log'
@@ -23,8 +23,12 @@ class RuntimeLogsTests(unittest.TestCase):
             docker.chmod(0o755)
             env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}',
                        TMPDIR=str(root), PULSAR_TEST_LOG=str(log))
-            return subprocess.run(['bash', str(SCRIPT), 'test-container'], env=env,
+            return subprocess.run(['bash', str(SCRIPT), 'test-container', *args], env=env,
                                   text=True, capture_output=True, check=False)
+
+    def test_stt_only_rejects_errors_without_requiring_tts(self):
+        self.assertEqual(self.check_logs("ready", "--stt-only").returncode, 0)
+        self.assertNotEqual(self.check_logs("ERROR: test", "--stt-only").returncode, 0)
 
     def test_shared_frontend_ready(self):
         result = self.check_logs(MODE + READY + 'INFO:wyoming_piper.__main__:Automatic stress is disabled.\n')

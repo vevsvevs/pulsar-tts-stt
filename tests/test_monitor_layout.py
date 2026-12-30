@@ -1,4 +1,4 @@
-"""Measure the actual dashboard in Chrome, without starting speech services."""
+"""Check both web pages in Chrome without starting speech services."""
 import html
 from pathlib import Path
 import subprocess
@@ -11,13 +11,36 @@ window.addEventListener('load', () => {
   try {
     for (const frame of document.querySelectorAll('iframe')) {
       const doc = frame.contentDocument, width = Number(frame.width);
-      const check = (ok, name) => { if (!ok) throw Error(width + 'px: ' + name); };
+      const {page, mode} = frame.dataset;
+      const check = (ok, name) => { if (!ok) throw Error(page + ' ' + mode + ' ' + width + 'px: ' + name); };
+      const box = e => e.getBoundingClientRect();
+      const heading = doc.querySelector('main > header > h1');
+      const back = doc.querySelector('main > header > a.back');
+      check(heading?.textContent === 'Pulsar TTS/STT' && back, 'app header');
+      const title = box(heading), button = box(back);
+      check(title.width > 0 && title.height > 0 && title.bottom <= box(doc.querySelector('nav')).top,
+            'title above tabs');
+      if (mode === 'ingress') {
+        check(back.getAttribute('href') === '/config/app/1234abcd_pulsar_tts_stt_dev/info' &&
+              back.target === '_top', 'Home Assistant destination');
+        check(!back.hidden && button.width >= 44 && button.height >= 44 &&
+              frame.contentWindow.getComputedStyle(back).visibility === 'visible', 'visible back button');
+        check(button.left >= 0 && button.right <= title.left &&
+              Math.abs(button.top + button.height/2 - title.top - title.height/2) < 1,
+              'back button left of title');
+      } else {
+        check(back.hidden && !back.hasAttribute('href') && !button.width && !button.height,
+              'no standalone back button');
+      }
+      if (page === 'settings') {
+        check(doc.documentElement.scrollWidth <= width, 'horizontal overflow');
+        continue;
+      }
       frame.contentWindow.render({components:[
         {name:'tts', label:'GigaEdge · мужской · Обработка текста', state:'idle'},
         {name:'stt', label:'GigaAM v4 E2E RNN-T', state:'unloaded'},
         {name:'conversation', state:'disabled'}
       ]});
-      const box = e => e.getBoundingClientRect();
       const cells = Array.from(doc.querySelectorAll('.summary-facts > div'), box);
       const cols = width > 770 ? 4 : 2;
       check(cells.length === 6, 'summary metrics');
@@ -49,14 +72,21 @@ window.addEventListener('load', () => {
 
 
 def main():
-    source = (Path(__file__).resolve().parents[1] / 'runtime/monitor.html').read_text(encoding='utf-8')
-    source = source.replace('<head>', '<head><script>window.fetch=()=>new Promise(()=>{})</script>', 1)
+    runtime = Path(__file__).resolve().parents[1] / 'runtime'
     # Frame widths also work when headless Chrome enforces a minimum window width.
-    frames = ''.join(f'<iframe width="{w}" height="850" srcdoc="{html.escape(source)}"></iframe>'
-                     for w in (1024, 375))
+    frames = []
+    for name in ('monitor', 'settings'):
+        source = (runtime / f'{name}.html').read_text(encoding='utf-8')
+        source = source.replace('<head>', '<head><script>window.fetch=()=>new Promise(()=>{})</script>', 1)
+        # Match AppLink.render for a repository-prefixed Dev installation.
+        ingress = source.replace('data-ha-back hidden', 'href="/config/app/1234abcd_pulsar_tts_stt_dev/info"', 1)
+        for mode, markup in (('standalone', source), ('ingress', ingress)):
+            for width in (1024, 375):
+                frames.append(f'<iframe width="{width}" height="850" data-page="{name}" data-mode="{mode}" '
+                              f'srcdoc="{html.escape(markup)}"></iframe>')
     with tempfile.TemporaryDirectory() as tmp:
         page = Path(tmp) / 'layout.html'
-        page.write_text('<!doctype html><meta charset="utf-8"><body>' + frames + CHECK, encoding='utf-8')
+        page.write_text('<!doctype html><meta charset="utf-8"><body>' + ''.join(frames) + CHECK, encoding='utf-8')
         result = subprocess.run([
             'google-chrome', '--headless', '--disable-gpu', '--disable-background-networking',
             '--no-first-run', '--no-default-browser-check', f'--user-data-dir={tmp}/profile',

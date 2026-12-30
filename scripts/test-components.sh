@@ -54,7 +54,7 @@ data=json.load(urllib.request.urlopen("http://127.0.0.1:8099/api/status",timeout
 row=next(c for c in data["components"] if c["name"]=="frontend")
 assert row["pid"] is None and row["shared"] and row["profile"]=="gigaedge", row
 assert row["threads"]==1 and not row["consumers"], row'
-docker exec -e 'EXPECTED_TTS=Pulsar TTS' "$cid" python /tests/smoke.py --timeout 60
+docker exec -e 'EXPECTED_TTS=Pulsar TTS' "$cid" python /tests/smoke.py --probe --timeout 60
 frontend_pid() {
     docker exec "$cid" python -c '
 import json,urllib.request
@@ -79,7 +79,7 @@ for _ in range(75):
         break
     time.sleep(1)
 else: raise TimeoutError("TTS did not unload")'
-docker exec -e 'EXPECTED_TTS=Pulsar TTS' "$cid" python /tests/smoke.py --timeout 60
+docker exec -e 'EXPECTED_TTS=Pulsar TTS' "$cid" python /tests/smoke.py --probe --timeout 60
 reloaded=$(frontend_pid)
 test "$reloaded" != "$shared"
 echo "SHARED_FRONTEND_RELOAD_OK $shared -> $reloaded"

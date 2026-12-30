@@ -1,45 +1,28 @@
 """Reset a real TCP client just before delivering a GigaAM result, then reconnect.
 
-Run in an isolated image with verified speech models. Use only synthetic audio,
-keep it in memory and do not print the recognized text.
+Use the synthetic WAV from the release checks and do not print recognized text.
 """
 import asyncio
 import os
+from pathlib import Path
 import socket
 import struct
 import tempfile
 from unittest.mock import patch
 
-import numpy as np
 from wyoming.asr import Transcribe
 from wyoming.audio import AudioStart, AudioChunk, AudioStop
 from wyoming.event import async_read_event, async_write_event
 
 import gateway
 import gigaam
-from gigaedge_models import BUNDLED
-from gigaedge_tts import Engine
+from stt import read_pcm
 from worker import Worker
 
 
-async def fixture():
-    engine = Engine(BUNDLED / 'model', 1, 'GigaEdge · женский', prepared=True)
-    data = bytearray()
-
-    async def collect(event):
-        data.extend(event.payload)
-
-    try:
-        await engine.pcm("Включи свет в комнате.".encode(), collect)
-    finally:
-        await engine.bridge.close()
-    src = np.frombuffer(data, '<i2')
-    assert len(src) > 8000
-    return np.interp(np.arange(0, len(src), 1.5), np.arange(len(src)), src).astype('<i2').tobytes()
-
-
 async def run(work):
-    pcm = await fixture()
+    pcm = read_pcm(Path('/samples/lite-0.wav'))
+    assert len(pcm) > 16000 and any(pcm)
     label = os.environ.get('CHECK_MODEL', gigaam.ALIASES['v4_e2e_rnnt'])
     key = gigaam.MODELS[label]
     folder = gigaam.CACHE / key

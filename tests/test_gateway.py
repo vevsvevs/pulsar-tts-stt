@@ -457,7 +457,7 @@ class LiveSettings(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(control.result['state'], 'done', control.result)
 
             async with runtime.gateway.request('tts'):
-                task = asyncio.create_task(change(frontend_threads=3))
+                task = asyncio.create_task(change(threads=3))
                 for _ in range(100):
                     if runtime.gateway.paused:
                         break
@@ -480,14 +480,21 @@ class LiveSettings(unittest.IsolatedAsyncioTestCase):
             await change(tts_idle=3)
             self.assertIs(frontend, workers['frontend'])
             self.assertIs(router, workers['tts'])
-            await change(threads=3)
+            await change(threads=2)
+            self.assertEqual(workers['frontend'].threads, 2)
             self.assertIsNot(router, workers['tts'])
             self.assertIsNot(frontend, workers['frontend'])
             await change(frontend_profile='ruaccent')
             router, frontend = workers['tts'], workers['frontend']
             self.assertFalse(frontend.shared)
             self.assertIsNone(frontend.pid)
+            await change(threads=3)
+            self.assertIsNot(frontend, workers['frontend'])
+            self.assertIsNot(router, workers['tts'])
+            router, frontend = workers['tts'], workers['frontend']
+            self.assertEqual(frontend.threads, 3)
             await change(frontend_profile='silero')
+            self.assertEqual(workers['frontend'].threads, 3)
             self.assertIs(router, workers['tts'])
             self.assertIsNot(frontend, workers['frontend'])
             await change(frontend_profile='gigaedge')

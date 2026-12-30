@@ -187,11 +187,14 @@ async def reject_unknown_voice(client: AsyncTcpClient, timeout: float) -> None:
     )
 
 
-async def run(port: int, timeout: float, reference: bool) -> list[dict]:
+async def run(port: int, timeout: float, reference: bool, *, probe=False) -> list[dict]:
     phrases = PHRASES.read_text(encoding="utf-8").splitlines()
     rows = []
     async with AsyncTcpClient("127.0.0.1", port) as client:
         await describe(client, reference, timeout)
+        if probe:
+            # Lifecycle checks only need one successful request and the correct catalog.
+            return [await synthesize(client, "probe", (phrases[0],), timeout)]
         for index, phrase in enumerate(phrases, 1):
             rows.append(await synthesize(client, f"phrase-{index:02}", (phrase,), timeout))
         # Длинная первая фраза отделяется и озвучивается, даже пока вторая не закончена.
@@ -235,13 +238,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=10200)
     parser.add_argument("--timeout", type=float, default=30, help="Секунд на запрос")
+    parser.add_argument("--probe", action="store_true", help="Проверить каталог и одну фразу")
     parser.add_argument("--reference", action="store_true", help="Допустить старый каталог")
     parser.add_argument("--output", help="Путь отчёта JSON или '-' для stdout")
     parser.add_argument("--compare", type=Path, help="Сравнить с сохранённым отчётом JSON")
     args = parser.parse_args()
 
     try:
-        rows = asyncio.run(run(args.port, args.timeout, args.reference))
+        rows = asyncio.run(run(args.port, args.timeout, args.reference, probe=args.probe))
         if args.compare:
             compare(rows, args.compare)
         if args.output:

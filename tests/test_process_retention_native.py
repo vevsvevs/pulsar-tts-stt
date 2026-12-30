@@ -30,7 +30,7 @@ async def until(check):
 async def expire(worker):
     await until(lambda: not worker.active)
     worker.set_idle(.12)
-    await until(lambda: worker.status()['state'] == 'unloaded')
+    await until(lambda: not worker.stopping and worker.status()['state'] == 'unloaded')
     worker.set_idle(60)
     assert worker.timer is None and not worker.model_measured
 
@@ -69,29 +69,38 @@ async def check_processes_stopped(before):
     assert not remaining, ('startup left child processes', remaining)
 
 
-async def startup_retention(service, label):
+async def startup_retention(service, label, tts):
     """Only user requests can start the retention cycle, never a boot probe."""
     before = running()
-    cfg = dict(settings.DEFAULTS, threads=2, frontend_threads=1, mode=settings.MODES[1],
-               tts_idle=1, tts_keep_processes=True, stt=True, stt_model=label,
+    cfg = dict(settings.DEFAULTS, threads=2, mode=settings.MODES[1],
+               tts=tts, tts_idle=1, tts_keep_processes=True,
+               stt=bool(label), stt_model=label or gigaam.DEFAULT,
                stt_idle=1, stt_keep_processes=True, stt_prepack=True)
     settings.save(cfg)
     await service.switch(cfg, ({}, None), startup=True)
     assert service.stt_warmup is None
-    await service.tts_warmup
     workers = service.gateway.workers
-    text = workers['frontend']
-    voices = workers['tts'].workers
-    assert text.shared and not text.status()['consumers']
-    for worker in (workers['stt'], *voices.values(), text):
+    probes = []
+    if label:
+        probes.append(workers['stt'])
+    else:
+        assert 'stt' not in workers
+    if tts:
+        await service.tts_warmup
+        text = workers['frontend']
+        assert text.shared and not text.status()['consumers']
+        probes.extend([*workers['tts'].workers.values(), text])
+    else:
+        assert service.tts_warmup is None and set(workers) == {'stt'}
+    for worker in probes:
         status = worker.status()
         assert worker.keep_process and not worker.suspended and status['pid'] is None, status
-        assert (status['startup_seconds'] is None) == (worker is workers['stt']), status
+        assert (status['startup_seconds'] is None) == (worker.name == 'stt'), status
         assert status['state'] == 'unloaded' and status['unload_in'] is None, status
         assert status['requests'] == status['failures'] == 0, status
     assert monitor.snapshot(workers)['engines'] == {'pss_bytes': 0, 'rss_bytes': 0}
     await check_processes_stopped(before)
-    print('STARTUP_PROCESSES_STOPPED', label, 'worker RSS/PSS = 0', flush=True)
+    print('STARTUP_PROCESSES_STOPPED', label or 'TTS', 'worker RSS/PSS = 0', flush=True)
 
 
 async def speech(service, port, profile):
@@ -143,6 +152,17 @@ async def speech(service, port, profile):
     assert not any(w.pid for w in (alisa,text,edge))
 
 
+async def transcribe(port, pcm):
+    async with AsyncTcpClient('127.0.0.1', port) as client:
+        for request in (Transcribe(language='ru'), AudioStart(16000,2,1),
+                        AudioChunk(16000,2,1,pcm), AudioStop()):
+            await client.write_event(request.event())
+        event = await client.read_event()
+        assert event and event.type=='transcript',event
+        text = Transcript.from_event(event).text.lower()
+        assert 'дом' in text and 'двер' in text, text
+
+
 async def recognition(service, port):
     worker = service.gateway.workers['stt']
     assert worker.keep_process and not worker.pid
@@ -152,14 +172,7 @@ async def recognition(service, port):
         if i == 1:
             await worker.preload_stt()
             assert worker.model_measured
-        async with AsyncTcpClient('127.0.0.1', port) as client:
-            for request in (Transcribe(language='ru'), AudioStart(16000,2,1),
-                            AudioChunk(16000,2,1,pcm), AudioStop()):
-                await client.write_event(request.event())
-            event = await client.read_event()
-            assert event and event.type=='transcript',event
-            text = Transcript.from_event(event).text.lower()
-            assert 'дом' in text and 'двер' in text, text
+        await transcribe(port, pcm)
         await until(lambda: worker.active == 0)
         assert not pid or pid == worker.pid
         pid = worker.pid
@@ -172,8 +185,31 @@ async def recognition(service, port):
         assert 0 < retained < active
         assert worker.requests == i+1
         print('RETAIN_STT_OK', i,pid,active//1024,retained//1024,flush=True)
-    await service.switch(dict(service.config, stt=False),({},None))
+    # Turn retention off, then verify the same expiry path stops the PID.
+    await service.switch(dict(service.config, stt_keep_processes=False), ({}, None))
     assert not worker.pid
+    await transcribe(port, pcm)
+    await until(lambda: not worker.active)
+    assert worker.model_loaded and not worker.keep_process
+    await expire(worker)
+    assert not worker.pid and not ready_path(worker.socket).exists()
+    print('STT_IDLE_EXIT_OK', flush=True)
+
+
+async def timer_transition(service):
+    # The saved packing preference takes effect only at zero.
+    timed = service.gateway.workers['stt']
+    await service.switch(dict(service.config, stt_idle=0), ({}, None))
+    await service.stt_warmup
+    worker = service.gateway.workers['stt']
+    assert timed.closing and worker is not timed
+    assert worker.model_loaded and worker.last_load > 0 and not worker.requests
+    assert worker.timer is None and not worker.suspended
+    await service.switch(dict(service.config, stt_idle=1), ({}, None))
+    assert not worker.pid and worker.closing
+    assert not service.gateway.workers['stt'].pid and service.stt_warmup is None
+    assert settings.load()['stt_prepack']
+    print('STT_PREPACK_TIMER_OK', worker.label, flush=True)
 
 
 async def main():
@@ -184,27 +220,20 @@ async def main():
         async with server:
             try:
                 port = server.sockets[0].getsockname()[1]
-                label = os.environ['CHECK_MODEL']
-                assert (gigaam.CACHE / gigaam.MODELS[label]).is_dir()
-                await startup_retention(service, label)
-                if '--check-stt-timer' in sys.argv:
-                    # The saved packing preference takes effect only at zero.
-                    timed = service.gateway.workers['stt']
-                    await service.switch(dict(service.config, stt_idle=0), ({}, None))
-                    await service.stt_warmup
-                    worker = service.gateway.workers['stt']
-                    assert timed.closing and worker is not timed
-                    assert worker.model_loaded and worker.last_load > 0 and not worker.requests
-                    assert worker.timer is None and not worker.suspended
-                    await service.switch(dict(service.config, stt_idle=1), ({}, None))
-                    assert not worker.pid and worker.closing
-                    assert not service.gateway.workers['stt'].pid and service.stt_warmup is None
-                    assert settings.load()['stt_prepack']
-                    print('STT_PREPACK_TIMER_OK', label, flush=True)
+                tts = '--stt-only' not in sys.argv
+                label = None if '--tts-only' in sys.argv else os.environ['CHECK_MODEL']
+                if label:
+                    assert (gigaam.CACHE / gigaam.MODELS[label]).is_dir()
+                await startup_retention(service, label, tts)
+                if label:
+                    if '--check-stt-timer' not in sys.argv:
+                        await recognition(service, port)
+                    await timer_transition(service)
+                    await service.switch(dict(service.config, stt=False), ({}, None))
+                if not tts or '--check-stt-timer' in sys.argv:
                     return
                 # Exercise the original workers directly, without turning
                 # retention off and back on between startup and first use.
-                await recognition(service, port)
                 for profile in settings.FRONTEND_PROFILES:
                     if profile != service.config['frontend_profile']:
                         cfg = dict(service.config, tts_keep_processes=True, frontend_profile=profile)

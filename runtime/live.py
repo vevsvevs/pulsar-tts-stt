@@ -16,7 +16,6 @@ from worker import Worker
 
 LOG = logging.getLogger('pulsar.live')
 ACCESS = ('ha_url', 'ha_token', 'ha_allowed_ip')
-TEXT = ('frontend_profile', 'frontend_threads')
 
 
 class Runtime:
@@ -196,8 +195,8 @@ class Runtime:
         diff = {k for k in cfg if old[k] != cfg[k]}
         changed = lambda *keys: bool(diff.intersection(keys))
         update_tts = changed('tts', 'threads', 'mode')
-        update_frontend = changed('tts', *TEXT)
-        # Shared SDK owns the resampler and both thread settings. Never leave
+        update_frontend = changed('tts', 'threads', 'frontend_profile')
+        # Shared SDK owns the resampler and the text and voice sessions. Never leave
         # a logical GigaEdge voice referring to a retired SDK worker.
         if 'gigaedge' in (old['frontend_profile'], cfg['frontend_profile']):
             update_tts = update_frontend = update_tts or update_frontend
@@ -219,7 +218,7 @@ class Runtime:
         if update_frontend:
             new.pop('frontend', None)
             if cfg['tts'] and 'PULSAR_EXPERIMENT_FRONTEND' not in os.environ:
-                new['frontend'] = FrontendWorker(self.directory, cfg['frontend_threads'],
+                new['frontend'] = FrontendWorker(self.directory, cfg['threads'],
                                                  cfg['frontend_profile'])
         if update_tts:
             new.pop('tts', None)
@@ -309,7 +308,7 @@ class Runtime:
                     f"STT  {cfg['stt_model'] if cfg['stt'] else 'выкл'}",
                     f"Упаковка весов  {'да' if prepack else 'нет'}",
                     f"LLM  {'GigaEdge' if cfg['conversation'] else 'выкл'}",
-                    f"Потоки  TTS {cfg['threads']}  текст {cfg['frontend_threads']}"
+                    f"Потоки  TTS {cfg['threads']}"
                     f"  STT {cfg['stt_threads']}  LLM {cfg['conversation_threads']}"])
             if not startup:
                 self.saved = cfg

@@ -1,26 +1,24 @@
 """Actual private engines, model caches, and authorized virtual-house Assist actions.
 
-Run in the built image with the pinned SDK fixture mounted at /fixture.
+Run in the built image. Only the agent needs the SDK fixture at /fixture.
 Never connect tests to the user's Home Assistant.
 """
+import argparse
 import asyncio
 import hashlib
 import math
 from array import array
 import os
-import threading
-from http.server import ThreadingHTTPServer
-from pathlib import Path
 
 from gigaedge_models import prepare
 from gigaedge_native import Bridge
-from gigaedge_tts import Engine
-from gigaedge_conversation import Backend
 
 Bridge.diagnostics = True
 
 
 async def synthesize(folder, label):
+    from gigaedge_tts import Engine
+
     engine = Engine(folder / 'model', 2, label)
     audio = bytearray()
 
@@ -47,6 +45,7 @@ async def synthesize(folder, label):
 
 
 async def conversation(folder):
+    from gigaedge_conversation import Backend
     from virtual_ha import VirtualAPI
     api = VirtualAPI()
     virtual = api.house
@@ -66,16 +65,20 @@ async def conversation(folder):
         await backend.close()
 
 
-async def main():
+async def main(group):
     # The native bridge refuses to run as container PID 1.
     if os.getpid() == 1:
         raise RuntimeError('Run the direct GigaEdge test with docker run --init')
-    tts = prepare('tts')
-    female = await synthesize(tts, 'GigaEdge · женский')
-    male = await synthesize(tts, 'GigaEdge · мужской')
-    assert female != male
-    await conversation(prepare('function_calling'))
+    if group in ('all', 'edge'):
+        tts = prepare('tts')
+        female = await synthesize(tts, 'GigaEdge · женский')
+        male = await synthesize(tts, 'GigaEdge · мужской')
+        assert female != male
+    if group in ('all', 'agent'):
+        await conversation(prepare('function_calling'))
 
 
 if __name__ == '__main__':
-    asyncio.run(asyncio.wait_for(main(), timeout=900))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('group', nargs='?', choices=('all', 'edge', 'agent'), default='all')
+    asyncio.run(asyncio.wait_for(main(parser.parse_args().group), timeout=900))

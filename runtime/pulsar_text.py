@@ -69,7 +69,7 @@ class PulsarText:
             from silero_stress import load_components
             self.a,self.h=load_components(
                 accent_rules=True, accent_model=True, homograph_rules=True, homograph_model=True,
-                threads=cfg.get('frontend_threads',1))
+                threads=cfg.get('threads',1))
 
     def start_request(self):
         self.cache.clear()

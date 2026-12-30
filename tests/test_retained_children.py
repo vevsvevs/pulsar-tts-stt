@@ -135,7 +135,7 @@ class RetainedWorker(unittest.IsolatedAsyncioTestCase):
             with self.subTest(profile=profile), \
                     patch('mitrokun_profiles.Mitrokun', side_effect=lambda *a: Mock()) as factory, \
                     patch.object(worker_memory, 'trim') as trim:
-                pipe = frontend.Pipeline(dict(frontend_profile=profile, frontend_threads=2))
+                pipe = frontend.Pipeline(dict(frontend_profile=profile, threads=2))
                 initial = weakref.ref(pipe.external)
                 await pipe.control(frontend.SUSPEND)
                 self.assertIsNone(initial())

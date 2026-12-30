@@ -16,10 +16,22 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - id: paths
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: |
-          if ! git diff --quiet HEAD^ HEAD -- Dockerfile .dockerignore scripts/{build-overlay.sh,overlay.Dockerfile,test-pages.sh,stage.sh} tests/overlays.sh; then
+          changed() {
+            if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              ! git diff --quiet "$BEFORE" HEAD -- "$@"
+            else
+              return 0
+            fi
+          }
+          if changed runtime/{settings,monitor}.html tests/test_monitor_layout.py; then
+            python3 tests/test_monitor_layout.py
+          fi
+          if changed Dockerfile .dockerignore scripts/{build-overlay.sh,overlay.Dockerfile,test-pages.sh} tests/overlays.sh; then
             echo "overlays=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Check both catalogs and simulate the release pipeline

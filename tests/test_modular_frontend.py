@@ -21,7 +21,7 @@ class ProfileDispatch(unittest.TestCase):
         self.native.transform.return_value = 'два часа'
 
     def pipeline(self, profile, **kwargs):
-        config = dict(DEFAULTS, frontend_threads=2, frontend_profile=profile)
+        config = dict(DEFAULTS, threads=2, frontend_profile=profile)
         pipeline = Pipeline(config, **kwargs)
         self.addCleanup(pipeline.close)
         return pipeline

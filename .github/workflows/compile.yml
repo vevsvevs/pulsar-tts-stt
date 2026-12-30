@@ -27,7 +27,6 @@ jobs:
       model_image: ${{ steps.select.outputs.model_image }}
       version: ${{ steps.select.outputs.version }}
       stable: ${{ steps.select.outputs.stable }}
-      previous: ${{ steps.select.outputs.previous }}
       scan: ${{ steps.select.outputs.scan }}
       force: ${{ steps.select.outputs.force }}
     steps:
@@ -81,6 +80,7 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.commit.outputs.version }}
       mode: ${{ steps.route.outputs.mode }}
+      suites: ${{ steps.route.outputs.suites }}
       origin: ${{ steps.route.outputs.origin }}
       parent_image: ${{ steps.route.outputs.parent_image }}
       parent_revision: ${{ steps.route.outputs.parent_revision }}
@@ -141,11 +141,12 @@ jobs:
           BASE_SHA: ${{ needs.select.outputs.base }}
           TARGET_VERSION: ${{ needs.select.outputs.version }}
         run: bash scripts/build-mode.sh
-      - name: Check documentation and both catalogs
-        if: steps.route.outputs.mode == 'docs'
+      - name: Check prepared sources and catalogs once
+        if: steps.commit.outputs.sha != ''
         run: |
+          bash scripts/stable-config.sh > pulsar/stable.yaml
           bash scripts/catalog.sh "$(mktemp -d)"
-          bash scripts/test-source.sh
+          bash scripts/test-source.sh --after-scan
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: steps.commit.outputs.sha != ''
         with:
@@ -155,7 +156,7 @@ jobs:
           if-no-files-found: error
   test:
     needs: [select, plan]
-    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.sha != '' && needs.plan.outputs.mode != 'docs'
+    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.sha != '' && needs.plan.outputs.suites != 'none'
     permissions:
       contents: read
       actions: read
@@ -177,10 +178,9 @@ jobs:
       REV: ${{ needs.plan.outputs.sha }}
       ARCH: ${{ matrix.arch }}
       HASS_ARCH: ${{ matrix.hass }}
-      SKIP_REFERENCE: 'false'
+      SUITES: ${{ needs.plan.outputs.suites }}
+      VERSION: ${{ needs.plan.outputs.version }}
       MODEL_IMAGE: ${{ needs.select.outputs.model_image }}
-      PREVIOUS: ${{ needs.select.outputs.previous }}
-      PREVIOUS_NAME: Pulsar TTS
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -193,15 +193,21 @@ jobs:
           SOURCE: ${{ needs.select.outputs.source }}
           REV: ${{ needs.plan.outputs.sha }}
         run: bash scripts/unpack.sh
-      - name: Check the prepared source and stable catalog
+      - name: Check the target version
         run: |
           bash scripts/stable-config.sh > pulsar/stable.yaml
-          version=$(awk '/^version:/ {print $2}' pulsar/stable.yaml | tr -d '"')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          test "$version" = "${{ needs.plan.outputs.version }}"
-          bash scripts/catalog.sh "$(mktemp -d)"
-          bash scripts/test-source.sh
+          source scripts/release-state.sh
+          test "$(app_version pulsar/stable.yaml)" = "$VERSION"
+      - name: Run changed tests against the identical image
+        if: env.MODE == 'docs'
+        env:
+          PARENT_IMAGE: ${{ needs.plan.outputs.parent_image }}
+          PARENT_REVISION: ${{ needs.plan.outputs.parent_revision }}
+        run: |
+          docker pull --platform "linux/$ARCH" "$PARENT_IMAGE"
+          test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$PARENT_IMAGE")" = "$PARENT_REVISION"
+          test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$PARENT_IMAGE")" = "$VERSION"
+          docker tag "$PARENT_IMAGE" "$IMAGE:$VERSION"
       - name: Reuse the verified application or model layers
         if: env.MODE == 'ui' || env.MODE == 'runtime'
         env:
@@ -209,12 +215,12 @@ jobs:
           PARENT_REVISION: ${{ needs.plan.outputs.parent_revision }}
         run: bash scripts/build-overlay.sh
       - name: Verify offline test assets
-        if: env.MODE != 'ui'
+        if: env.MODE == 'full'
         run: |
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
       - id: pins
-        if: env.MODE != 'ui'
+        if: env.MODE == 'full' || env.SUITES == 'all' || contains(env.SUITES, 'agent') || (env.ARCH == 'amd64' && contains(env.SUITES, 'cpu'))
         name: Resolve verified SDK and image inputs
         run: |
           echo "sdk=$(jq -er .sdk.revision lite/update_sources.json)" >> "$GITHUB_OUTPUT"
@@ -226,7 +232,7 @@ jobs:
           deps=$( { git rev-parse HEAD:native/gigaedge/portable_cpu.py HEAD:native/gigaedge/preset.cmake HEAD:scripts/build-gigaedge.sh; jq -c '{sdk,python_base,native_cmake}' lite/update_sources.json; sha256sum lite/debian-packages.json; } | sha256sum | cut -d' ' -f1)
           echo "deps=$deps" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        if: env.MODE != 'ui'
+        if: env.MODE == 'full' || env.SUITES == 'all' || contains(env.SUITES, 'agent') || (env.ARCH == 'amd64' && contains(env.SUITES, 'cpu'))
         with:
           repository: salute-developers/giga-edge-sdk
           ref: ${{ steps.pins.outputs.sdk }}
@@ -296,57 +302,29 @@ jobs:
         run: |
           docker pull "$BASE_IMAGE"
           python3 scripts/check-model-layers.py "$MODEL_IMAGE" "$IMAGE:$VERSION" "$BASE_IMAGE"
-      - name: Test the actual stable and Dev pages with all workers disabled
-        run: |
-          bash scripts/test-pages.sh "$IMAGE:$VERSION"
-          # Build the same lightweight overlay Supervisor uses on this CPU.
-          sed "s|^FROM .*|FROM $IMAGE:$VERSION|" Dockerfile > "$RUNNER_TEMP/DevDockerfile"
-          docker buildx build --builder default --load --pull=false -t pulsar-dev:check -f "$RUNNER_TEMP/DevDockerfile" .
-          bash scripts/test-pages.sh pulsar-dev:check
-      - name: Verify cold offline Dev voices
-        if: env.MODE != 'ui'
-        run: bash scripts/boot.sh pulsar-dev:check dev
-      - name: Check single-model cache offline
-        if: env.MODE != 'ui'
-        run: PYTHONPATH=runtime python3 tests/cache_stt.py
-      - id: offline-tts
-        name: Offline Wyoming and memory checks
-        if: env.MODE != 'ui'
+      - name: Check the actual stable and Supervisor Dev pages offline
         run: |
           test "$(docker inspect --format '{{.Architecture}}' "$IMAGE:$VERSION")" = "$ARCH"
           test "$(docker inspect --format '{{index .Config.Labels "io.hass.arch"}}' "$IMAGE:$VERSION")" = "$HASS_ARCH"
-          bash lite/test.sh
-      - name: Wyoming STT, model switch and offline reload
-        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
-        run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
-      - name: Independently disabled engines, monitor and idle TTS
-        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
-        run: bash scripts/test-components.sh "$IMAGE:$VERSION"
-      - name: GigaEdge voices, output modes, memory and native Assist
-        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
-        run: bash scripts/test-gigaedge.sh "$IMAGE:$VERSION" sdk/example/offline_assistant/virtual_house
-      - name: Cold boot and offline restart
-        if: env.MODE != 'ui'
-        run: |
-          bash scripts/boot.sh "$IMAGE:$VERSION"
-          bash scripts/boot.sh "$IMAGE:$VERSION" dev
-      - name: Save speech test results
-        if: env.MODE != 'ui'
-        run: |
-          mkdir -p release
-          docker run --rm --network none -i --entrypoint python "$IMAGE:$VERSION" -c '
-          import silero_stress, sys
-          stress = silero_stress.load_accentor()
-          for line in sys.stdin:
-              print(stress(line.strip()))' < tests/phrases.txt > release/stress.txt
-          test -s release/stress.txt
-          cp samples/memory.md samples/representations.json release/
-      - name: Push the tested image by architecture and save its digest
+          bash scripts/test-pages.sh "$IMAGE:$VERSION"
+          sed "s|^FROM .*|FROM $IMAGE:$VERSION|" Dockerfile > "$RUNNER_TEMP/DevDockerfile"
+          docker buildx build --builder default --load --pull=false -t pulsar-dev:check -f "$RUNNER_TEMP/DevDockerfile" .
+          bash scripts/test-pages.sh pulsar-dev:check
+      - name: Reuse two validated STT recordings
+        if: env.SUITES == 'all' || contains(env.SUITES, 'stt') || contains(env.SUITES, 'recognition')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            samples/lite-0.wav
+            samples/lite-1.wav
+          key: pulsar-stt-fixtures-v1-${{ matrix.arch }}-${{ hashFiles('lite/test.sh', 'evaluation/wyoming_tts.py') }}
+      - name: Run selected checks (${{ needs.plan.outputs.suites }})
+        run: python3 scripts/run_suites.py
+      - name: Push only newly built images
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p release
-          bash scripts/push-tested.sh
+          if [[ $MODE != docs ]]; then bash scripts/push-tested.sh; fi
           awk '/^## / && ++n==2 {exit} {print}' CHANGELOG.md > release/changes.md
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -357,7 +335,7 @@ jobs:
           if-no-files-found: error
   stage:
     needs: [select, plan, test]
-    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && ((needs.plan.outputs.mode == 'docs' && needs.test.result == 'skipped') || (needs.plan.outputs.mode != 'docs' && needs.test.result == 'success'))
+    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && ((needs.plan.outputs.suites == 'none' && needs.test.result == 'skipped') || (needs.plan.outputs.suites != 'none' && needs.test.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -384,12 +362,13 @@ jobs:
           SOURCE: ${{ needs.select.outputs.source }}
           VERSION: ${{ needs.plan.outputs.version }}
           MODE: ${{ needs.plan.outputs.mode }}
+          SUITES: ${{ needs.plan.outputs.suites }}
           ORIGIN: ${{ needs.plan.outputs.origin }}
           PARENT_IMAGE: ${{ needs.plan.outputs.parent_image }}
         run: |
           source scripts/release-state.sh
           check_heads "$BASE" "$SOURCE"
-          if [[ $MODE == docs ]]; then
+          if [[ $MODE == docs && $SUITES == none ]]; then
             exec bash scripts/reuse-catalog.sh
           fi
           for arch in amd64 arm64; do
@@ -444,18 +423,35 @@ jobs:
     timeout-minutes: 150
     env:
       IMAGE: pulsar-test
-      SKIP_REFERENCE: 'true'
+      MODE: full
+      ARCH: ${{ matrix.arch }}
+      HASS_ARCH: ${{ matrix.hass }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-      - name: Source and verified assets
+          fetch-depth: 0
+      - name: Select pull request checks against the verified base
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ github.event.pull_request.base.sha }}
         run: |
+          source scripts/release-state.sh
           bash scripts/stable-config.sh > pulsar/stable.yaml
-          version=$(awk '/^version:/ {print $2}' pulsar/stable.yaml | tr -d '"')
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          bash scripts/test-source.sh
-          PYTHONPATH=runtime python3 tests/cache_stt.py
+          export TARGET_VERSION=$(app_version pulsar/stable.yaml)
+          echo "VERSION=$TARGET_VERSION" >> "$GITHUB_ENV"
+          BASE_SHA=$(git rev-parse origin/main) bash scripts/build-mode.sh
+      - name: Verify build assets
+        env:
+          SUITES: ${{ steps.pr.outputs.suites }}
+        run: |
+          if [[ $SUITES != all ]]; then
+            source scripts/release-state.sh
+            ref=$(pinned_image Dockerfile)
+            docker pull "$ref"
+            echo "MODEL_IMAGE=$ref" >> "$GITHUB_ENV"
+          fi
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
       - id: pins
@@ -487,21 +483,15 @@ jobs:
             PYTHON_BASE=${{ steps.pins.outputs.base }}
             APT_FINGERPRINT=${{ hashFiles('lite/debian-packages.json') }}
           cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
-      - id: offline-tts
-        name: Wyoming synthesis
-        if: ${{ !cancelled() && steps.tested-image.outcome == 'success' }}
-        run: bash lite/test.sh
-      - name: Wyoming recognition and safe idle
-        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
-        run: bash scripts/test-stt.sh "$IMAGE:$VERSION"
-      - name: Disabled engines and monitor
-        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
-        run: bash scripts/test-components.sh "$IMAGE:$VERSION"
-      - name: GigaEdge voices, output modes and virtual-house Assist
-        if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
-        run: bash scripts/test-gigaedge.sh "$IMAGE:$VERSION" sdk/example/offline_assistant/virtual_house
-      - name: Offline restart
-        if: ${{ !cancelled() && steps.tested-image.outcome == 'success' }}
+      - name: Check the actual stable and Supervisor Dev pages offline
         run: |
-          bash scripts/boot.sh "$IMAGE:$VERSION"
-          bash scripts/boot.sh "$IMAGE:$VERSION" dev
+          test "$(docker inspect --format '{{.Architecture}}' "$IMAGE:$VERSION")" = "$ARCH"
+          test "$(docker inspect --format '{{index .Config.Labels "io.hass.arch"}}' "$IMAGE:$VERSION")" = "$HASS_ARCH"
+          bash scripts/test-pages.sh "$IMAGE:$VERSION"
+          sed "s|^FROM .*|FROM $IMAGE:$VERSION|" Dockerfile > "$RUNNER_TEMP/DevDockerfile"
+          docker buildx build --builder default --load --pull=false -t pulsar-dev:check -f "$RUNNER_TEMP/DevDockerfile" .
+          bash scripts/test-pages.sh pulsar-dev:check
+      - name: Run image checks
+        env:
+          SUITES: ${{ steps.pr.outputs.suites }}
+        run: python3 scripts/run_suites.py

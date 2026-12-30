@@ -6,7 +6,10 @@ const vm = require('node:vm');
 const source = name => fs.readFileSync(path.join(__dirname, '..', 'runtime', name), 'utf8');
 const script = html => html.match(/<script>([\s\S]*)<\/script>/)[1];
 const settings = source('settings.html');
-assert(!/<header\b|<h1\b|id="status"/.test(settings));
+assert.deepEqual(settings.match(/<h1>.*?<\/h1>/g),['<h1>Pulsar TTS/STT</h1>']);
+assert(settings.includes('data-ha-back hidden target="_top"'));
+assert(!/history\.(back|go)/.test(settings));
+assert(!/id="status"/.test(settings));
 assert(settings.includes('id="reset">Отменить</button>'));
 assert(settings.includes('<a href="./">Мониторинг</a><a href="./settings" aria-current="page">Настройки</a>'));
 assert(settings.includes('>Замена в распознанном тексте</strong>'));
@@ -17,7 +20,7 @@ function fieldOrder(title,expected){
   const fields=[...card.matchAll(/<label for="([^"]+)"|id="(toggleReplacements)"/g)];
   assert.deepEqual(fields.map(m=>m[1]||m[2]),expected);
 }
-fieldOrder('Синтез речи',['tts_model','mode','frontend_profile','threads','frontend_threads','tts_idle','tts_keep_processes']);
+fieldOrder('Синтез речи',['tts_model','mode','frontend_profile','threads','tts_idle','tts_keep_processes']);
 fieldOrder('Распознавание речи',['stt_model','toggleReplacements','stt_threads','stt_idle','stt_keep_processes','stt_prepack','keep_models']);
 fieldOrder('Разговорный агент',['conversation_area_id','conversation_gender','conversation_pronoun','ha_url','ha_token','ha_allowed_ip','conversation_threads','conversation_idle']);
 assert(settings.includes('<h3>Подключение к Home Assistant</h3>'));
@@ -26,7 +29,7 @@ assert(settings.includes('<div class="row"><label for="ha_allowed_ip">'));
 // The only operation status must also be visible while the settings form is hidden.
 assert.match(settings, /id="save">Сохранить<\/button><\/div>\s*<\/form>\s*<p id="saveStatus"[^>]*role="status"/);
 const expected = ['frontend_profile'];
-const selectors = [...settings.matchAll(/<select name="(frontend_[^"]+)"[^>]*>(.*?)<\/select>/g)].filter(m=>m[1]!=='frontend_threads');
+const selectors = [...settings.matchAll(/<select name="(frontend_[^"]+)"[^>]*>(.*?)<\/select>/g)];
 assert.deepEqual(selectors.map(m=>m[1]), expected);
 for (const [,name,html] of selectors) {
   assert.deepEqual([...html.matchAll(/<option value="([^"]+)"/g)].map(m=>m[1]), ['gigaedge','ruaccent','silero'], name);
@@ -45,7 +48,9 @@ assert.equal([...settings.matchAll(/Не выгружать рабочие пр�
 assert.equal([...settings.matchAll(/Ускоряет повторную загрузку модели, но требует больше памяти\./g)].length,2);
 assert(!settings.includes('conversation_keep_processes'));
 for (const name of ['tts','stt','conversation']) assert(settings.includes('name="'+name+'" aria-label='));
-assert(settings.includes('name="frontend_threads"'));
+assert(!settings.includes('frontend_threads'));
+assert(!settings.includes('textThreadsHint'));
+assert.equal([...settings.matchAll(/<strong>Потоки CPU<\/strong>/g)].length,3);
 assert(!settings.includes('frontend_unload_with_tts'));
 assert(settings.includes('Текстовый конвейер Alisa'));
 assert(!settings.includes('Включён</label>'));
@@ -72,11 +77,11 @@ class Element {
 }
 const checkMonitor=require('./test_monitor_ui.js');
 async function checkToken() {
-  const ids=new Map(['form','conversation','conversation_area_id','areaHint','profileHint','textThreadsHint','frontend_profile','reloadAreas','saveStatus','cacheSize','progress','rows','replacements','toggleReplacements','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
+  const ids=new Map(['form','conversation','conversation_area_id','areaHint','profileHint','frontend_profile','reloadAreas','saveStatus','cacheSize','progress','rows','replacements','toggleReplacements','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
   const token=ids.get('ha_token'), url=ids.get('ha_url'), form=ids.get('form');
   token.name='ha_token'; token.type='password'; token.select=()=>{};
   url.name='ha_url';url.type='url';
-  const keys=['threads','frontend_threads','stt_threads','conversation_threads'];
+  const keys=['threads','stt_threads','conversation_threads'];
   const controls=keys.map(name=>{
     assert(settings.includes('<select name="'+name+'" id="'+name+'" required></select>'));
     const field=Object.assign(new Element('select'),{name,type:'select-one'});
@@ -165,7 +170,6 @@ async function checkToken() {
     field.value='2';
   }
   assert.equal(profile.value,'gigaedge');
-  assert(ids.get('textThreadsHint').textContent.includes('Alisa и GigaEdge'));
   assert(ids.get('profileHint').textContent.includes('Минимальный расход памяти'));
   profile.value='ruaccent';profile.onchange();
   assert(ids.get('profileHint').textContent.includes('больше памяти'));
@@ -173,11 +177,10 @@ async function checkToken() {
   assert(ids.get('profileHint').textContent.includes('отдельный обработчик'));
   let payload=await submit();assert(!('ha_token' in payload));
   assert.equal(payload.frontend_profile,'silero');
-  assert(ids.get('textThreadsHint').textContent.includes('Только для обработчика Mitrokun'));
+  assert.deepEqual(Object.keys(payload).filter(name=>name.endsWith('threads')),keys);
   assert(!('frontend_accent' in payload));
   ids.get('reset').onclick();
   assert.equal(profile.value,'gigaedge');
-  assert(ids.get('textThreadsHint').textContent.includes('Alisa и GigaEdge'));
   assert(ids.get('profileHint').textContent.includes('Минимальный расход памяти'));
   for(const field of controls)assert.equal(payload[field.name],2);
   view.choices.threads=[1];

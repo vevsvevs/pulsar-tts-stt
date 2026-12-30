@@ -14,12 +14,12 @@ VOICES = ('Alisa', 'GigaEdge · женский', 'GigaEdge · мужской')
 from cpu_limits import MAX_THREADS, thread_limit
 from gigaam import MODELS, ALIASES as STT_ALIASES, DEFAULT as STT_DEFAULT
 STT_MODELS = tuple(MODELS)
-THREAD_FIELDS = ('threads', 'frontend_threads', 'stt_threads', 'conversation_threads')
+THREAD_FIELDS = ('threads', 'stt_threads', 'conversation_threads')
 MODES = ('Оригинал', 'Пересчёт · 48 000 Гц')
 FRONTEND_PROFILES = ('gigaedge', 'ruaccent', 'silero')
 DEFAULTS = dict(diagnostics=False, log_dialogues=False, log_tts_text=False, keep_models=True,
                 tts=True, threads=1, tts_idle=0, tts_keep_processes=False, tts_model='Alisa', mode=MODES[0],
-                frontend_profile='gigaedge', frontend_threads=1,
+                frontend_profile='gigaedge',
                 stt=False, stt_threads=2, stt_idle=0, stt_keep_processes=False, stt_prepack=False,
                 stt_model=STT_DEFAULT, stt_replacements=[], conversation=False,
                 conversation_gender="auto", conversation_pronoun="formal",
@@ -69,7 +69,7 @@ def integer(settings, name, default, lo, hi):
 def migrate_profile(value):
     """Translate saved settings only. Reject the old controls on API writes."""
     saved = dict(value)
-    for field in ('conversation_room_cache', 'frontend_yo', 'frontend_homographs',
+    for field in ('conversation_room_cache', 'frontend_threads', 'frontend_yo', 'frontend_homographs',
                   'frontend_dictionary', 'frontend_stress', 'frontend_homograph_rules',
                   'frontend_homograph_model', 'frontend_pulsar_rules', 'frontend_unload_with_tts'):
         saved.pop(field, None)
@@ -214,7 +214,7 @@ def check_threads(value, limit=None):
 
 def load(path=None, *, supervisor_token=None):
     if path is not None:
-        return read(Path(path))
+        return migrate_profile(read(Path(path)))
     if CONFIG.exists():
         return effective(validate(migrate_profile(read(CONFIG))))
     value = read(LEGACY)

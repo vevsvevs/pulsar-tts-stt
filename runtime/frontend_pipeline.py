@@ -27,7 +27,7 @@ def resolve(profile, giga):
 class Pipeline:
     def __init__(self, cfg, *, route=None):
         self.profile = resolve(cfg['frontend_profile'], False)
-        self.threads = cfg['frontend_threads']
+        self.threads = cfg['threads']
         self.route = route
         if route not in (None, 'structured', 'full'):
             raise ValueError('Unknown synthesis route')

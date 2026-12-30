@@ -13,10 +13,11 @@ import shared_speech as shared
 
 class TestVoiceStartup(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.cfg = dict(threads=2, frontend_threads=1, mode='resample48',
+        self.cfg = dict(threads=2, mode='resample48',
                         diagnostics=True, ha_token='PRIVATE-KEY')
         with patch.object(shared, 'prepare', return_value=Path('/stock')):
             self.sdk = shared.SharedSDK(self.cfg)
+        self.assertEqual(self.sdk.bridge.args, ('--shared', '/stock/model', '2', '2'))
         self.addCleanup(self.sdk.close)
         self.sdk._watch = Mock()
         self.sdk._exchange = AsyncMock()
@@ -221,7 +222,7 @@ class TestVoiceStartup(unittest.IsolatedAsyncioTestCase):
 class TestChildExit(unittest.IsolatedAsyncioTestCase):
     async def test_cached_model_exits_before_error_frame(self):
         with patch.object(shared, 'prepare', return_value=Path('/stock')):
-            sdk = shared.SharedSDK(dict(threads=2, frontend_threads=1))
+            sdk = shared.SharedSDK(dict(threads=2))
         sdk.audio_ready = True
         sdk.main = Mock()
         exited = asyncio.Event()
@@ -267,7 +268,7 @@ class TestChildExit(unittest.IsolatedAsyncioTestCase):
 
     async def test_unexpected_exit_invalidates_both_leases(self):
         with patch.object(shared, 'prepare', return_value=Path('/stock')):
-            sdk = shared.SharedSDK(dict(threads=2, frontend_threads=1))
+            sdk = shared.SharedSDK(dict(threads=2))
         sdk.main = Mock()
         sdk.bridge.process = Mock(wait=AsyncMock(return_value=-9))
         sdk._watch()

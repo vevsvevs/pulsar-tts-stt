@@ -1,13 +1,26 @@
 #!/bin/bash
 set -euo pipefail
-case ${MODE:-full} in
-  full|runtime)
-    cmp tested/amd64/representations.json tested/arm64/representations.json
-    cmp tested/amd64/stress.txt tested/arm64/stress.txt ;;
-  ui) ;;
-  *) exit 1 ;;
-esac
+case $MODE in docs|full|runtime|ui) ;; *) exit 1 ;; esac
+: "${SUITES:?Missing test plan}"
+[[ $SUITES != none ]]
+voices=0
+for arch in amd64 arm64; do
+  actual=$(cat "tested/$arch/suites.txt")
+  # Only an expanded suite (installed system packages changed) may differ.
+  [[ $actual == "$SUITES" || ( $MODE == full && $actual == all ) ]]
+  if [[ $actual == all || ,$actual, == *,alisa,* ]]; then
+    for file in representations.json stress.txt memory.md; do
+      test -s "tested/$arch/$file"
+    done
+    ((++voices))
+  fi
+done
+if (( voices == 2 )); then
+  cmp tested/amd64/representations.json tested/arm64/representations.json
+  cmp tested/amd64/stress.txt tested/arm64/stress.txt
+fi
 cmp tested/amd64/changes.md tested/arm64/changes.md
+if [[ $MODE == docs ]]; then exec bash scripts/reuse-catalog.sh; fi
 echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 trap 'docker logout ghcr.io' EXIT
 refs=()
@@ -37,10 +50,10 @@ echo "$IMAGE@$digest" > image.txt
 {
   cat tested/amd64/changes.md
   printf '\n'
-  if [[ ${MODE:-full} != ui ]]; then
-    for arch in amd64 arm64; do
+  for arch in amd64 arm64; do
+    if [[ -s tested/$arch/memory.md ]]; then
       sed "s/^| /| $arch · /" "tested/$arch/memory.md"
-    done
-  fi
+    fi
+  done
 } >> "$GITHUB_STEP_SUMMARY"
 bash scripts/activate-dev.sh

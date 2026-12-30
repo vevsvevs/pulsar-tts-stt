@@ -58,7 +58,9 @@ class SharedSDK:
         self.suspended = False
         self.source = prepare('tts') / 'model'
         self.engine = Engine(self.source, cfg['threads'], 'GigaEdge · женский', segmented=True)
-        args = ('--shared', self.source, cfg['threads'], cfg['frontend_threads'])
+        # The existing bridge takes acoustic and text budgets separately.
+        # Omitting the last argument would silently force text to one thread.
+        args = ('--shared', self.source, cfg['threads'], cfg['threads'])
         self.bridge = self.engine.bridge = SpeechBridge(
             NATIVE, args, 24000, env=dict(os.environ, PULSAR_SDK_IDLE='1'))
         self.view = contextlib.ExitStack()

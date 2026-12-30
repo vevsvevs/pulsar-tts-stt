@@ -1,11 +1,14 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Мониторинг</title><style>
+<title>Pulsar TTS/STT</title><style>
 :root{color-scheme:light dark;--bg:#101820;--card:#1b2731;--text:#e3edf3;--muted:#9bb0c0;--accent:#68d5cd;--line:#354754}
 @media(prefers-color-scheme:light){:root{--bg:#edf3f5;--card:#fff;--text:#172c39;--muted:#506775;--accent:#126e67;--line:#cbd9df}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif}
 main{max-width:980px;margin:auto;padding:24px}
 h2{font-size:16px;margin:0}p{line-height:1.55}.muted{color:var(--muted);font-size:13px}
+header{display:flex;align-items:center;gap:6px;min-height:44px;margin-bottom:4px}h1{font-size:22px;font-weight:600;line-height:1.25;margin:0}
+.back:not([hidden]){display:grid;place-items:center;width:44px;height:44px;border-radius:50%;color:var(--text)}
+.back:hover,.back:focus-visible{background:var(--card);color:var(--accent)}
 nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 0 16px}nav a{padding:10px 15px;text-decoration:none;color:var(--muted);font-weight:600}nav a[aria-current]{color:var(--accent);border-bottom:2px solid var(--accent)}
 .grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:16px 0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:17px}
@@ -26,6 +29,10 @@ nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 0 16px}nav
 @media(max-width:390px){body{font-size:14px}main{padding:8px}.card{padding:12px}.facts{column-gap:4px}.metric{font-size:18px}.summary-facts{column-gap:8px}}
 @media(prefers-color-scheme:light){.facts .attention{color:#944600}.status-error{color:#ad3521}}
 </style></head><body><main>
+<header>
+<a class="back" data-ha-back hidden target="_top" referrerpolicy="no-referrer" aria-label="Назад к карточке приложения в Home Assistant" title="Назад в Home Assistant"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></a>
+<h1>Pulsar TTS/STT</h1>
+</header>
 <nav aria-label="Разделы"><a href="./" aria-current="page">Мониторинг</a><a href="./settings">Настройки</a></nav>
 <p class="status-error" id="connectionError" role="status"></p>
 <section class="grid" id="summary" aria-label="Память приложения"></section><section class="grid" id="models" aria-label="Модели"></section>

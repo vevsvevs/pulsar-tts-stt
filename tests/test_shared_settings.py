@@ -39,24 +39,47 @@ class TestSettings(unittest.TestCase):
         for cfg in ({}, {'threads': 5}, {'frontend_accent':'gigaedge'}, {'frontend_profile':'auto'}):
             value = settings.validate(cfg, legacy=True)
             self.assertEqual(value['frontend_profile'], 'gigaedge')
-            self.assertEqual(value['frontend_threads'], 1)
+            self.assertNotIn('frontend_threads', value)
             self.assertEqual(value['tts_idle'], 0)
             self.assertEqual(value['conversation_idle'], 1)
             self.assertNotIn('frontend_unload_with_tts', value)
         for profile in ('auto', 'gigaedge', 'ruaccent', 'silero'):
             for flag in (True, False):
-                legacy = dict(tts_idle=7, frontend_threads=4, frontend_profile=profile,
+                legacy = dict(tts_idle=7, threads=2, frontend_threads=4, frontend_profile=profile,
                               frontend_unload_with_tts=flag)
                 with self.subTest(profile=profile,flag=flag):
                     value = settings.validate(legacy,legacy=True)
                     self.assertEqual(value['frontend_profile'], 'gigaedge' if profile=='auto' else profile)
-                    self.assertEqual(value['frontend_threads'], 4)
+                    self.assertEqual(value['threads'], 2)
+                    self.assertNotIn('frontend_threads', value)
                     self.assertEqual(value['tts_idle'], 7)
                     self.assertNotIn('frontend_unload_with_tts',value)
-        for patch_value in ({'frontend_threads':0}, {'frontend_threads':17},
+        for patch_value in ({'frontend_threads':2}, {'frontend_threads':0}, {'frontend_threads':17},
                             {'frontend_threads':True}, {'frontend_unload_with_tts':False}):
             with self.assertRaises(settings.SettingsError):
                 settings.validate(patch_value)
+
+    def test_retired_frontend_threads_never_override_tts(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ('CONFIG', 'LEGACY', 'LEGACY_REPLACEMENTS'):
+            self.enterContext(patch.object(settings, name, root / name))
+        for path in (settings.CONFIG, settings.LEGACY):
+            for old in (1, 0, 99, 'invalid', False, None, [], {}):
+                with self.subTest(path=path.name, old=old):
+                    previous = dict(threads=3, frontend_threads=old, stt_threads=2,
+                                    conversation_threads=4, frontend_profile='silero')
+                    path.write_text(json.dumps(previous))
+                    cfg = settings.load()
+                    self.assertEqual(settings.read(path), previous)
+                    self.assertNotIn('frontend_threads', settings.load(path))
+                    self.assertEqual((cfg['threads'], cfg['stt_threads'], cfg['conversation_threads']),
+                                     (3, 2, 4))
+                    self.assertEqual(cfg['frontend_profile'], 'silero')
+                    self.assertNotIn('frontend_threads', cfg)
+                    settings.save(cfg)
+                    self.assertNotIn('frontend_threads', settings.read(settings.CONFIG))
+                    self.assertEqual(settings.load(), cfg)
+                    settings.CONFIG.unlink()
 
     def test_empty_ha_schema_imports_persisted_options_before_reset(self):
         with tempfile.TemporaryDirectory() as d:
@@ -67,10 +90,11 @@ class TestSettings(unittest.TestCase):
                 settings.LEGACY.write_text('{}')
                 response = conn.return_value.getresponse.return_value
                 response.status = 200
-                response.read.return_value = b'{"data":{"options":{"threads":4,"stt":true,"stt_idle":9}}}'
+                response.read.return_value = b'{"data":{"options":{"threads":4,"frontend_threads":"invalid","stt":true,"stt_idle":9}}}'
                 cfg = settings.load(supervisor_token='test-supervisor')
                 conn.return_value.request.assert_called_once_with('GET','/addons/self/info',headers={'Authorization':'Bearer test-supervisor'})
                 self.assertEqual((cfg['threads'], cfg['stt'], cfg['stt_idle']), (4, True, 9))
+                self.assertNotIn('frontend_threads', cfg)
                 self.assertFalse(settings.CONFIG.exists())
                 def reset(*args, **kwargs):
                     self.assertEqual(settings.load()['threads'],4)
@@ -81,6 +105,7 @@ class TestSettings(unittest.TestCase):
                 self.assertEqual(settings.load()['stt_idle'],9)
                 self.assertFalse(settings.LEGACY.exists())
                 self.assertTrue(settings.CONFIG.is_file())
+                self.assertNotIn('frontend_threads', settings.read(settings.CONFIG))
 
     def test_empty_ha_schema_unavailable_import_fails_closed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -197,31 +222,35 @@ class TestSettings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.object(settings, 'CONFIG', Path(d)/'app.json'):
             for combo in product(stages, stages, ('silero','gigaedge','ruaccent')):
                 keys = ('frontend_normalizer', 'frontend_foreign', 'frontend_accent')
-                legacy = dict(zip(keys, combo), frontend_threads=3, frontend_unload_with_tts=False)
+                legacy = dict(zip(keys, combo), threads=2, frontend_threads=3, frontend_unload_with_tts=False)
                 settings.CONFIG.write_text(json.dumps(legacy))
                 with self.subTest(combo=combo):
                     cfg = settings.load()
                     self.assertEqual(cfg, settings.validate(legacy, legacy=True))
                     self.assertEqual(cfg['frontend_profile'], profiles.get(combo, 'gigaedge'))
-                    self.assertEqual(cfg['frontend_threads'], 3)
+                    self.assertEqual(cfg['threads'], 2)
+                    self.assertNotIn('frontend_threads', cfg)
                     self.assertNotIn('frontend_unload_with_tts', cfg)
                     self.assertEqual(settings.read(settings.CONFIG), legacy)
                     settings.save(cfg)
-                    self.assertTrue((set(keys) | {'frontend_unload_with_tts'}).isdisjoint(settings.read(settings.CONFIG)))
+                    retired = set(keys) | {'frontend_unload_with_tts', 'frontend_threads'}
+                    self.assertTrue(retired.isdisjoint(settings.read(settings.CONFIG)))
                     self.assertEqual(settings.load(), cfg)
 
     def test_profile_precedence_and_area_deletion(self):
         with tempfile.TemporaryDirectory() as d, patch.object(settings, 'CONFIG', Path(d)/'app.json'):
             with self.assertRaises(settings.SettingsError):
                 settings.validate({'frontend_accent': []}, legacy=True)
-            data = dict(frontend_accent='ruaccent', frontend_threads=8, conversation_area_id='office')
+            data = dict(frontend_accent='ruaccent', threads=8, frontend_threads=3, conversation_area_id='office')
             settings.CONFIG.write_text(json.dumps(data))
             cfg = settings.load()
             self.assertEqual(cfg['frontend_profile'], 'ruaccent')
+            self.assertEqual(cfg['threads'], 4)
             settings.forget_area('office', cfg)
             saved = settings.read(settings.CONFIG)
             self.assertEqual(saved['conversation_area_id'], '')
-            self.assertEqual(saved['frontend_threads'], 8)
+            self.assertEqual(saved['threads'], 8)
+            self.assertNotIn('frontend_threads', saved)
             self.assertNotIn('frontend_accent', saved)
             self.assertEqual(saved['frontend_profile'], 'ruaccent')
             settings.CONFIG.write_text(json.dumps(dict(data, frontend_profile='gigaedge')))

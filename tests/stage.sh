@@ -56,7 +56,12 @@ for arch in amd64 arm64; do
   echo "## $VERSION" > release/changes.md
   mv release "tested/$arch"
 done
-export MODE=ui
+export MODE=ui SUITES=ui
+reject bash scripts/stage.sh
+echo ui > tested/amd64/suites.txt
+echo agent > tested/arm64/suites.txt
+reject bash scripts/stage.sh
+echo ui > tested/arm64/suites.txt
 REMOTE_REV=other reject bash scripts/stage.sh
 REMOTE_VERSION=1.1.2 reject bash scripts/stage.sh
 INDEX_AMD=$arm64 INDEX_ARM=$amd64 reject bash scripts/stage.sh
@@ -65,7 +70,7 @@ reject bash scripts/stage.sh
 echo "$amd64" > tested/arm64/digest.txt
 reject bash scripts/stage.sh
 echo "$arm64" > tested/arm64/digest.txt
-MODE=runtime reject bash scripts/stage.sh
+SUITES=all MODE=runtime reject bash scripts/stage.sh
 bash scripts/stage.sh
 grep -Fxq "$IMAGE@$index" activated
 grep -Fxq "## $VERSION" summary
@@ -74,7 +79,16 @@ for arch in amd64 arm64; do
   echo '{}' > "tested/$arch/representations.json"
   echo "$arch" > "tested/$arch/stress.txt"
 done
-unset MODE
+SUITES=none reject bash scripts/stage.sh
+export MODE=runtime SUITES=agent
+for arch in amd64 arm64; do echo agent > "tested/$arch/suites.txt"; done
+bash scripts/stage.sh
+echo 'cp tested/arm64/suites.txt reused' > scripts/reuse-catalog.sh
+MODE=docs bash scripts/stage.sh
+test "$(cat reused)" = agent
+export MODE=full SUITES=all
+for arch in amd64 arm64; do echo all > "tested/$arch/suites.txt"; done
+reject bash scripts/stage.sh
 reject bash scripts/stage.sh
 cp tested/{amd64,arm64}/stress.txt
 bash scripts/stage.sh

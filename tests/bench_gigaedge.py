@@ -19,7 +19,7 @@ from wyoming.tts import Synthesize, SynthesizeVoice, SynthesizeStart, Synthesize
 
 PARTS = ("Готово.", " Сегодня на улице ", "двадцать три градуса. ",
          "Вечером ожидается небольшой дождь, ", "возьмите с собой зонт.")
-PAIRS = ((1, 1), (2, 1), (4, 1), (1, 2), (1, 4), (4, 4))
+THREADS = (1, 2, 4)
 
 
 async def feed(client, voice, stream):
@@ -91,10 +91,10 @@ def threads_of(pid):
     return sum(len(list(Path(f"/proc/{p}/task").iterdir())) for p in (ids or [pid]))
 
 
-async def case(t, f, hz, voice, stream):
-    settings.save(dict(threads=t, frontend_threads=f, mode=settings.MODES[int(hz == 48000)]))
+async def case(t, hz, voice, stream):
+    settings.save(dict(threads=t, mode=settings.MODES[int(hz == 48000)]))
     with tempfile.TemporaryDirectory() as work:
-        front = FrontendWorker(work, f, True)
+        front = FrontendWorker(work, t, True)
         router = VoiceRouter(work, 0, prepared=True, frontend=front)
         gateway = Gateway({'tts': router, 'frontend': front}, information(True, None))
         worker = router.workers['Alisa' if voice == 'alisa' else 'GigaEdge']
@@ -110,7 +110,7 @@ async def case(t, f, hz, voice, stream):
                     if i == 0:
                         pair = worker.pid, front.pid
                     assert pair == (worker.pid, front.pid)
-                    print("PCM", json.dumps(dict(t=t,f=f,hz=hz,v=voice[0],s=int(stream),i=i,
+                    print("PCM", json.dumps(dict(t=t,hz=hz,v=voice[0],s=int(stream),i=i,
                           nt=threads_of(worker.pid),nf=len(list(Path(f'/proc/{front.pid}/task').iterdir())),
                           **row), separators=(',',':')), flush=True)
                 # Accelerate idle expiry only after all three complete responses.
@@ -131,11 +131,11 @@ async def main():
     control = os.getenv('PULSAR_VOICE_CONTROL')
     if control:
         assert control in ('female', 'male', 'alisa')
-        matrix = itertools.product(((1,1), (2,1), (4,1)), [48000], [control], [False, True])
+        matrix = itertools.product(THREADS, [48000], [control], [False, True])
     else:
-        matrix = itertools.product(PAIRS, [48000, 24000], ['female','male'], [False, True])
-    for (t,f), hz, v, s in matrix:
-        await case(t, f, hz, v, s)
+        matrix = itertools.product(THREADS, [48000, 24000], ['female','male'], [False, True])
+    for t, hz, v, s in matrix:
+        await case(t, hz, v, s)
     print("MATRIX_OK")
 
 

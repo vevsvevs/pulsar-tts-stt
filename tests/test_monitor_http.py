@@ -139,6 +139,32 @@ class SaveRuntime:
         settings.save(cfg)
 
 
+class AppLinkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_direct_card_for_each_installation_and_tab(self):
+        for slug in ('de1d81ff_pulsar_tts_stt_dev', '12ab13cd_pulsar_tts_stt'):
+            link = monitor.AppLink('private-token')
+            info = {'data': {'slug': slug, 'options': {'ha_token': 'private-option'}}}
+            with patch('ha_discovery.request', return_value=info) as get:
+                for page in (monitor.HTML, monitor.SETTINGS_HTML):
+                    body = await link.render(page.read_bytes())
+                    self.assertIn(f'href="/config/app/{slug}/info" target="_top"'.encode(), body)
+                    self.assertNotIn(b'private-', body)
+                    self.assertNotIn(b'data-ha-back hidden', body)
+                get.assert_called_once_with('private-token', 'GET', '/addons/self/info')
+
+    async def test_no_broken_link_on_standalone_or_unavailable_supervisor(self):
+        page = monitor.HTML.read_bytes()
+        reply = {'data': {'slug': 'local_pulsar_tts_stt'}}
+        link = monitor.AppLink('secret')
+        with patch('ha_discovery.request', side_effect=[
+                OSError(), {}, {'data': {'slug': '../bad"'}}, reply]) as get:
+            self.assertEqual(await monitor.AppLink(None).render(page), page)
+            get.assert_not_called()
+            for _ in range(3):
+                self.assertEqual(await link.render(page), page)
+            self.assertIn(b'/config/app/local_pulsar_tts_stt/info', await link.render(page))
+
+
 class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.limit = self.enterContext(patch.object(settings, 'thread_limit', return_value=4))
@@ -239,6 +265,7 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(b'200 OK', headers)
             view = json.loads(data)
             self.assertEqual(view['choices']['threads'], list(range(1, n + 1)))
+            self.assertNotIn('frontend_threads', view['settings'])
             for key in settings.THREAD_FIELDS:
                 self.assertLessEqual(view['settings'][key], n)
                 headers, _ = await self.request(path, 'POST', headers=self.credentials(),
@@ -256,7 +283,7 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(b'private-test-token', data)
         self.assertTrue(view['settings']['ha_token_set'])
         self.assertEqual(view['csrf'], self.control.csrf)
-        change = {'settings': {'frontend_threads': 3}}
+        change = {'settings': {'threads': 3}}
         headers, _ = await self.request(path, 'POST', headers=self.credentials('incorrect'), body=change)
         self.assertIn(b'403 Forbidden', headers)
         self.assertFalse(self.config.exists())
@@ -270,7 +297,8 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(data)['state'], 'checking')
         await asyncio.wait_for(self.control.task, 2)
         self.assertEqual(self.control.result['state'], 'done', self.control.result)
-        self.assertEqual(settings.load()['frontend_threads'], 3)
+        self.assertEqual(settings.load()['threads'], 3)
+        self.assertNotIn('frontend_threads', settings.read(self.config))
         self.assertEqual(settings.load()['ha_token'], 'private-test-token')
 
 
@@ -397,6 +425,7 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_reject_retired_profile_options(self):
         for change in (dict(frontend_normalizer='pulsar'), dict(frontend_accent='gigaedge'),
                        dict(frontend_foreign='gigaedge'), dict(frontend_profile='pulsar'),
+                       dict(frontend_threads=2), dict(threads=3, frontend_threads=2),
                        dict(frontend_profile='auto'), dict(frontend_unload_with_tts=True)):
             header, _ = await self.request('/api/settings', 'POST', headers=self.credentials(), body={'settings':change})
             self.assertIn(b'400 Bad Request', header)

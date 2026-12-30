@@ -71,6 +71,8 @@ class Profiles(unittest.IsolatedAsyncioTestCase):
 
     def test_new_and_existing_choices(self):
         cfg = settings.load()
+        self.assertEqual(set(settings.THREAD_FIELDS), {'threads', 'stt_threads', 'conversation_threads'})
+        self.assertNotIn('frontend_threads', cfg)
         self.assertFalse(cfg['stt'])
         self.assertEqual(cfg['stt_model'], 'GigaAM v4 RNN-T')
         self.assertEqual(gigaam.MODELS[cfg['stt_model']], 'v4_rnnt')
@@ -83,6 +85,8 @@ class Profiles(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(settings.load()['stt_model'], label)
 
     def test_reduced_cpu_without_overwriting_saved_profile(self):
+        settings.CONFIG.write_text('{"frontend_threads":4}')
+        self.assertEqual(settings.load()['threads'], settings.DEFAULTS['threads'])
         settings.save(dict.fromkeys(settings.THREAD_FIELDS, 4))
         saved = settings.CONFIG.read_bytes()
         self.limit.return_value = 1
@@ -94,7 +98,7 @@ class Profiles(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(view['settings'][field], 1)
         self.assertEqual(saved, settings.CONFIG.read_bytes())
         self.limit.return_value = 4
-        self.assertEqual(settings.load()['frontend_threads'], 4)
+        self.assertEqual(settings.load()['threads'], 4)
 
     async def test_stale_confirmation_never_installs_or_switches(self):
         control = SettingsControl(settings.load(), True, None)
