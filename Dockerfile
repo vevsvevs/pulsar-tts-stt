@@ -1,4 +1,4 @@
-FROM ghcr.io/vevsvevs/pulsar-tts-stt@sha256:5426f851c9b3e981f11590dd5b7070ad6c60becebce3bb9367ae842c76c228de
+FROM ghcr.io/vevsvevs/pulsar-tts-stt@sha256:3bf6e9c4513d0a97d52ac5f3b4d6623f06b6a69275ebde9c155657b9b94dd434
 
 # Dev runs on the last verified multi-architecture image. Keep the bundled
 # models, their manifests and native libraries together until the next full build.
