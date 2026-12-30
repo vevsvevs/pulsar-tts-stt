@@ -164,10 +164,10 @@ class Worker:
             with contextlib.suppress(OSError):
                 await writer.wait_closed()
 
-    async def _release_models(self):
+    async def _release_models(self, reason='простой'):
         """Only for an idle lease. The caller holds self.lock across the ACK."""
         if not self.keep_process or self.closing or not self.pid:
-            await self._stop()
+            await self._stop(reason)
             return
         if self.suspended:
             return
@@ -391,18 +391,16 @@ class Worker:
             self._capture_model_ready()
 
     async def finish_startup(self):
-        """A startup probe owns no idle interval and must never evict a real request."""
+        """Only a real synthesis earns a voice permanent residency at zero idle."""
         async with self.lock:
             if self.active or self.requests or self.closing or not self.resident:
                 return
             if self.prefetched:
-                # An Assist hint during startup is still waiting for its reply.
-                if not self.idle:
-                    self.prefetched = False
+                # An Assist hint still has its short TTL, even with no idle timer.
                 self._schedule()
                 return
-            if self.idle:
-                await self._release_models()
+            if self.name == 'tts' or self.idle:
+                await self._release_models('завершён начальный прогрев')
 
     async def warmup(self):
         """Start the worker without treating its readiness probe as a request."""

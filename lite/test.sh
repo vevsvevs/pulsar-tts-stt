@@ -49,7 +49,7 @@ else: raise TimeoutError()'
         fi
     }
     if [[ $kind != reference ]]; then
-        # Compare idle RSS after both voice families have finished loading.
+        # Compare idle RSS after both voice families and text have been released.
         docker exec "$cid" python /tests/voice_switch.py --startup
     fi
     echo "$kind ready"

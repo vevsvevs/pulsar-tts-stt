@@ -144,11 +144,11 @@ class VoiceRouter:
         """Start the hinted family only. Actual requests retain routing priority."""
         stage = 'запись' if recording is not None else 'диалог'
         family = next((self._family(k) for k, (name, _) in VOICES.items() if name == voice), None)
-        if family in self.preparing and self.lock.locked():
+        if family in self.preparing:
             # A matching startup load is in progress or next in line. Its
             # completion should start the hint TTL instead of evicting it.
             worker = self.workers[family]
-            if worker.idle and not worker.requests:
+            if not worker.requests:
                 worker.prefetched = True
             return
         if not family or self.lock.locked():
@@ -271,7 +271,7 @@ class FrontendWorker(Worker):
     async def release_unused(self):
         async with self.lock:
             if not self.active and self.resident:
-                await self._release_models()
+                await self._release_models('все голоса выгружены')
 
     def status(self):
         consumers = [key for key, w in self.users.items() if w.resident or w.active or w.stopping]
@@ -287,10 +287,10 @@ class SharedVoice(Worker):
                          startup_timeout=600, socket_id='tts-gigaedge')
         self.owner = owner
 
-    async def _release_models(self):
+    async def _release_models(self, reason='простой'):
         # This is a logical attachment, not an independent process. Its owner
         # handles text weights and process retention after the last user.
-        await self._stop()
+        await self._stop(reason)
 
     @staticmethod
     async def _command(reader, writer, attach):

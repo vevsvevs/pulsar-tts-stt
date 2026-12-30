@@ -10,7 +10,7 @@ from worker import Worker
 
 
 class TimerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_initial_probe_releases_weights_immediately_only_with_timer(self):
+    async def test_initial_probe_keeps_only_untimed_recognizer(self):
         root = self.enterContext(tempfile.TemporaryDirectory())
         for name in ('stt', 'tts'):
             for idle, retain in ((0, False), (60, False), (60, True)):
@@ -23,9 +23,10 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
                     w._model_command = AsyncMock()
                     w._schedule()
                     await w.finish_startup()
-                    self.assertEqual(w.resident, not idle)
+                    stays_loaded = name == 'stt' and not idle
+                    self.assertEqual(w.resident, stays_loaded)
                     self.assertEqual(w.suspended, retain)
-                    self.assertEqual(w.pid, 42 if retain or not idle else None)
+                    self.assertEqual(w.pid, 42 if retain or stays_loaded else None)
                     self.assertEqual(w.status()['startup_seconds'], 1.25)
                     self.assertIsNone(w.timer)
                     if retain:
@@ -84,7 +85,8 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
             proc = Mock(pid=42, returncode=None)
             worker.process = proc
             worker.ready = True
-            async def stop():
+            async def stop(reason):
+                self.assertEqual(reason, 'простой')
                 worker.process = None
                 worker.ready = False
             worker._stop = AsyncMock(side_effect=stop)

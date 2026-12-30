@@ -12,8 +12,8 @@ state=$(mktemp -d)
 chmod 755 "$state"
 echo '{"threads":1}' >"$state/options.json"
 previous_graphs=
-for net in none none; do
-  cid=$(docker run -e "PULSAR_CHANNEL=$channel" -e "EXPECTED_TTS=$name" -d --network "$net" --memory=1g -v "$state:/data" -v "$PWD/tests:/tests:ro" "$image")
+for first in Alisa GigaEdge; do
+  cid=$(docker run -e "PULSAR_CHANNEL=$channel" -e "EXPECTED_TTS=$name" -d --network none --memory=1g -v "$state:/data" -v "$PWD/tests:/tests:ro" "$image")
   trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
   docker exec "$cid" python -c '
 import socket,time
@@ -38,8 +38,9 @@ if os.environ["PREVIOUS_GRAPHS"]:
     assert previous.keys() == current.keys()
     assert all(previous[p] != current[p] for p in previous), "Graphs reused across app restart"
 print(json.dumps(current))')
+  # Exercise the first real request from the post-warmup unloaded state.
+  docker exec -e "FIRST_FAMILY=$first" "$cid" python /tests/voice_switch.py
   docker exec "$cid" python /tests/smoke.py --timeout 60
-  docker exec "$cid" python /tests/voice_switch.py
   # A clean offline start stores only generated ONNX graphs and their indices.
   docker exec "$cid" python -c '
 import model_store as s

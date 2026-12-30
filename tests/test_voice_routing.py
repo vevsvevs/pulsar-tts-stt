@@ -94,19 +94,26 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         alisa._cancel_timer()
 
     async def test_assist_hint_during_startup_keeps_its_voice(self):
-        router = VoiceRouter('/tmp', 60)
-        alisa = router.workers['Alisa']
-        async def prepare():
-            await router.prefetch('ru_RU-alisa-medium')
-            alisa.process = Mock(pid=42, returncode=None)
-        alisa.preload_model = prepare
-        alisa._release_models = AsyncMock()
-        router.workers['GigaEdge'].preload_model = AsyncMock()
-        await router.prepare_voices()
-        alisa._release_models.assert_not_awaited()
-        self.assertTrue(alisa.prefetched)
-        self.assertEqual(alisa.status()['unload_in'], alisa.PREFETCH_TTL)
-        alisa._cancel_timer()
+        for idle in (0, 60):
+            with self.subTest(idle=idle):
+                router = VoiceRouter('/tmp', idle)
+                alisa = router.workers['Alisa']
+                async def prepare():
+                    await router.prefetch('ru_RU-alisa-medium')
+                    alisa.process = Mock(pid=42, returncode=None)
+                alisa.preload_model = prepare
+                alisa._release_models = AsyncMock()
+                router.workers['GigaEdge'].preload_model = AsyncMock()
+                await router.prepare_voices()
+                alisa._release_models.assert_not_awaited()
+                self.assertTrue(alisa.prefetched)
+                self.assertEqual(alisa.status()['unload_in'], alisa.PREFETCH_TTL)
+                alisa._connect = AsyncMock(return_value=(None, Mock(wait_closed=AsyncMock())))
+                async with alisa.connection():
+                    pass
+                self.assertFalse(alisa.prefetched)
+                self.assertEqual(alisa.status()['unload_in'], idle or None)
+                alisa._cancel_timer()
 
     async def test_empty_stream_on_retained_alisa_does_not_skip_next_hint(self):
         root = self.enterContext(tempfile.TemporaryDirectory())

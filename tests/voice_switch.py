@@ -2,6 +2,7 @@
 import asyncio
 import json
 import math
+import os
 import sys
 import time
 from array import array
@@ -58,8 +59,8 @@ def graph_files():
     return files
 
 
-async def startup(unload):
-    """Wait for both real acoustic loads and the text pipeline before any speech."""
+async def startup(timed):
+    """Both voices and text must be released after warmup, even with no timer."""
     loaded = {}
     while True:
         data = snapshot()
@@ -71,21 +72,38 @@ async def startup(unload):
             if row['startup_seconds'] is not None:
                 first_seen = loaded.setdefault(row.get('model_family', 'frontend'), time.monotonic())
                 # The shared frontend may still be needed by the second voice.
-                if unload and row is not text and row['state'] != 'unloaded':
+                if row is not text and row['state'] != 'unloaded':
                     assert time.monotonic() - first_seen < 15, row
-        assert all(m['idle_seconds'] == (60 if unload else 0) for m in voices), voices
+        assert all(m['idle_seconds'] == (60 if timed else 0) for m in voices), voices
         if len(loaded) == 3:
-            if unload:
-                if all(r['state'] == 'unloaded' and r['pid'] is None for r in rows):
-                    assert not text['consumers'], text
-                    break
-                assert time.monotonic() - max(loaded.values()) < 15, rows
-            elif all(r['state'] == 'idle' and r['pid'] for r in rows):
+            if all(r['state'] == 'unloaded' and r['pid'] is None for r in rows):
+                assert not text['consumers'], text
                 assert all(r['unload_in'] is None for r in rows), rows
-                frontend(data)
                 break
+            assert time.monotonic() - max(loaded.values()) < 15, rows
         await asyncio.sleep(.2)
-    print('TTS_STARTUP_OK', 'released' if unload else 'resident', len(graph_files()), 'cache files')
+    print('TTS_STARTUP_OK released', len(graph_files()), 'cache files')
+
+
+async def resident_voices(expected):
+    """Check the idle state after the gateway finishes forwarding the last PCM."""
+    async with asyncio.timeout(5):
+        while True:
+            data = snapshot()
+            voices = [model(data, name) for name in ('Alisa', 'GigaEdge')]
+            if not any(row['active'] for row in voices):
+                break
+            await asyncio.sleep(.05)
+    for row in voices:
+        family = row['model_family']
+        assert row['idle_seconds'] == 0 and row['unload_in'] is None, row
+        if family in expected:
+            assert row['state'] == 'idle' and row['pid'] == expected[family], row
+            assert row['requests'] > 0 and live(row['pid']), row
+        else:
+            assert row['state'] == 'unloaded' and row['pid'] is None, row
+            assert row['requests'] == 0, row
+    return frontend(data)
 
 
 def levels(label, audio):
@@ -139,18 +157,26 @@ async def request(c, voice, rate, stream=False):
     return row, output
 
 async def main():
-    ready = snapshot()
+    graphs = graph_files()
     async with AsyncTcpClient('127.0.0.1',10200) as c:
-        a, a_audio = await request(c, ALISA, 22050)
-        assert a['pid'] == model(ready, 'Alisa')['pid']
-        shared = frontend(snapshot())['pid']
-        native = child_pids(shared)
-        assert native
-        levels("Alisa", a_audio)
-        f, f_audio = await request(c, FEMALE, 24000)
-        assert f['pid'] == model(ready, 'GigaEdge')['pid']
-        assert frontend(snapshot())['pid'] == shared
-        levels('GigaEdge female', f_audio)
+        order = [('Alisa', ALISA, 22050), ('GigaEdge', FEMALE, 24000)]
+        if os.environ.get('FIRST_FAMILY') == 'GigaEdge':
+            order.reverse()
+        both, results = {}, {}
+        for family, voice, rate in order:
+            row, audio = results[family] = await asyncio.wait_for(request(c, voice, rate), 60)
+            both[family] = row['pid']
+            pid = (await resident_voices(both))['pid']
+            assert graph_files() == graphs, f'first {family} request rebuilt the startup cache'
+            if len(both) == 1:
+                shared, native = pid, child_pids(pid)
+                assert native
+                print('ONLY_REQUESTED_VOICE_RESIDENT', family, flush=True)
+            else:
+                assert pid == shared
+            levels('Alisa' if voice == ALISA else 'GigaEdge female', audio)
+        a, _ = results['Alisa']
+        f, f_audio = results['GigaEdge']
         assert f['pid'] != a['pid'] and live(a['pid'])
         assert shared == f['pid'] and native == child_pids(shared)
         m, m_audio = await request(c, MALE, 24000, stream=True)
@@ -165,7 +191,9 @@ async def main():
             assert row['pid'] == pid and live(a['pid']) and live(f['pid'])
             assert native == child_pids(f['pid'])
             assert frontend(snapshot())['pid'] == shared
-        print('Switched Alisa -> GigaEdge female -> male -> Alisa:', a['pid'],f['pid'],m['pid'],a2['pid'])
+        assert (await resident_voices(both))['pid'] == shared
+        assert graph_files() == graphs, 'switching voices rebuilt the startup cache'
+        print('Switched voices, first', order[0][0], a['pid'],f['pid'],m['pid'],a2['pid'])
         row = model(snapshot(), 'GigaEdge')
         print('SHARED_FRONTEND_SWITCH_OK', shared, 'combined PSS', row['pss_bytes'],
               'combined RSS', row['rss_bytes'], flush=True)

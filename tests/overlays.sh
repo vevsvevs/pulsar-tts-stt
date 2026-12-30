@@ -44,9 +44,11 @@ echo '<!-- UI and runtime check -->' >> runtime/settings.html
 MODE=runtime bash scripts/build-overlay.sh
 bash scripts/test-pages.sh "$IMAGE:$VERSION"
 docker run --rm --network none --entrypoint cat "$IMAGE:$VERSION" /app/monitor.py | cmp - runtime/monitor.py
-# Test the unmodified Supervisor sources, including their real revision hash.
+# Test the Supervisor sources directly on the pinned base, with no synthetic
+# runtime layer between that image and the code used by the startup probes.
 git -C "$repo" archive HEAD runtime/monitor.py runtime/settings.html | tar -xf -
-sed "s|^FROM .*|FROM $IMAGE:$VERSION|" Dockerfile > "$tmp/dev.Dockerfile"
+grep -Fxq "FROM $PARENT_IMAGE" Dockerfile
+sed 's|^FROM .*|FROM pulsar-base:verified|' Dockerfile > "$tmp/dev.Dockerfile"
 docker buildx build --builder default --pull=false --load -t pulsar-dev:check -f "$tmp/dev.Dockerfile" .
 bash scripts/test-pages.sh pulsar-dev:check
 docker run --rm --network none --entrypoint cat pulsar-dev:check /app/.dev-revision

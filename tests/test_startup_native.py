@@ -29,17 +29,17 @@ async def prepare(directory, idle, retain=False):
         text = workers['frontend']
         voices = workers['tts'].workers
         await asyncio.gather(service.tts_warmup, agent.preload)
-        if idle:
-            async with asyncio.timeout(15):
-                while text.resident:
-                    await asyncio.sleep(.05)
+        async with asyncio.timeout(15):
+            while text.resident:
+                await asyncio.sleep(.05)
         for w in (*voices.values(), text, agent):
             row = w.status()
-            assert row['state'] == ('unloaded' if idle else 'idle'), row
+            stays_loaded = w is agent and not idle
+            assert row['state'] == ('idle' if stays_loaded else 'unloaded'), row
             assert row['startup_seconds'] is not None, row
             assert row['requests'] == row['failures'] == 0 and row['unload_in'] is None, row
-            if idle:
-                assert bool(w.pid) == (retain and w in (voices['Alisa'], text)), row
+            retained = retain and w in (voices['Alisa'], text)
+            assert bool(w.pid) == (stays_loaded or retained), row
         assert agent.warmup_status['state'] == 'complete', agent.status()
         assert len(agent.scenes.sizes) == 1, agent.status()
         assert (agent.saves, agent.hits) == ((1, 0) if idle else (0, 1)), agent.status()
