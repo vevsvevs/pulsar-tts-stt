@@ -161,6 +161,8 @@ class Runtime:
     async def _preload_stt(self, worker):
         # No synthetic utterance, Assist trigger, or delay to the public listener.
         async with self.startup_load:
+            if worker.idle:  # The timer may have changed while waiting for another model.
+                return
             try:
                 await worker.preload_stt()
             except Exception as exc:
@@ -310,7 +312,7 @@ class Runtime:
                     f"  STT {cfg['stt_threads']}  LLM {cfg['conversation_threads']}"])
             if not startup:
                 self.saved = cfg
-            if (cfg['stt'] and (startup or (not cfg['stt_idle'] and (update_stt or changed('stt_idle'))))
+            if (cfg['stt'] and not cfg['stt_idle'] and (startup or update_stt or changed('stt_idle'))
                     and (not self.stt_warmup or self.stt_warmup.done())):
                 self.stt_warmup = asyncio.create_task(self._preload_stt(new['stt']))
             if startup and cfg['tts']:

@@ -47,9 +47,8 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
 
     async def test_timed_startup_and_live_timer_change(self):
         await self.switch(startup=True, stt=True, stt_idle=3)
-        await self.runtime.stt_warmup
-        self.prepare.assert_awaited_once()
-        self.prepare.reset_mock()
+        self.assertIsNone(self.runtime.stt_warmup)
+        self.prepare.assert_not_awaited()
         worker = self.runtime.gateway.workers['stt']
         self.assertFalse(worker.pid)
         await self.switch(stt_idle=0)
@@ -61,6 +60,24 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         await self.switch(stt=True)
         await self.runtime.stt_warmup
         self.assertEqual(self.prepare.await_count, 2)
+
+    async def test_timed_prepacking_and_retention_wait_for_recording(self):
+        await self.switch(startup=True, stt=True, stt_idle=1, stt_prepack=True, stt_keep_processes=True)
+        self.assertIsNone(self.runtime.stt_warmup)
+        self.assertTrue(self.runtime.gateway.workers['stt'].keep_process)
+        await self.switch(stt_prepack=False)
+        self.assertIsNone(self.runtime.stt_warmup)
+        self.prepare.assert_not_awaited()
+
+    async def test_timer_enabled_while_waiting_for_other_models(self):
+        async with self.runtime.startup_load:
+            await self.switch(startup=True, stt=True, stt_idle=0)
+            task = self.runtime.stt_warmup
+            await asyncio.sleep(0)
+            self.assertFalse(task.done())
+            await self.switch(stt_idle=1)
+        await task
+        self.prepare.assert_not_awaited()
 
     async def test_disabled_services_are_not_prepared(self):
         await self.switch(startup=True, stt=False, tts=False)
@@ -75,7 +92,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
             await release.wait()
         self.prepare.side_effect = hold
         with patch.object(live.VoiceRouter, 'prepare_voices') as voices:
-            await self.switch(startup=True, stt=True, tts=True, stt_idle=1)
+            await self.switch(startup=True, stt=True, tts=True, stt_idle=0)
             await asyncio.wait_for(entered.wait(), 2)
             voices.assert_not_awaited()
             release.set()

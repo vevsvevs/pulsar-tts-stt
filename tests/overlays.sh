@@ -57,15 +57,15 @@ for suite in gateway stt_preload voice_routing integrated_agent; do
 done
 docker run --init --rm --network none --memory=3g --tmpfs /data -e PULSAR_TEST_DISPOSABLE=1 \
   -v "$PWD/tests:/tests:ro" --entrypoint python pulsar-dev:check /tests/test_startup_native.py
-# Only changes to the process-retention test need a downloaded recognizer.
+# Check the transition from lazy startup to a resident recognizer.
 # Use the same pinned files and checksum checks as the app, then run offline.
-if ! git -C "$repo" diff --quiet "$REV^" "$REV" -- tests/test_process_retention_native.py; then
+if ! git -C "$repo" diff --quiet "$REV^" "$REV" -- tests/test_process_retention_native.py tests/test_stt_preload.py; then
   PYTHONPATH=runtime timeout 120 python3 -c 'from pathlib import Path
 import gigaam
 gigaam.prepare("v4_rnnt", True, root=Path("test-gigaam"))'
   docker run --init --rm --network none --memory=3g -e 'CHECK_MODEL=GigaAM v4 RNN-T' \
     -v "$PWD/test-gigaam:/data/gigaam:ro" -v "$PWD/tests:/tests:ro" \
-    --entrypoint python pulsar-dev:check /tests/test_process_retention_native.py --startup-only
+    --entrypoint python pulsar-dev:check /tests/test_process_retention_native.py --check-startup
 fi
 bash scripts/boot.sh pulsar-dev:check dev
 if command -v google-chrome >/dev/null; then

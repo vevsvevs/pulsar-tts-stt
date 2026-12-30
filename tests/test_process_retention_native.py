@@ -77,7 +77,8 @@ async def startup_retention(service, label):
                stt_idle=1, stt_keep_processes=True)
     settings.save(cfg)
     await service.switch(cfg, ({}, None), startup=True)
-    await asyncio.gather(service.stt_warmup, service.tts_warmup)
+    assert service.stt_warmup is None
+    await service.tts_warmup
     workers = service.gateway.workers
     text = workers['frontend']
     voices = workers['tts'].workers
@@ -85,7 +86,7 @@ async def startup_retention(service, label):
     for worker in (workers['stt'], *voices.values(), text):
         status = worker.status()
         assert worker.keep_process and not worker.suspended and status['pid'] is None, status
-        assert status['startup_seconds'] is not None, status
+        assert (status['startup_seconds'] is None) == (worker is workers['stt']), status
         assert status['state'] == 'unloaded' and status['unload_in'] is None, status
         assert status['requests'] == status['failures'] == 0, status
     assert monitor.snapshot(workers)['engines'] == {'pss_bytes': 0, 'rss_bytes': 0}
@@ -186,7 +187,15 @@ async def main():
                 label = os.environ['CHECK_MODEL']
                 assert (gigaam.CACHE / gigaam.MODELS[label]).is_dir()
                 await startup_retention(service, label)
-                if '--startup-only' in sys.argv:
+                if '--check-startup' in sys.argv:
+                    # Disabling the timer must now load the same worker without a recording.
+                    worker = service.gateway.workers['stt']
+                    await service.switch(dict(service.config, stt_idle=0), ({}, None))
+                    await service.stt_warmup
+                    assert worker is service.gateway.workers['stt']
+                    assert worker.model_loaded and worker.last_load > 0 and not worker.requests
+                    assert worker.timer is None and not worker.suspended
+                    print('STT_LAZY_TO_RESIDENT_OK', label, flush=True)
                     return
                 # Exercise the original workers directly, without turning
                 # retention off and back on between startup and first use.

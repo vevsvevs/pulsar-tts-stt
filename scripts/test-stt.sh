@@ -51,27 +51,27 @@ for i,(label,key) in enumerate(entries):
 ')
 test -n "$catalog"
 mapfile -t cases <<< "$catalog"
-wait_stt_unloaded() {
+check_stt_unloaded() {
   docker exec "$cid" python -c '
 import os, sys, time
 sys.path.insert(0, "/tests")
 from stt import stt_status
 startup = sys.argv[1] == "startup"
-deadline = time.monotonic() + (180 if startup else 70)
+deadline = time.monotonic() + 70
 while time.monotonic() < deadline:
     row = stt_status()
     assert row["label"] == os.environ["CHECK_MODEL"] and row["idle_seconds"] == 60, row
     if startup:
         assert row["requests"] == row["failures"] == 0, row
-    else:
-        assert row["requests"] > 0, row
-    if row["startup_seconds"] is not None:
-        if row["state"] == "unloaded" and row["pid"] is None:
-            print("STT_UNLOADED", sys.argv[1], row["startup_seconds"])
-            break
-        if startup:
-            deadline = min(deadline, time.monotonic() + 15)
-    time.sleep(.25 if startup else 1)
+        assert row["state"] == "unloaded" and row["pid"] is None, row
+        assert row["startup_seconds"] is None and row["unload_in"] is None, row
+        print("STT_LAZY_START_OK", row["label"])
+        break
+    assert row["requests"] > 0 and row["startup_seconds"] is not None, row
+    if row["state"] == "unloaded" and row["pid"] is None:
+        print("STT_UNLOADED", sys.argv[1], row["startup_seconds"])
+        break
+    time.sleep(1)
 else: raise TimeoutError(row)' "$1"
 }
 for entry in "${cases[@]}"; do
@@ -94,8 +94,8 @@ for _ in range(360):
         time.sleep(1)
 else: raise TimeoutError()'
   rss() { docker exec "$cid" python -c 'from memory import tree; print(tree(1)["rss_bytes"] // 1048576)'; }
-  wait_stt_unloaded startup
   docker exec "$cid" python /tests/voice_switch.py --startup --timed
+  check_stt_unloaded startup
   before=$(rss)
   docker exec "$cid" python /tests/stt.py
   after=$(rss)
@@ -105,8 +105,7 @@ else: raise TimeoutError()'
       -e "CHECK_MODEL=$label" --entrypoint python "$image" /tests/stt_disconnect_native.py
     docker exec "$cid" python /tests/smoke.py --timeout 60
     echo "RSS TTS + STT $(rss) MiB"
-    # Startup already logged an unload. Wait for the real recording's timer.
-    wait_stt_unloaded idle
+    check_stt_unloaded idle
     docker logs "$cid" 2>&1 | grep -F 'stt · модель выгружена'
     idle=$(rss)
     echo "RSS after idle $idle MiB"
