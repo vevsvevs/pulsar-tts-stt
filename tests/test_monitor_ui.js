@@ -71,10 +71,10 @@ async function checkMonitor(){
   const cards=ids.get('models').children;
   const heading=card=>card.children[0].children.map(n=>n.textContent);
   assert.deepEqual(cards.map(heading),[
-    ['Pulsar TTS · Alisa','Готов / ожидание'],
-    ['Pulsar TTS · GigaEdge · мужской','Готов / ожидание'],
-    ['Pulsar STT · GigaAM v4 E2E RNN-T','Выгружен'],
-    ['Pulsar Conversation · GigaEdge LLM','Готов / ожидание']]);
+    ['Pulsar TTS','Готов / ожидание','Alisa'],
+    ['Pulsar TTS','Готов / ожидание','GigaEdge · мужской'],
+    ['Pulsar STT','Выгружен','GigaAM v4 E2E RNN-T'],
+    ['Pulsar Conversation','Готов / ожидание','GigaEdge LLM']]);
   assert(!/PSS|RSS|оценка|Движки/.test(summary.words()));
   assert(summary.words().includes('Рабочий набор'));
   assert(summary.words().includes('Неактивный кэш'));
@@ -85,7 +85,10 @@ async function checkMonitor(){
   assert(!/Движки и конвейер|Модельные движки|Служебный процесс|До выгрузки|Текстовый конвейер/.test(summary.words()));
   for(const card of cards){
     assert.deepEqual(card.children.map(n=>n.tagName),['header','dl']);
-    assert.deepEqual(card.children[0].children.map(n=>n.tagName),['h2','span']);
+    const header=card.children[0];
+    assert.deepEqual(header.children.map(n=>n.tagName),['h2','span','div']);
+    assert.equal(header.children[1].className,'state');
+    assert.equal(header.children[2].className,'muted');
     assert(!/Alisa|GigaEdge|GigaAM|Память ·/.test(card.children[1].words()));
     assert.equal(card.facts()[0],'PSS');
     assert.equal(card.facts()[2],'RSS');
@@ -121,8 +124,8 @@ async function checkMonitor(){
   await poll();
   assert.equal(ids.get('models').children,cards);
   assert.equal(ids.get('summary').children[0],summary);
-  assert.deepEqual(heading(cards[1]),['Pulsar TTS · GigaEdge · женский','Готов / ожидание']);
-  assert.deepEqual(heading(cards[2]),['Pulsar STT · GigaAM v3 CTC','Выгружен']);
+  assert.deepEqual(heading(cards[1]),['Pulsar TTS','Готов / ожидание','GigaEdge · женский']);
+  assert.deepEqual(heading(cards[2]),['Pulsar STT','Выгружен','GigaAM v3 CTC']);
   assert.equal(heading(cards[3])[1],'Обработка');
   assert.deepEqual(cards[0].facts().slice(0,4),['PSS','нет данных','RSS','45.0 МиБ']);
   assert(!/PSS|RSS/.test(summary.words()));
@@ -151,7 +154,7 @@ async function checkMonitor(){
   data.engines={pss_bytes:20*MiB,rss_bytes:33*MiB};
   await poll();
   assert(cards[0].words().includes('Выгружен'));
-  assert.equal(heading(cards[0])[0],'Pulsar TTS · Alisa · Обработка текста');
+  assert.equal(heading(cards[0])[2],'Alisa · Обработка текста');
   assert.deepEqual(cards[0].facts().slice(0,4),['PSS','20.0 МиБ','RSS','33.0 МиБ']);
   assert(cards[1].words().includes('PSS 0 МиБ'));
   assert(summary.words().includes('20.0 МиБ Рабочие процессы'));
@@ -185,10 +188,10 @@ async function checkMonitor(){
   await poll();
   assert.equal(ids.get('connectionError').textContent,'');
   assert(cards.every(card=>card.words().includes('PSS 0 МиБ')));
-  assert.equal(heading(cards[0])[0],'Pulsar TTS · Alisa');
+  assert.equal(heading(cards[0])[2],'Alisa');
   data.components=[{name:'tts',state:'disabled'},stt,agent];
   await poll();
-  assert.deepEqual(heading(ids.get('models').children[0]),['Pulsar TTS','Выключен']);
+  assert.deepEqual(heading(ids.get('models').children[0]),['Pulsar TTS','Выключен','']);
   await visibility(true);
   assert.equal(timeouts.size+intervals.size,0);
 }

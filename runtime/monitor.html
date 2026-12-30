@@ -17,9 +17,10 @@ nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 0 16px}nav
 @media(min-width:771px){.summary-facts .process{grid-column:span 2}}
 .metric{font-size:20px;font-weight:600}.summary-facts .muted{margin-top:3px}
 #models{grid-template-columns:repeat(2,minmax(0,1fr))}
-.model-header{display:flex;align-items:baseline;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line);padding-bottom:12px}
+.model-header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:3px 10px;border-bottom:1px solid var(--line);padding-bottom:12px}
 .model-header h2{min-width:0;text-wrap:balance;overflow-wrap:anywhere}
-.state{color:var(--accent);font-size:13px;font-weight:600;text-align:right;flex:none;max-width:50%}
+.model-header .muted{grid-column:1/-1;overflow-wrap:anywhere}.model-header .muted:empty{display:none}
+.state{color:var(--accent);font-size:13px;font-weight:600;text-align:right}
 .facts{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:8px;margin:12px 0 0}
 .facts dt{color:var(--muted)}.facts dd{margin:0;text-align:right;white-space:nowrap}.facts .attention{color:#ffb56e}
 @media(max-width:770px){#models{grid-template-columns:minmax(0,1fr)}.summary-facts{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:12px}.card{padding:14px}}
@@ -91,10 +92,11 @@ function fact(list,label){
   list.append(el('dt',label),value);
   return value;
 }
-function modelView(conversation){
+function modelView(name){
+  const conversation=name==='conversation';
   const node=el('article',null,'card'), header=el('header',null,'model-header');
-  const title=el('h2'), state=el('span',dash,'state'), list=el('dl',null,'facts');
-  header.append(title,state);
+  const model=el('div',null,'muted'), state=el('span',dash,'state'), list=el('dl',null,'facts');
+  header.append(el('h2',labels[name]),state,model);
   node.append(header,list);
   const pss=fact(list,'PSS'), rss=fact(list,'RSS');
   const anon=fact(list,'PSS · анонимная'), file=fact(list,'PSS · файловая');
@@ -106,8 +108,8 @@ function modelView(conversation){
   let deadline=null;
   function update(m,now){
     if(m.name){
-      const parts=[labels[m.name],m.label||m.model_family,m.frontend_only && 'Обработка текста'];
-      text(title,parts.filter(Boolean).join(' · '));
+      const parts=[m.label||m.model_family,m.frontend_only && 'Обработка текста'];
+      text(model,parts.filter(Boolean).join(' · '));
     }
     text(state,states[m.state]||m.state);
     text(pss,units(m.pss_bytes));
@@ -147,7 +149,7 @@ function render(data){
   const entries=data.components.filter(m=>labels[m.name]).flatMap(m=>m.models??[m]);
   const key=JSON.stringify(entries.map(m=>[m.name,m.model_family]));
   if(key!==topology){
-    views=entries.map(m=>modelView(m.name==='conversation'));
+    views=entries.map(m=>modelView(m.name));
     document.getElementById('models').replaceChildren(...views.map(v=>v.node));
     topology=key;
   }
