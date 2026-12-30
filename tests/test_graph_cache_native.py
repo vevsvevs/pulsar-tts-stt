@@ -75,7 +75,8 @@ def assert_native_path(pid, folder, expected):
     children = map(str, child_pids(pid))
     commands = {child: (Path('/proc') / child / 'cmdline').read_bytes().split(b'\0') for child in children}
     (child, args), = [(k,a) for k,a in commands.items() if a[0].endswith(b'pulsar-gigaedge-tts')]
-    assert args[1] == b'--shared' and args[3:5] == [str(min(2, settings.thread_limit())).encode(), b'1'], args
+    threads = str(min(2, settings.thread_limit())).encode()
+    assert args[1] == b'--shared' and args[3:5] == [threads, threads], args
     print('NATIVE_THREADS requested=2 total_os_threads=', len(list((Path('/proc')/child/'task').iterdir())))
     model = Path((folder.parent.parent / 'attached').read_text())
     text = Path(os.fsdecode(args[2])) / 'text'
