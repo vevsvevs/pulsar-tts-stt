@@ -1,12 +1,13 @@
 """Offline gate in the release container. Fast timers exercise the real expiry path."""
 import asyncio
 import os
+import sys
 from pathlib import Path
 import tempfile
 
 import gigaam
 import live
-from memory import child_pids
+from memory import child_pids, process_index
 from model_ready import ready_path
 import monitor
 import settings
@@ -54,28 +55,42 @@ def pids(worker):
     return (worker.pid, *child_pids(worker.pid))
 
 
+def running():
+    # Include native children reparented to init in this isolated PID namespace.
+    return {pid for children in process_index().values() for pid in children}
+
+
+async def check_processes_stopped(before):
+    for _ in range(100):
+        remaining = running() - before
+        if not remaining:
+            break
+        await asyncio.sleep(.05)
+    assert not remaining, ('startup left child processes', remaining)
+
+
 async def startup_retention(service, label):
-    """Boot probes release weights immediately, keeping the opted-in processes."""
-    cfg = dict(settings.DEFAULTS, tts_idle=1, tts_keep_processes=True, stt=True,
-               stt_model=label, stt_idle=1, stt_keep_processes=True)
+    """Only user requests can start the retention cycle, never a boot probe."""
+    before = running()
+    cfg = dict(settings.DEFAULTS, threads=2, frontend_threads=1, mode=settings.MODES[1],
+               tts_idle=1, tts_keep_processes=True, stt=True, stt_model=label,
+               stt_idle=1, stt_keep_processes=True)
     settings.save(cfg)
     await service.switch(cfg, ({}, None), startup=True)
     await asyncio.gather(service.stt_warmup, service.tts_warmup)
     workers = service.gateway.workers
     text = workers['frontend']
     voices = workers['tts'].workers
-    await until(lambda: text.suspended)
-    retained = (workers['stt'], voices['Alisa'], text)
-    assert all(w.pid and w.suspended for w in retained)
-    assert text.shared and child_pids(text.pid) and not voices['GigaEdge'].pid
-    for worker in (*retained, voices['GigaEdge']):
+    assert text.shared and not text.status()['consumers']
+    for worker in (workers['stt'], *voices.values(), text):
         status = worker.status()
+        assert worker.keep_process and not worker.suspended and status['pid'] is None, status
         assert status['startup_seconds'] is not None, status
         assert status['state'] == 'unloaded' and status['unload_in'] is None, status
         assert status['requests'] == status['failures'] == 0, status
-    await service.switch(dict(cfg, tts=False, stt=False), ({}, None))
-    assert not any(w.pid for w in retained)
-    print('RETAIN_STARTUP_OK', flush=True)
+    assert monitor.snapshot(workers)['engines'] == {'pss_bytes': 0, 'rss_bytes': 0}
+    await check_processes_stopped(before)
+    print('STARTUP_PROCESSES_STOPPED', label, 'worker RSS/PSS = 0', flush=True)
 
 
 async def speech(service, port, profile):
@@ -171,14 +186,16 @@ async def main():
                 label = os.environ['CHECK_MODEL']
                 assert (gigaam.CACHE / gigaam.MODELS[label]).is_dir()
                 await startup_retention(service, label)
+                if '--startup-only' in sys.argv:
+                    return
+                # Exercise the original workers directly, without turning
+                # retention off and back on between startup and first use.
+                await recognition(service, port)
                 for profile in settings.FRONTEND_PROFILES:
-                    cfg = dict(settings.DEFAULTS,tts_idle=1,tts_keep_processes=True,frontend_profile=profile,
-                               threads=2,frontend_threads=1,mode=settings.MODES[1])
-                    await service.switch(cfg,({},None))
+                    if profile != service.config['frontend_profile']:
+                        cfg = dict(service.config, tts_keep_processes=True, frontend_profile=profile)
+                        await service.switch(cfg, ({}, None))
                     await speech(service,port,profile)
-                await service.switch(dict(service.config,tts=False,stt=True,stt_model=label,
-                                          stt_idle=1,stt_keep_processes=True),({},None))
-                await recognition(service,port)
             finally:
                 await service.close()
 

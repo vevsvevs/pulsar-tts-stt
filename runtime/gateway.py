@@ -93,11 +93,15 @@ class VoiceRouter:
                 pass
             self.frontend_changed.clear()
             async with self.lock:
-                if (self.frontend.resident and not self.frontend.active
-                        and not self.starting_text and not self.preparing
-                        and not any(w.resident or w.active or w.stopping
-                                    for w in self.frontend.users.values())):
-                    await self.frontend.release_unused()
+                await self._release_unused_frontend()
+
+    async def _release_unused_frontend(self):
+        """Called under the route lock, including before startup hands off to the LLM."""
+        text = self.frontend
+        if (text and text.resident and not text.active and not self.starting_text
+                and self.preparing.isdisjoint(text.users)
+                and not any(w.resident or w.active or w.stopping for w in text.users.values())):
+            await text.release_unused()
 
     async def prepare_voices(self):
         """Warm each family once, sharing the frontend and respecting live requests."""
@@ -122,9 +126,7 @@ class VoiceRouter:
                 async with self.lock:
                     self.preparing.discard(family)
                     await worker.finish_startup()
-                    if (family == 'Alisa' and self.frontend and not self.frontend.shared
-                            and not self.starting_text and not worker.resident):
-                        await self.frontend.release_unused()
+                    await self._release_unused_frontend()
         finally:
             self.preparing.clear()
             self.frontend_changed.set()
@@ -263,6 +265,12 @@ class FrontendWorker(Worker):
         self.threads = threads
         self.users = {}
         self.hosted_voice = False
+
+    @property
+    def used_by_client(self):
+        # A shared GigaEdge voice runs in this process, but its public
+        # requests are charged to the voice, never to the private SDK link.
+        return super().used_by_client or any(w.requests for w in self.users.values())
 
     async def _stop(self, reason='простой'):
         await super()._stop(reason)

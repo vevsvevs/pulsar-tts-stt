@@ -8,19 +8,43 @@ from unittest.mock import Mock, patch
 import live
 import model_store
 import settings
+from test_process_retention_native import (ALISA, EDGE, check_processes_stopped, expire,
+                                           pids, running, synth, until)
 from voice_switch import graph_files
+
+
+async def after_first_use(service):
+    """Keep only real users' processes, including the native shared SDK."""
+    server = await asyncio.start_server(service.gateway.handle, '127.0.0.1', 0)
+    async with server:
+        port = server.sockets[0].getsockname()[1]
+        text = service.gateway.workers['frontend']
+        voices = service.gateway.workers['tts'].workers
+        await synth(port, EDGE)
+        shared = pids(text)
+        await expire(voices['GigaEdge'])
+        await until(lambda: text.suspended)
+        assert pids(text) == shared and not voices['Alisa'].pid
+        await synth(port, ALISA)
+        alisa = pids(voices['Alisa'])
+        await expire(voices['Alisa'])
+        await until(lambda: text.suspended)
+        assert pids(text) == shared and pids(voices['Alisa']) == alisa
+        assert voices['Alisa'].suspended
+        print('RETAIN_AFTER_FIRST_USE_OK', shared, alisa)
 
 
 async def prepare(directory, idle, retain=False):
     cfg = dict(settings.DEFAULTS, tts_model='GigaEdge · мужской', tts_idle=idle,
                tts_keep_processes=retain, conversation=True, conversation_idle=idle,
-               conversation_gender='female')
+               conversation_gender='female', mode=settings.MODES[1])
     settings.save(cfg)
     service = live.Runtime(directory, None)
     # The real SDK reads the catalogue through its private HTTP adapter.
     api = Mock(warm_rooms=['Зал'], area_names={'Зал'}, default_room='Зал', default_area='hall')
     api.snapshot.return_value = [dict(id='light.lamp', name='Лампа', area='Зал',
                                       state='off', domain='light', aliases=[], area_aliases=[], attributes={})]
+    before = running()
     try:
         with patch('conversation_worker.AssistSession', return_value=api):
             await service.switch(cfg, ({}, None), startup=True)
@@ -29,21 +53,24 @@ async def prepare(directory, idle, retain=False):
         text = workers['frontend']
         voices = workers['tts'].workers
         await asyncio.gather(service.tts_warmup, agent.preload)
-        async with asyncio.timeout(15):
-            while text.resident:
-                await asyncio.sleep(.05)
         for w in (*voices.values(), text, agent):
             row = w.status()
             stays_loaded = w is agent and not idle
             assert row['state'] == ('idle' if stays_loaded else 'unloaded'), row
             assert row['startup_seconds'] is not None, row
             assert row['requests'] == row['failures'] == 0 and row['unload_in'] is None, row
-            retained = retain and w in (voices['Alisa'], text)
-            assert bool(w.pid) == (stays_loaded or retained), row
+            assert bool(w.pid) == stays_loaded and not w.suspended, row
+        if idle:
+            await check_processes_stopped(before)
+            print('NO_WARMUP_PROCESSES_OK', 'keep_processes', retain)
         assert agent.warmup_status['state'] == 'complete', agent.status()
         assert len(agent.scenes.sizes) == 1, agent.status()
         assert (agent.saves, agent.hits) == ((1, 0) if idle else (0, 1)), agent.status()
-        return graph_files(), agent.scenes.path(agent.plan[0])
+        graphs = graph_files()
+        if retain:
+            await after_first_use(service)
+            assert graphs == graph_files()
+        return graphs, agent.scenes.path(agent.plan[0])
     finally:
         await service.close()
 

@@ -95,6 +95,11 @@ class Worker:
         return bool(self.pid) and not self.suspended
 
     @property
+    def used_by_client(self):
+        """Only public leases count. Startup and unconfirmed Assist hints do not."""
+        return self.requests > 0
+
+    @property
     def model_loaded(self):
         # A lazy worker may have accepted an empty stream without loading
         # weights. A process awaiting termination also cannot serve a preload.
@@ -166,7 +171,7 @@ class Worker:
 
     async def _release_models(self, reason='простой'):
         """Only for an idle lease. The caller holds self.lock across the ACK."""
-        if not self.keep_process or self.closing or not self.pid:
+        if not self.keep_process or not self.used_by_client or self.closing or not self.pid:
             await self._stop(reason)
             return
         if self.suspended:

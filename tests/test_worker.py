@@ -25,12 +25,12 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
                     await w.finish_startup()
                     stays_loaded = name == 'stt' and not idle
                     self.assertEqual(w.resident, stays_loaded)
-                    self.assertEqual(w.suspended, retain)
-                    self.assertEqual(w.pid, 42 if retain or stays_loaded else None)
+                    self.assertFalse(w.suspended)
+                    self.assertEqual(w.pid, 42 if stays_loaded else None)
                     self.assertEqual(w.status()['startup_seconds'], 1.25)
                     self.assertIsNone(w.timer)
-                    if retain:
-                        w._model_command.assert_awaited_once_with(False)
+                    w._model_command.assert_not_awaited()
+                    self.assertEqual(w.keep_process, retain)
                     w._cancel_timer()
 
     async def test_startup_does_not_evict_a_lease_request_or_hint(self):
@@ -41,6 +41,20 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
             setattr(w, flag, 1)
             await w.finish_startup()
             w._release_models.assert_not_awaited()
+
+    async def test_unused_hint_releases_process_even_with_retention(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        w = Worker('tts', 'Alisa', root, 60)
+        w.keep_process = w.prefetched = True
+        proc = w.process = Mock(pid=42, returncode=None, wait=AsyncMock())
+        w._model_command = AsyncMock()
+        await w.finish_startup()
+        self.assertIsNotNone(w.timer)
+        w._cancel_timer()
+        await w._unload_if_idle()
+        proc.terminate.assert_called_once()
+        w._model_command.assert_not_awaited()
+        self.assertIsNone(w.pid)
 
     async def test_background_leases_protect_worker_but_do_not_count_as_requests(self):
         for name in ('tts', 'stt'):
@@ -230,6 +244,7 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
             w = Worker('stt', 'GigaAM', root, 60)
             w.process = Mock(pid=42, returncode=None, wait=AsyncMock())
             w.ready = w.model_measured = True
+            w.requests = 1
             w.last_load = 12.5
             w._model_command = AsyncMock()
             await w.set_retention(True)
@@ -261,6 +276,7 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
             w = Worker('tts', 'GigaEdge', root, 60, ('GigaEdge',))
             w.process = Mock(pid=44, returncode=None, wait=AsyncMock())
             w.ready = w.model_measured = True
+            w.requests = 1
             await w.set_retention(True)
             entered, finish = asyncio.Event(), asyncio.Event()
             commands = []
@@ -287,7 +303,7 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(task,waiting)
             self.assertTrue(w.prefetched)
             self.assertEqual(w.status()['unload_in'], w.PREFETCH_TTL)
-            self.assertEqual(w.requests,0)
+            self.assertEqual(w.requests,1)
             await w.close()
             self.assertIsNone(w.pid)
 
@@ -296,9 +312,11 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
             w = Worker('stt','GigaAM',root,60)
             process = w.process = Mock(pid=99,returncode=None,wait=AsyncMock())
             w.ready = True
+            w.requests = 1
             await w.set_retention(True)
             w._model_command = AsyncMock(side_effect=EOFError())
             await w._unload_if_idle()
+            w._model_command.assert_awaited_once_with(False)
             process.terminate.assert_called_once()
             self.assertFalse(w.suspended)
             self.assertIsNone(w.pid)
