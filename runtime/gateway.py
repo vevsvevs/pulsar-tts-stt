@@ -66,6 +66,7 @@ class VoiceRouter:
         self.labels[self.family] = default
         self.frontend_changed = asyncio.Event()
         self.starting_text = False
+        self.preparing = set()
         self.bind(frontend)
 
     def bind(self, frontend):
@@ -92,10 +93,41 @@ class VoiceRouter:
                 pass
             self.frontend_changed.clear()
             async with self.lock:
-                if (self.frontend.resident and not self.frontend.active and not self.starting_text
+                if (self.frontend.resident and not self.frontend.active
+                        and not self.starting_text and not self.preparing
                         and not any(w.resident or w.active or w.stopping
                                     for w in self.frontend.users.values())):
                     await self.frontend.release_unused()
+
+    async def prepare_voices(self):
+        """Warm each family once, sharing the frontend and respecting live requests."""
+        first = self._family(self.default)
+        self.preparing.update(self.workers)
+        try:
+            for family in dict.fromkeys((first, *self.workers)):
+                worker = self.workers[family]
+                try:
+                    async with self.lock:
+                        if worker.requests or worker.active or worker.closing:
+                            self.preparing.discard(family)
+                            continue
+                        if family == 'Alisa' and self.frontend:
+                            await self.frontend.warmup()
+                        await worker.preload_model()
+                except Exception as exc:
+                    diagnostics.emit(f'TTS · подготовка {family} · ' + diagnostics.code(exc)
+                                     + ' · повтор при синтезе')
+                # A queued synthesis gets the model before any immediate release.
+                await asyncio.sleep(0)
+                async with self.lock:
+                    self.preparing.discard(family)
+                    await worker.finish_startup()
+                    if (family == 'Alisa' and self.frontend and not self.frontend.shared
+                            and not self.starting_text and not worker.resident):
+                        await self.frontend.release_unused()
+        finally:
+            self.preparing.clear()
+            self.frontend_changed.set()
 
     @staticmethod
     def _family(label):
@@ -112,6 +144,13 @@ class VoiceRouter:
         """Start the hinted family only. Actual requests retain routing priority."""
         stage = 'запись' if recording is not None else 'диалог'
         family = next((self._family(k) for k, (name, _) in VOICES.items() if name == voice), None)
+        if family in self.preparing and self.lock.locked():
+            # A matching startup load is in progress or next in line. Its
+            # completion should start the hint TTL instead of evicting it.
+            worker = self.workers[family]
+            if worker.idle and not worker.requests:
+                worker.prefetched = True
+            return
         if not family or self.lock.locked():
             # Never initiate a speculative SDK attach between two chunks of
             # an active utterance, even when it uses a different voice.
@@ -591,7 +630,7 @@ class Gateway:
         if is_stt and recording is None:
             _voice_log(stage, 'нет записи или одновременно идут несколько')
             return
-        if all(w.model_loaded or w.active for w in router.workers.values()):
+        if not router.preparing and all(w.model_loaded or w.active for w in router.workers.values()):
             return
         key = recording if is_stt else ('intent' if intent is not None else voice)
         if key in self.pending_voices:

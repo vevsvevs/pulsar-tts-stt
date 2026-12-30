@@ -35,7 +35,7 @@ class ConversationWorker(Worker):
         self.warming = False
         self._opening = False
         self.backend = Backend(model, threads, api=self.api, persona=persona)
-        self.preload = None
+        self.preload = self.startup_load = None
         self.warmup_status = dict(state='pending', done=0, total=0, seconds=None)
         self._initial_kv = 0.
         self.room = self.layout = None
@@ -173,6 +173,11 @@ class ConversationWorker(Worker):
             raise
 
     async def _preload(self):
+        # Assist connects immediately. Only the initial speculative prefill
+        # queues behind the speech probes, outside of the KV timing interval.
+        if self.startup_load is not None:
+            async with self.startup_load:
+                self.startup_load = None
         with diagnostics.request('warm') as trace:
             try:
                 await self._prefill()
@@ -211,9 +216,9 @@ class ConversationWorker(Worker):
                                     and (self.scenes.generation, k) not in attempted), None)
                     target = self.last_key or self.plan[-1]
                     if pending is None:
-                        # With a timer and a complete disk index, a restart need
-                        # not launch the LLM at all. A resident model ends on
-                        # the most recent request, or the configured default.
+                        # A worker recreated within one app session can reuse
+                        # its snapshots. Keep the requested or default context
+                        # loaded if the model should remain resident.
                         if (not self.idle or self.last_key) and (self.room, self.gender) != target:
                             await self._warm_one(target, rows)
                         if self.idle and not self.requests and not self.waiting:

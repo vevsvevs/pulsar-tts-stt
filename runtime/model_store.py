@@ -1,7 +1,9 @@
 """Plan missing files from the same pinned catalogs used by the installers."""
 import concurrent.futures
 import contextvars
+import os
 import re
+import secrets
 import shutil
 import stat
 import urllib.request
@@ -149,6 +151,31 @@ def install(pending, notify):
         finally:
             transfer.reset(handle)
     return None
+
+
+def start_cache_session():
+    """Only the app entrypoint rotates the identity inherited by all workers."""
+    from scene_store import OWNED
+
+    # Invalidate even a complete, undamaged cache we cannot remove from disk.
+    os.environ['PULSAR_CACHE_SESSION'] = secrets.token_hex(16)
+    for family in ('alisa', 'gigaedge'):
+        try:
+            names = {'alisa.onnx'} if family == 'alisa' else {
+                Path(name).name for name in edge.spec('tts')[2]
+                if name.startswith('model/models/') and name.endswith('.onnx')}
+            graph_cache.discard_exports(graph_cache.ROOT, family, names, startup=True)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print('Pulsar TTS/STT · не удалось очистить графы ONNX', family, type(exc).__name__, flush=True)
+    root = edge.CACHE / 'scenes'
+    try:
+        if any(p.is_symlink() for p in reversed(root.parents)) or root.is_symlink() or not root.is_dir():
+            return
+        for path in root.iterdir():
+            if OWNED.fullmatch(path.name) and stat.S_ISREG(path.lstat().st_mode):
+                path.unlink()
+    except OSError as exc:
+        print('Pulsar Conversation · не удалось очистить кэш KV', type(exc).__name__, flush=True)
 
 
 def cache_size():

@@ -49,6 +49,8 @@ async def warmed():
             assert warm['done'] == warm['total'] == 2, row  # one satellite area, both genders
             assert warm['seconds'] is not None and row['scene_bytes'] > 0, row
             assert row['scene_count'] == 2 and row['requests'] == row['failures'] == 0, row
+            assert row['scene_saves'] == 2 and row['scene_hits'] == 0, row
+            assert len(snapshots()) == 2, 'expected only fresh KV snapshots'
             assert row['state'] == 'unloaded' and not worker_running(), row
             return row
         await asyncio.sleep(.5)
@@ -91,9 +93,12 @@ async def unauthorized():
 
 
 async def main():
-    if '--standalone' in sys.argv:
+    if '--standalone' in sys.argv or '--standalone-restart' in sys.argv:
         initial = await warmed()
         assert not initial['default_room']  # legacy standalone options, satellite still resolves
+        if '--standalone-restart' in sys.argv:
+            print('KV_REBUILT_AFTER_RESTART', initial['scene_saves'])
+            return
         await unauthorized()
         await request()
         assert state()['light_2']['on_off'] and worker_running()

@@ -372,6 +372,12 @@ class Worker:
                     self._release(count_request)
 
     async def preload_stt(self):
+        await self.preload_model()
+
+    async def preload_model(self):
+        """Load a recognizer or voice through the private protocol, without speech."""
+        if not self.lazy_model:
+            return await self.warmup()
         from wyoming.event import Event, async_read_event, async_write_event
         self._capture_model_ready()
         if self.model_loaded:
@@ -381,8 +387,22 @@ class Worker:
                 await async_write_event(Event(type='pulsar-preload'), writer)
                 event = await async_read_event(reader)
                 if event is None or event.type != 'pulsar-ready':
-                    raise RuntimeError('STT preload failed')
+                    raise RuntimeError(f'{self.name} preload failed')
             self._capture_model_ready()
+
+    async def finish_startup(self):
+        """A startup probe owns no idle interval and must never evict a real request."""
+        async with self.lock:
+            if self.active or self.requests or self.closing or not self.resident:
+                return
+            if self.prefetched:
+                # An Assist hint during startup is still waiting for its reply.
+                if not self.idle:
+                    self.prefetched = False
+                self._schedule()
+                return
+            if self.idle:
+                await self._release_models()
 
     async def warmup(self):
         """Start the worker without treating its readiness probe as a request."""

@@ -47,6 +47,67 @@ class FakeWorker:
 
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_startup_tries_default_first_and_continues_after_failure(self):
+        frontend = Mock(shared=False, warmup=AsyncMock(), release_unused=AsyncMock())
+        router = VoiceRouter('/tmp', 60, default='GigaEdge · мужской', frontend=frontend)
+        order = []
+        async def failed():
+            order.append('GigaEdge')
+            raise RuntimeError('private')
+        router.workers['GigaEdge'].preload_model = failed
+        frontend.warmup.side_effect = lambda: order.append('text')
+        router.workers['Alisa'].preload_model = AsyncMock(side_effect=lambda: order.append('Alisa'))
+        with patch('gateway.diagnostics.emit') as log:
+            await router.prepare_voices()
+        self.assertNotIn('private', str(log.call_args))
+        self.assertEqual(order, ['GigaEdge', 'text', 'Alisa'])
+        self.assertTrue(router.frontend_changed.is_set())
+        self.assertFalse(router.preparing)
+        self.assertEqual(router.status()['requests'], 0)
+        self.assertEqual(router.label, 'GigaEdge · мужской')
+
+    async def test_user_queued_during_startup_keeps_real_idle_interval(self):
+        router = VoiceRouter('/tmp', 60)
+        alisa = router.workers['Alisa']
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def prepare():
+            entered.set()
+            await release.wait()
+        alisa.preload_model = prepare
+        alisa.process = Mock(pid=42, returncode=None)
+        alisa._connect = AsyncMock(return_value=(None, Mock(wait_closed=AsyncMock())))
+        alisa._release_models = AsyncMock()
+        router.workers['GigaEdge'].preload_model = AsyncMock()
+        async def request():
+            async with router.route('Alisa') as worker:
+                async with worker.connection():
+                    pass
+        task = asyncio.create_task(router.prepare_voices())
+        await asyncio.wait_for(entered.wait(), 2)
+        speech = asyncio.create_task(request())
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(task, speech), 2)
+        alisa._release_models.assert_not_awaited()
+        self.assertEqual(alisa.requests, 1)
+        self.assertIsNotNone(alisa.timer)
+        alisa._cancel_timer()
+
+    async def test_assist_hint_during_startup_keeps_its_voice(self):
+        router = VoiceRouter('/tmp', 60)
+        alisa = router.workers['Alisa']
+        async def prepare():
+            await router.prefetch('ru_RU-alisa-medium')
+            alisa.process = Mock(pid=42, returncode=None)
+        alisa.preload_model = prepare
+        alisa._release_models = AsyncMock()
+        router.workers['GigaEdge'].preload_model = AsyncMock()
+        await router.prepare_voices()
+        alisa._release_models.assert_not_awaited()
+        self.assertTrue(alisa.prefetched)
+        self.assertEqual(alisa.status()['unload_in'], alisa.PREFETCH_TTL)
+        alisa._cancel_timer()
+
     async def test_empty_stream_on_retained_alisa_does_not_skip_next_hint(self):
         root = self.enterContext(tempfile.TemporaryDirectory())
         router = VoiceRouter(root, 60)

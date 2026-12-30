@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -26,7 +25,7 @@ def fingerprint(*inputs):
     flags = sorted({line.strip() for line in Path('/proc/cpuinfo').read_text().splitlines()
                     if line.split(':')[0].strip() in {'model name', 'flags', 'Features',
                                                      'CPU implementer', 'CPU part', 'microcode'}})
-    data = [1, os.uname().machine, flags, *inputs]
+    data = [1, os.getenv('PULSAR_CACHE_SESSION'), os.uname().machine, flags, *inputs]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -56,9 +55,40 @@ def valid(folder, key, names):
         return False
 
 
+def _discard(folder, names):
+    if folder.is_symlink() or not folder.is_dir():
+        return
+    for path in folder.iterdir():
+        if (path.name == 'index.json' or path.name in names) and stat.S_ISREG(path.lstat().st_mode):
+            path.unlink()
+    if not any(folder.iterdir()):
+        folder.rmdir()
+
+
+def discard_exports(root, family, names, *, startup=False):
+    """Only our named graphs and temporary exports, never an arbitrary subtree."""
+    if any(p.is_symlink() for p in reversed(root.parents)) or root.is_symlink() or not root.is_dir():
+        return
+    if startup:
+        _discard(root / family, names)
+        lock = root / (family + '.lock')
+        if not lock.is_symlink() and lock.is_file():
+            lock.unlink()
+    # TemporaryDirectory used an eight-character random suffix in previous builds.
+    pattern = re.compile(r'\.' + re.escape(family) + r'-(?:tmp[a-z0-9_]*|[a-z0-9_]{8})')
+    for folder in root.iterdir():
+        if not pattern.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
+            continue
+        for child in ('old', 'new'):
+            _discard(folder / child, names)
+        _discard(folder, names)
+
+
 def cached(family, key, names, build, *, root=None):
     """Serialize writers across processes and publish only a complete set."""
     root = ROOT if root is None else root
+    if any(p.is_symlink() for p in reversed(root.parents)):
+        raise PermissionError('unsafe graph cache parent')
     root.mkdir(exist_ok=True, mode=0o700)
     st = root.lstat()
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
@@ -69,13 +99,14 @@ def cached(family, key, names, build, *, root=None):
         fcntl.flock(guard, fcntl.LOCK_EX)
         if valid(dest, key, names):
             return dest, True
-        if dest.is_symlink():
+        # TemporaryDirectory will dispose of the previous tree after publication.
+        # Leave unrecognised contents alone and use the original model instead.
+        if dest.is_symlink() or (dest.exists() and any(
+                (p.name != 'index.json' and p.name not in names) or not stat.S_ISREG(p.lstat().st_mode)
+                for p in dest.iterdir())):
             raise ValueError('unsafe graph path')
-        # A previous exporter can have been terminated at an idle timeout.
-        for leftover in root.glob('.' + family + '-*'):
-            if not leftover.is_symlink() and leftover.is_dir():
-                shutil.rmtree(leftover)
-        with tempfile.TemporaryDirectory(prefix='.' + family + '-', dir=root) as work:
+        discard_exports(root, family, names)
+        with tempfile.TemporaryDirectory(prefix='.' + family + '-tmp', dir=root) as work:
             staging = Path(work) / 'new'
             staging.mkdir(mode=0o700)
             build(staging)

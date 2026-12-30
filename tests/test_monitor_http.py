@@ -186,11 +186,15 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
                 'Content-Type': 'application/json', 'X-Pulsar-CSRF': csrf or self.control.csrf}
 
     async def test_known_paths_and_http_methods(self):
-        for path in ('/', '/monitor', '/api/status'):
+        pages = {'/': monitor.HTML, '/monitor': monitor.HTML, '/settings': monitor.SETTINGS_HTML}
+        for path in (*pages, '/api/status'):
             with self.subTest(path=path):
                 headers, payload = await self.request(path)
                 self.assertIn(b'200 OK', headers)
                 self.assertTrue(payload)
+                if path in pages:
+                    self.assertIn(b'text/html; charset=utf-8', headers)
+                    self.assertEqual(payload, pages[path].read_bytes())
                 headers, _ = await self.request(path, 'POST')
                 self.assertIn(b'405 Method Not Allowed', headers)
                 self.assertIn(b'Allow: GET\r\n', headers + b'\r\n')
@@ -205,8 +209,11 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
         await self.close_server()
         self.server = await monitor.serve({}, '127.0.0.1', 0)
         self.port = self.server.sockets[0].getsockname()[1]
-        headers, _ = await self.request('/', 'GET')
+        headers, page = await self.request('/', 'GET')
         self.assertIn(b'200 OK', headers)
+        self.assertEqual(page, monitor.HTML.read_bytes())
+        headers, _ = await self.request('/settings')
+        self.assertIn(b'404 Not Found', headers)
         headers, _ = await self.request('/api/status', 'POST')
         self.assertIn(b'405 Method Not Allowed', headers)
         headers, _ = await self.request('/api/settings', 'GET')

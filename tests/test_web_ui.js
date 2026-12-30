@@ -8,7 +8,18 @@ const script = html => html.match(/<script>([\s\S]*)<\/script>/)[1];
 const settings = source('settings.html');
 assert(!/<header\b|<h1\b|id="status"/.test(settings));
 assert(settings.includes('id="reset">Отменить</button>'));
-assert(settings.includes('<h3>Замены в распознанном тексте</h3>'));
+assert(settings.includes('<a href="./">Мониторинг</a><a href="./settings" aria-current="page">Настройки</a>'));
+assert(settings.includes('>Замена в распознанном тексте</strong>'));
+assert(settings.includes('id="toggleReplacements" aria-expanded="false" aria-controls="replacements"'));
+assert.match(settings,/<div id="replacements"[^>]+ hidden><div id="rows"><\/div><button id="addRow" type="button">Добавить<\/button>/);
+function fieldOrder(title,expected){
+  const card=settings.split('<h2>'+title+'</h2>')[1].split('</section>')[0];
+  const fields=[...card.matchAll(/<label for="([^"]+)"|id="(toggleReplacements)"/g)];
+  assert.deepEqual(fields.map(m=>m[1]||m[2]),expected);
+}
+fieldOrder('Синтез речи',['tts_model','mode','frontend_profile','threads','frontend_threads','tts_idle','tts_keep_processes']);
+fieldOrder('Распознавание речи',['stt_model','toggleReplacements','stt_threads','stt_idle','stt_keep_processes','stt_prepack','keep_models']);
+fieldOrder('Разговорный агент',['conversation_area_id','conversation_gender','conversation_pronoun','ha_url','ha_token','ha_allowed_ip','conversation_threads','conversation_idle']);
 assert(settings.includes('<h3>Подключение к Home Assistant</h3>'));
 for(const name of ['ha_url','ha_token']) assert(settings.includes('<div class="row detail"><label for="'+name+'">'));
 assert(settings.includes('<div class="row"><label for="ha_allowed_ip">'));
@@ -51,13 +62,16 @@ new vm.Script(script(settings));
 
 class Element {
   constructor(tag){this.tagName=tag;this.children=[];this.style={};this.textContent='';}
-  append(...items){this.children.push(...items);}
+  append(...items){this.children.push(...items);for(const item of items)item.parent=this;}
+  remove(){this.parent.children=this.parent.children.filter(item=>item!==this);}
+  focus(){this.focused=true;}
+  setAttribute(name,value){this[name]=value;}
   replaceChildren(...items){this.children=items;}
   words(){return [this.textContent,...this.children.map(x=>typeof x==='string'?x:x.words())].join(' ');}
 }
 const checkMonitor=require('./test_monitor_ui.js');
 async function checkToken() {
-  const ids=new Map(['form','conversation','conversation_area_id','areaHint','profileHint','textThreadsHint','frontend_profile','reloadAreas','saveStatus','cacheSize','progress','rows','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
+  const ids=new Map(['form','conversation','conversation_area_id','areaHint','profileHint','textThreadsHint','frontend_profile','reloadAreas','saveStatus','cacheSize','progress','rows','replacements','toggleReplacements','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
   const token=ids.get('ha_token'), url=ids.get('ha_url'), form=ids.get('form');
   token.name='ha_token'; token.type='password'; token.select=()=>{};
   url.name='ha_url';url.type='url';
@@ -161,6 +175,49 @@ async function checkToken() {
   ids.get('reset').onclick();assert.equal(token.value,'••••••••');
   token.value='•••replacement';token.oninput();payload=await submit();assert.equal(payload.ha_token,'replacement');
   assert(responses.every(x=>!('clear_token' in x)));
+  const toggle=ids.get('toggleReplacements'), editor=ids.get('replacements'), rows=ids.get('rows');
+  function editorOpen(open){
+    assert.equal(editor.hidden,!open);
+    assert.equal(toggle['aria-expanded'],String(open));
+    assert.equal(toggle.textContent,open?'Скрыть замены':'Показать замены');
+  }
+  editorOpen(false);
+  view.settings.stt_replacements=[{heard:'роба рок',replace_with:'Roborock'}];
+  context.show(view);
+  editorOpen(false);
+  assert.deepEqual((await submit()).stt_replacements,view.settings.stt_replacements);
+  toggle.onclick();editorOpen(true);
+  ids.get('addRow').onclick();
+  const [heard,replacement,remove]=rows.children[1].children;
+  assert(heard.focused && heard.required && replacement.required);
+  heard.value='эйч эй';
+  toggle.onclick();editorOpen(false);
+  replacement.oninvalid();editorOpen(true);
+  replacement.value='HA';
+  toggle.onclick();toggle.onclick();
+  assert.equal(rows.children[1].children[1].value,'HA');
+  remove.onclick();
+  assert.equal(rows.children.length,1);
+  rows.children[0].children[0].value='роборок';
+  context.fetch=async()=>({ok:false,json:async()=>({error:'Ошибка сохранения'})});
+  await form.onsubmit({preventDefault(){}});
+  editorOpen(true);
+  assert.equal(rows.children[0].children[0].value,'роборок');
+  ids.get('reset').onclick();editorOpen(false);
+  assert.equal(rows.children[0].children[0].value,'роба рок');
+  toggle.onclick();
+  rows.children[0].children[0].value='роборок';
+  context.fetch=async(path,init)=>{
+    if(init.method!=='POST')return {ok:true,json:async()=>view};
+    const request=JSON.parse(init.body);
+    responses.push(request);
+    view.settings.stt_replacements=request.settings.stt_replacements;
+    return {ok:true,json:async()=>({state:'done',message:'Настройки применены'})};
+  };
+  assert.deepEqual((await submit()).stt_replacements,[{heard:'роборок',replace_with:'Roborock'}]);
+  editorOpen(false);
+  assert.equal(status.textContent,'Настройки применены');
+  assert.equal(rows.children[0].children[0].value,'роборок');
   context.fetch=async()=>({status:401});
   await context.load();
   assert(form.hidden && !ids.get('login').hidden);

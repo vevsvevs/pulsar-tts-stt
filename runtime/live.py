@@ -25,7 +25,9 @@ class Runtime:
         self.token = token
         self.gateway = Gateway({}, information(False, None))
         self.config = dict(settings.DEFAULTS, tts=False)
-        self.lifecycle = self.discovery = self.stt_warmup = None
+        self.lifecycle = self.discovery = self.stt_warmup = self.tts_warmup = None
+        # Serialize only the initial background loads, never public requests.
+        self.startup_load = asyncio.Lock()
         self.credentials = ({}, None)
         self.saved = self.config
         self.changes = asyncio.Lock()
@@ -150,19 +152,25 @@ class Runtime:
         await self.cancel(self.discovery)
         await self.cancel(self.lifecycle)
         await self.cancel(self.stt_warmup)
+        await self.cancel(self.tts_warmup)
         await self.gateway.close()
         await self._close_voice_session()
         if self.pending_areas:
             await asyncio.gather(*self.pending_areas)
 
     async def _preload_stt(self, worker):
-        # The private worker shares the same loading task with incoming audio.
-        # Do not send an utterance, trigger Assist, or delay the public listener.
-        try:
-            await worker.preload_stt()
-        except Exception as exc:
-            diagnostics.emit('STT · не удалось подготовить модель · ' + diagnostics.code(exc)
-                             + ' · повтор при распознавании')
+        # No synthetic utterance, Assist trigger, or delay to the public listener.
+        async with self.startup_load:
+            try:
+                await worker.preload_stt()
+            except Exception as exc:
+                diagnostics.emit('STT · не удалось подготовить модель · ' + diagnostics.code(exc)
+                                 + ' · повтор при распознавании')
+            await worker.finish_startup()
+
+    async def _preload_tts(self, router):
+        async with self.startup_load:
+            await router.prepare_voices()
 
     def frontend_task(self):
         workers = self.gateway.workers
@@ -254,6 +262,8 @@ class Runtime:
             if not startup:
                 await asyncio.to_thread(settings.save, cfg)
             if update_frontend or update_tts:
+                await self.cancel(self.tts_warmup)
+                self.tts_warmup = None
                 await self.cancel(self.lifecycle)
             if update_stt:
                 await self.cancel(self.stt_warmup)
@@ -300,10 +310,14 @@ class Runtime:
                     f"  STT {cfg['stt_threads']}  LLM {cfg['conversation_threads']}"])
             if not startup:
                 self.saved = cfg
-            if (cfg['stt'] and not cfg['stt_idle'] and (update_stt or changed('stt_idle'))
+            if (cfg['stt'] and (startup or (not cfg['stt_idle'] and (update_stt or changed('stt_idle'))))
                     and (not self.stt_warmup or self.stt_warmup.done())):
                 self.stt_warmup = asyncio.create_task(self._preload_stt(new['stt']))
+            if startup and cfg['tts']:
+                self.tts_warmup = asyncio.create_task(self._preload_tts(new['tts']))
             if update_agent and cfg['conversation']:
+                if startup:
+                    new['conversation'].startup_load = self.startup_load
                 new['conversation'].start()
             if update_tts or update_frontend:
                 self.lifecycle = self.frontend_task()

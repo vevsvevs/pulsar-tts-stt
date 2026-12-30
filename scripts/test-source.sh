@@ -6,6 +6,8 @@ bash tests/build-mode.sh
 bash tests/stage.sh
 python3 -m unittest discover -s tests -p test_archive.py
 PYTHONPATH=runtime python3 tests/test_worker.py
+PYTHONPATH=runtime python3 tests/test_session_cache.py
+PYTHONPATH=runtime python3 tests/test_graph_cache.py
 PYTHONPATH=runtime python3 tests/test_ha_assist.py
 PYTHONPATH=runtime python3 tests/test_preload_lookup.py
 PYTHONPATH=runtime python3 tests/test_shared_settings.py

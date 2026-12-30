@@ -215,6 +215,9 @@ async def respond(writer, status, content_type, body, allow=None):
 
 async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=None):
     sampler = StatusSampler(workers)
+    pages = {'/': HTML, '/monitor': HTML}
+    if control is not None:
+        pages['/settings'] = SETTINGS_HTML
 
     async def handle(reader, writer):
         try:
@@ -242,12 +245,11 @@ async def serve(workers, host='0.0.0.0', port=8099, ingress_only=False, control=
                 async def reply(status, obj, allow=None):
                     await respond(writer, status, 'application/json; charset=utf-8',
                                   json.dumps(obj, ensure_ascii=False).encode(), allow=allow)
-                if method == 'GET' and path in ('/', '/monitor'):
-                    page = SETTINGS_HTML if path == '/' and control is not None else HTML
-                    await respond(writer, '200 OK', 'text/html; charset=utf-8', page.read_bytes())
+                if method == 'GET' and path in pages:
+                    await respond(writer, '200 OK', 'text/html; charset=utf-8', pages[path].read_bytes())
                 elif method == 'GET' and path == '/api/status':
                     await reply('200 OK', await sampler.get())
-                elif path in ('/', '/monitor', '/api/status'):
+                elif path in pages or path == '/api/status':
                     await reply('405 Method Not Allowed', {'error': 'Метод не поддерживается'}, allow='GET')
                 elif path in ('/api/settings', '/api/settings/progress', '/api/settings/areas') and control is not None:
                     if not control.allowed(headers):

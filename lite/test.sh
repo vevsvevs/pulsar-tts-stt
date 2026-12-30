@@ -48,6 +48,10 @@ else: raise TimeoutError()'
             docker exec "$cid" python -c 'from memory import tree; print("VmRSS:", tree(1)["rss_bytes"] // 1024, "kB")'
         fi
     }
+    if [[ $kind != reference ]]; then
+        # Compare idle RSS after both voice families have finished loading.
+        docker exec "$cid" python /tests/voice_switch.py --startup
+    fi
     echo "$kind ready"
     idle=$(stats | awk '/VmRSS/ {print int($2/1024)}')
     if [[ $kind != reference ]]; then

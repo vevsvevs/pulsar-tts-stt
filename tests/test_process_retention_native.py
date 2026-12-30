@@ -54,6 +54,30 @@ def pids(worker):
     return (worker.pid, *child_pids(worker.pid))
 
 
+async def startup_retention(service, label):
+    """Boot probes release weights immediately, keeping the opted-in processes."""
+    cfg = dict(settings.DEFAULTS, tts_idle=1, tts_keep_processes=True, stt=True,
+               stt_model=label, stt_idle=1, stt_keep_processes=True)
+    settings.save(cfg)
+    await service.switch(cfg, ({}, None), startup=True)
+    await asyncio.gather(service.stt_warmup, service.tts_warmup)
+    workers = service.gateway.workers
+    text = workers['frontend']
+    voices = workers['tts'].workers
+    await until(lambda: text.suspended)
+    retained = (workers['stt'], voices['Alisa'], text)
+    assert all(w.pid and w.suspended for w in retained)
+    assert text.shared and child_pids(text.pid) and not voices['GigaEdge'].pid
+    for worker in (*retained, voices['GigaEdge']):
+        status = worker.status()
+        assert status['startup_seconds'] is not None, status
+        assert status['state'] == 'unloaded' and status['unload_in'] is None, status
+        assert status['requests'] == status['failures'] == 0, status
+    await service.switch(dict(cfg, tts=False, stt=False), ({}, None))
+    assert not any(w.pid for w in retained)
+    print('RETAIN_STARTUP_OK', flush=True)
+
+
 async def speech(service, port, profile):
     workers = service.gateway.workers
     router = workers['tts']
@@ -144,13 +168,14 @@ async def main():
         async with server:
             try:
                 port = server.sockets[0].getsockname()[1]
+                label = os.environ['CHECK_MODEL']
+                assert (gigaam.CACHE / gigaam.MODELS[label]).is_dir()
+                await startup_retention(service, label)
                 for profile in settings.FRONTEND_PROFILES:
                     cfg = dict(settings.DEFAULTS,tts_idle=1,tts_keep_processes=True,frontend_profile=profile,
                                threads=2,frontend_threads=1,mode=settings.MODES[1])
                     await service.switch(cfg,({},None))
                     await speech(service,port,profile)
-                label = os.environ['CHECK_MODEL']
-                assert (gigaam.CACHE / gigaam.MODELS[label]).is_dir()
                 await service.switch(dict(service.config,tts=False,stt=True,stt_model=label,
                                           stt_idle=1,stt_keep_processes=True),({},None))
                 await recognition(service,port)

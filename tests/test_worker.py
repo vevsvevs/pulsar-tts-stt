@@ -10,6 +10,37 @@ from worker import Worker
 
 
 class TimerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_initial_probe_releases_weights_immediately_only_with_timer(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        for name in ('stt', 'tts'):
+            for idle, retain in ((0, False), (60, False), (60, True)):
+                with self.subTest(name=name, idle=idle, retain=retain):
+                    w = Worker(name, name, root, idle)
+                    w.keep_process = retain
+                    w.process = Mock(pid=42, returncode=None, wait=AsyncMock())
+                    w.ready = w.model_measured = True
+                    w.last_load = 1.25
+                    w._model_command = AsyncMock()
+                    w._schedule()
+                    await w.finish_startup()
+                    self.assertEqual(w.resident, not idle)
+                    self.assertEqual(w.suspended, retain)
+                    self.assertEqual(w.pid, 42 if retain or not idle else None)
+                    self.assertEqual(w.status()['startup_seconds'], 1.25)
+                    self.assertIsNone(w.timer)
+                    if retain:
+                        w._model_command.assert_awaited_once_with(False)
+                    w._cancel_timer()
+
+    async def test_startup_does_not_evict_a_lease_request_or_hint(self):
+        for flag in ('active', 'requests', 'prefetched'):
+            w = Worker('tts', 'Alisa', '.', 60)
+            w.process = Mock(pid=42, returncode=None)
+            w._release_models = AsyncMock()
+            setattr(w, flag, 1)
+            await w.finish_startup()
+            w._release_models.assert_not_awaited()
+
     async def test_background_leases_protect_worker_but_do_not_count_as_requests(self):
         for name in ('tts', 'stt'):
             worker = Worker(name, name, '.', 60)

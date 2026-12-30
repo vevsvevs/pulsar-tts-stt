@@ -10,7 +10,8 @@ docker run --init --rm --network none --memory=3g -v "$PWD/tests:/tests:ro" --en
 if (( matrix_status != 0 )); then
     echo "::error::Upstream mitrokun comparison failed (exit $matrix_status); continuing independent Wyoming checks"
 fi
-printf '{"tts":true,"stt":false,"conversation":false}\n' > "$state/options.json"
+# Enable TTS live so each profile begins cold, without the boot-only preload.
+printf '{"tts":false,"stt":false,"conversation":false}\n' > "$state/options.json"
 rm -f "$state/pulsar-settings.json"
 cid=$(docker run -d --network none --memory=3g -v "$state:/data" "$image")
 docker exec -i -e SHORT_PROBE="${SHORT_PROBE:-0}" -e PROBE_48K="${PROBE_48K:-0}" "$cid" python - <<'PY'
@@ -137,7 +138,7 @@ assert view['settings']['tts_idle']==0
 assert 'frontend_unload_with_tts' not in view['settings']
 previous_alisa=None
 for profile in FRONTEND_PROFILES:
-    patch = dict(frontend_profile=profile, diagnostics=True, log_tts_text=True, mode=MODES[int(resample)],
+    patch = dict(tts=True, frontend_profile=profile, diagnostics=True, log_tts_text=True, mode=MODES[int(resample)],
                  frontend_threads=min(2,thread_limit()) if profile=='ruaccent' else 1)
     if any(view['settings'][k]!=v for k,v in patch.items()):
         view=apply(key,view,patch)

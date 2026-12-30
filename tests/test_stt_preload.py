@@ -1,4 +1,4 @@
-"""Warm GigaAM only for a persistent recognizer, without a synthetic utterance."""
+"""Prepare enabled speech services in the background without fake requests."""
 import asyncio
 import tempfile
 import unittest
@@ -45,9 +45,11 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.prepare.await_count, 2)
         self.assertTrue(worker.closing)
 
-    async def test_timed_or_disabled(self):
+    async def test_timed_startup_and_live_timer_change(self):
         await self.switch(startup=True, stt=True, stt_idle=3)
-        self.assertIsNone(self.runtime.stt_warmup)
+        await self.runtime.stt_warmup
+        self.prepare.assert_awaited_once()
+        self.prepare.reset_mock()
         worker = self.runtime.gateway.workers['stt']
         self.assertFalse(worker.pid)
         await self.switch(stt_idle=0)
@@ -59,6 +61,29 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         await self.switch(stt=True)
         await self.runtime.stt_warmup
         self.assertEqual(self.prepare.await_count, 2)
+
+    async def test_disabled_services_are_not_prepared(self):
+        await self.switch(startup=True, stt=False, tts=False)
+        self.assertIsNone(self.runtime.stt_warmup)
+        self.assertIsNone(self.runtime.tts_warmup)
+        self.prepare.assert_not_awaited()
+
+    async def test_initial_loads_serialized_and_not_repeated_by_save(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def hold():
+            entered.set()
+            await release.wait()
+        self.prepare.side_effect = hold
+        with patch.object(live.VoiceRouter, 'prepare_voices') as voices:
+            await self.switch(startup=True, stt=True, tts=True, stt_idle=1)
+            await asyncio.wait_for(entered.wait(), 2)
+            voices.assert_not_awaited()
+            release.set()
+            await asyncio.wait_for(self.runtime.tts_warmup, 2)
+            await self.switch(log_dialogues=True)
+            self.prepare.assert_awaited_once()
+            voices.assert_awaited_once()
+            self.assertEqual(self.runtime.gateway.workers['tts'].status()['requests'], 0)
 
     async def test_zero_timer_waits_for_in_progress_process_exit(self):
         await self.switch(stt=True, stt_idle=1)

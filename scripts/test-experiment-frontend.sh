@@ -20,7 +20,7 @@ trap cleanup EXIT
 # Download exactly once, outside measurements, verifying pinned text resources.
 docker run --init --rm -v "$state:/data" --entrypoint python "$image" -c \
   'from gigaedge_models import prepare; print(prepare("tts", text_only=True))'
-printf '{"threads":1,"tts":true,"tts_model":"Alisa","tts_idle":0,"stt":false,"conversation":false,"mode":"native"}\n' > "$state/options.json"
+printf '{"threads":1,"tts":false,"tts_model":"Alisa","tts_idle":0,"stt":false,"conversation":false,"mode":"native"}\n' > "$state/options.json"
 wait_ready() {
   docker exec "$cid" python -c '
 import socket,time
@@ -32,7 +32,8 @@ for _ in range(240):
         time.sleep(.5)
 else: raise TimeoutError("gateway not ready")'
 }
-# Alternating, reversed order. Same warmed disk cache, same image/hardware.
+# A live enable leaves the first synthesis cold, as required by the benchmark.
+# Each trial uses the same image and hardware and starts with fresh graphs.
 for i in 0 1 2 3; do
   variants=(legacy gigaedge gigaedge legacy)
   variant=${variants[i]}
@@ -42,6 +43,32 @@ for i in 0 1 2 3; do
     -e PULSAR_EXPERIMENT_FRONTEND="$variant" -e PULSAR_EXPERIMENT_TRACE=1 \
     -v "$state:/data" -v "$PWD/evaluation:/evaluation:ro" -v "$trial:/results" "$image")
   wait_ready
+  docker exec -i "$cid" python - <<'PY'
+import json, time, urllib.request
+from pathlib import Path
+
+headers = {'Authorization': 'Bearer ' + Path('/data/web-admin.token').read_text().strip()}
+def settings(path='', body=None):
+    req = urllib.request.Request('http://127.0.0.1:8099/api/settings' + path,
+        data=json.dumps(body).encode() if body is not None else None, headers=headers)
+    with urllib.request.urlopen(req, timeout=5) as response:
+        return json.load(response)
+
+view = settings()
+assert not view['error'] and not view['settings']['tts'], view['error']
+headers.update({'Content-Type': 'application/json', 'X-Pulsar-CSRF': view['csrf']})
+job = settings(body={'settings': {'tts': True}})
+assert job['state'] == 'checking', job
+for _ in range(300):
+    step = settings('/progress')
+    assert step['id'] == job['id'] and step['state'] not in ('error', 'review'), step
+    if step['state'] == 'done':
+        assert settings()['settings']['tts']
+        break
+    time.sleep(.1)
+else:
+    raise TimeoutError('enabling TTS')
+PY
   args=()
   if [[ $i == 0 || $i == 1 ]]; then args=(--wav); fi
   docker exec "$cid" python /evaluation/benchmark_frontend.py --variant "$variant" \
@@ -50,6 +77,8 @@ for i in 0 1 2 3; do
   docker stop -t 10 "$cid" >/dev/null
   docker rm "$cid" >/dev/null
   cid=
+  # Live settings would otherwise override the next trial or the STT options.
+  rm -f "$state/pulsar-settings.json"
 done
 python3 evaluation/summarize_frontend.py "$out"
 # One real STT profile verifies the revised metric is completed after loading.

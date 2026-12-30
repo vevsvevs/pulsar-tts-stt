@@ -6,13 +6,13 @@
 @media(prefers-color-scheme:light){:root{--bg:#edf3f5;--card:#fff;--text:#172c39;--muted:#506775;--accent:#126e67;--line:#cbd9df}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif}
 main{max-width:980px;margin:auto;padding:24px}
-h2{font-size:17px;margin:0}h3{font-size:inherit;margin:0;padding:10px 0 0;border-top:1px solid var(--line)}#haHint{margin:0}#rows{margin-top:10px}#cacheSize{margin:0 0 10px}#cacheSize:empty{display:none}.heading input[type=checkbox]{margin:0}p{line-height:1.55}.muted{color:var(--muted);font-size:13px}
+h2{font-size:17px;margin:0}h3{font-size:inherit;margin:0;padding:10px 0 0;border-top:1px solid var(--line)}#haHint,#cacheSize{margin:0}#replacements{padding-bottom:10px}#cacheSize:empty{display:none}.heading input[type=checkbox]{margin:0}p{line-height:1.55}.muted{color:var(--muted);font-size:13px}
 nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 0 16px}nav a{padding:10px 15px;text-decoration:none;color:var(--muted);font-weight:600}nav a[aria-current]{color:var(--accent);border-bottom:2px solid var(--accent)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:17px;margin-bottom:12px}
 .row{display:grid;grid-template-columns: minmax(180px,1fr) minmax(180px,1fr);align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}.row:first-child,.row.detail{border-top:none}.row.detail label{font-size:14px}
 .area-picker{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}.area-picker button{font-size:13px;padding:7px 10px}#areaHint:not(:empty){margin-top:5px}
 .heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
-label strong,h3{display:block;font-weight:600} input,select,button{font:inherit;color:var(--text)} input:not([type=checkbox]),select{background:var(--bg);border:1px solid var(--line);border-radius:7px;min-width:0;width:100%;padding:9px 10px}
+.row strong,h3{display:block;font-weight:600} input,select,button{font:inherit;color:var(--text)} input:not([type=checkbox]),select{background:var(--bg);border:1px solid var(--line);border-radius:7px;min-width:0;width:100%;padding:9px 10px}
 input[type=checkbox]{accent-color:var(--accent);height:18px;width:18px;vertical-align:middle}
 button{border:1px solid var(--line);border-radius:7px;padding:9px 15px;cursor:pointer;background:var(--bg)}button.primary{color:var(--bg);background:var(--accent);border-color:var(--accent);font-weight:650}button[disabled]{opacity:.5;cursor:default}
 .actions{display:flex;align-items:center;gap:10px;justify-content:flex-end;flex-wrap:wrap}.err{color:#e88e79;font-weight:600}.pair{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-bottom:8px}.pair button{padding:7px 10px}.hidden,[hidden]{display:none!important}.warning{border-left:3px solid var(--accent);padding-left:12px}
@@ -23,39 +23,44 @@ dialog{border:1px solid var(--line);border-radius:14px;color:var(--text);backgro
 dialog::backdrop{background:#07141cb3}dialog p{white-space:pre-line;overflow-wrap:anywhere}
 </style></head>
 <body><main>
-<nav aria-label="Разделы"><a href="./" aria-current="page">Настройки</a><a href="./monitor">Мониторинг</a></nav>
+<nav aria-label="Разделы"><a href="./">Мониторинг</a><a href="./settings" aria-current="page">Настройки</a></nav>
 <section id="login" class="card" hidden><h2>Доступ администратора Docker</h2><p class="muted">Ключ создаётся автоматически в защищённом файле данных. На хосте Docker выполните <code>docker exec pulsar-tts-stt cat /data/web-admin.token</code> (замените имя на имя вашего контейнера).</p>
 <form id="loginForm"><label for="adminKey">Ключ администратора</label><input id="adminKey" type="password" required autocomplete="off"><p><button class="primary">Открыть настройки</button></p></form></section>
 <p id="bootError" class="warning err" hidden></p>
 <form id="form" hidden>
 <section class="card"><div class="heading"><h2>Синтез речи</h2><input type="checkbox" name="tts" aria-label="Включить синтез речи"></div>
 <div class="row"><label for="tts_model"><strong>Голос по умолчанию</strong><span class="muted">Если Wyoming явно не запросил голос.</span></label><select name="tts_model" id="tts_model"></select></div>
-<div class="row"><label for="threads"><strong>Потоки CPU для синтеза</strong></label><select name="threads" id="threads" required></select></div>
-<div class="row"><label for="tts_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать. У Alisa и GigaEdge отдельные таймеры. Общий конвейер выгружается вместе с последним использующим его движком.</span></label><input name="tts_idle" id="tts_idle" type="number" min="0" max="1440" required></div>
-<div class="row"><label for="tts_keep_processes"><strong>Не выгружать рабочие процессы</strong><span class="muted">Ускоряет повторную загрузку модели, но требует больше памяти.</span></label><input name="tts_keep_processes" id="tts_keep_processes" type="checkbox" disabled></div>
 <div class="row"><label for="mode"><strong>Частота звука</strong></label><select name="mode" id="mode"></select></div>
 <div class="row"><label for="frontend_profile"><strong>Текстовый конвейер Alisa</strong><span class="muted" id="profileHint" aria-live="polite"></span></label><select name="frontend_profile" id="frontend_profile" required><option value="gigaedge">GigaEdge</option><option value="ruaccent">Mitrokun · RUAccent Small</option><option value="silero">Mitrokun · Silero Stress</option></select></div>
-<div class="row"><label for="frontend_threads"><strong>Потоки CPU для обработки текста</strong><span class="muted" id="textThreadsHint"></span></label><select name="frontend_threads" id="frontend_threads" required></select></div></section>
+<div class="row"><label for="threads"><strong>Потоки CPU для синтеза</strong></label><select name="threads" id="threads" required></select></div>
+<div class="row"><label for="frontend_threads"><strong>Потоки CPU для обработки текста</strong><span class="muted" id="textThreadsHint"></span></label><select name="frontend_threads" id="frontend_threads" required></select></div>
+<div class="row"><label for="tts_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать. У Alisa и GigaEdge отдельные таймеры. Общий конвейер выгружается вместе с последним использующим его движком.</span></label><input name="tts_idle" id="tts_idle" type="number" min="0" max="1440" required></div>
+<div class="row"><label for="tts_keep_processes"><strong>Не выгружать рабочие процессы</strong><span class="muted">Ускоряет повторную загрузку модели, но требует больше памяти.</span></label><input name="tts_keep_processes" id="tts_keep_processes" type="checkbox" disabled></div>
+</section>
 <section class="card"><div class="heading"><h2>Распознавание речи</h2><input type="checkbox" name="stt" aria-label="Включить распознавание речи"></div>
 <div class="row"><label for="stt_model"><strong>Модель GigaAM</strong></label><select name="stt_model" id="stt_model"></select></div>
+<div class="row"><div><strong id="replacementsLabel">Замена в распознанном тексте</strong><span class="muted" id="replacementsHint">Исправляет слова и фразы перед отправкой в Home Assistant.</span></div>
+<button type="button" id="toggleReplacements" aria-expanded="false" aria-controls="replacements" aria-describedby="replacementsHint">Показать замены</button></div>
+<div id="replacements" role="group" aria-labelledby="replacementsLabel" hidden><div id="rows"></div><button id="addRow" type="button">Добавить</button></div>
 <div class="row"><label for="stt_threads"><strong>Потоки CPU</strong></label><select name="stt_threads" id="stt_threads" required></select></div>
 <div class="row"><label for="stt_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="stt_idle" id="stt_idle" type="number" min="0" max="1440" required></div>
 <div class="row"><label for="stt_keep_processes"><strong>Не выгружать рабочие процессы</strong><span class="muted">Ускоряет повторную загрузку модели, но требует больше памяти.</span></label><input name="stt_keep_processes" id="stt_keep_processes" type="checkbox" disabled></div>
 <div class="row"><label for="stt_prepack"><strong>Разрешить упаковку весов</strong><span class="muted">Может несколько ускорить распознавание речи, но увеличивает потребление оперативной памяти.</span></label><input name="stt_prepack" id="stt_prepack" type="checkbox"></div>
 <div class="row"><label for="keep_models"><strong>Сохранять модели на диске</strong><span class="muted">Сохранять скачанные модели распознавания при переключении между ними и отключении распознавания речи.</span></label><input id="keep_models" name="keep_models" type="checkbox" checked></div>
 <p class="muted" id="cacheSize"></p>
-<h3>Замены в распознанном тексте</h3><div id="rows"></div><button id="addRow" type="button">Добавить замену</button></section>
+</section>
 <section class="card"><div class="heading"><h2>Разговорный агент</h2><input type="checkbox" name="conversation" aria-label="Включить разговорный агент"></div>
 <div class="row"><label for="conversation_area_id"><strong>Помещение по умолчанию</strong><span class="muted">Используется для запросов без известного помещения, например с телефона. Приложение заранее готовит кэш для этого помещения и комнат с голосовыми спутниками.</span></label>
 <div><div class="area-picker"><select id="conversation_area_id" name="conversation_area_id" aria-describedby="areaHint"><option disabled selected value="">Необходимо выбрать</option></select><button type="button" id="reloadAreas" aria-label="Обновить список помещений">Обновить</button></div><div class="muted" id="areaHint" role="status"></div></div></div>
 <div class="row"><label for="conversation_gender"><strong>Род ассистента</strong><span class="muted">В режиме «Авто» род зависит от голоса выбранного ассистента Home Assistant. Если определить его не удалось, используется голос по умолчанию, а при выключенном синтезе — женский род.</span></label><select name="conversation_gender" id="conversation_gender"><option value="auto">Авто</option><option value="male">Мужской</option><option value="female">Женский</option></select></div>
 <div class="row"><label for="conversation_pronoun"><strong>Обращение к пользователю</strong></label><select name="conversation_pronoun" id="conversation_pronoun"><option value="formal">На «вы»</option><option value="informal">На «ты»</option></select></div>
-<div class="row"><label for="conversation_threads"><strong>Потоки CPU</strong></label><select name="conversation_threads" id="conversation_threads" required></select></div>
-<div class="row"><label for="conversation_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="conversation_idle" id="conversation_idle" type="number" min="0" max="1440" required></div>
 <h3>Подключение к Home Assistant</h3><p class="muted" id="haHint"></p>
 <div class="row detail"><label for="ha_url"><strong>Адрес Home Assistant</strong></label><input name="ha_url" id="ha_url" type="url" placeholder="http://homeassistant.local:8123"></div>
 <div class="row detail"><label for="ha_token"><strong>Долгосрочный токен</strong></label><input name="ha_token" id="ha_token" type="password" autocomplete="new-password"></div>
-<div class="row"><label for="ha_allowed_ip"><strong>Разрешённый IPv4 клиента Wyoming</strong><span class="muted">Необязательно: используется в режиме Docker-контейнера.</span></label><input name="ha_allowed_ip" id="ha_allowed_ip" placeholder="192.168.1.10" autocomplete="off"></div></section>
+<div class="row"><label for="ha_allowed_ip"><strong>Разрешённый IPv4 клиента Wyoming</strong><span class="muted">Необязательно: используется в режиме Docker-контейнера.</span></label><input name="ha_allowed_ip" id="ha_allowed_ip" placeholder="192.168.1.10" autocomplete="off"></div>
+<div class="row"><label for="conversation_threads"><strong>Потоки CPU</strong></label><select name="conversation_threads" id="conversation_threads" required></select></div>
+<div class="row"><label for="conversation_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="conversation_idle" id="conversation_idle" type="number" min="0" max="1440" required></div>
+</section>
 <section class="card"><h2>Диагностика</h2>
 <div class="row"><label for="diagnostics"><strong>Расширенная диагностика</strong><span class="muted">Записывать время обработки каждого запроса, работу моделей и Home Assistant, задержки и возможные повторы звука. Ошибки и заметные задержки видны всегда.</span></label><input id="diagnostics" name="diagnostics" type="checkbox"></div>
 <div class="row"><label for="log_tts_text"><strong>Записывать текст синтеза</strong><span class="muted">Показывать исходную фразу и текст, переданный голосовому движку. Сюда попадут и уведомления. Включайте только для проверки. Старые записи останутся в журнале.</span></label><input id="log_tts_text" name="log_tts_text" type="checkbox"></div>
@@ -161,7 +166,26 @@ tokenField.oninput=()=>{tokenField.value=tokenField.value.replaceAll('•','');c
 function message(s,bad=false){saveStatus.textContent=s;saveStatus.className=bad?'err':'muted'}
 function headers(extra={}){return {...extra,...(admin?{Authorization:'Bearer '+admin}:{})}}
 function options(id,values){const e=byId(id);e.replaceChildren(...values.map(v=>{const x=document.createElement('option');x.value=v;x.textContent=v;return x}))}
-function row(item={heard:'',replace_with:''}){const div=document.createElement('div');div.className='pair';const a=document.createElement('input'),b=document.createElement('input'),remove=document.createElement('button');a.placeholder='Распознано';b.placeholder='Заменить на';a.setAttribute('aria-label','Распознанная фраза');b.setAttribute('aria-label','Замена');a.value=item.heard;b.value=item.replace_with;a.required=b.required=true;a.maxLength=b.maxLength=1024;remove.type='button';remove.textContent='Удалить';remove.onclick=()=>div.remove();div.append(a,b,remove);rows.append(div)}
+const editor=byId('replacements'), toggleEditor=byId('toggleReplacements');
+function showReplacements(open){
+  editor.hidden=!open;
+  toggleEditor.setAttribute('aria-expanded',String(open));
+  toggleEditor.textContent=open?'Скрыть замены':'Показать замены';
+}
+toggleEditor.onclick=()=>showReplacements(editor.hidden);
+function row(item={heard:'',replace_with:''}){
+  const div=document.createElement('div');
+  div.className='pair';
+  const a=document.createElement('input'),b=document.createElement('input'),remove=document.createElement('button');
+  a.placeholder='Распознано';b.placeholder='Заменить на';
+  a.setAttribute('aria-label','Распознанная фраза');b.setAttribute('aria-label','Замена');
+  a.value=item.heard;b.value=item.replace_with;a.required=b.required=true;a.maxLength=b.maxLength=1024;
+  // Reveal invalid inputs before the browser tries to focus a collapsed row.
+  a.oninvalid=b.oninvalid=()=>showReplacements(true);
+  remove.type='button';remove.textContent='Удалить';remove.onclick=()=>div.remove();
+  div.append(a,b,remove);rows.append(div);
+  return a;
+}
 const threadFields=new Set(['threads','frontend_threads','stt_threads','conversation_threads']);
 const profileField=byId('frontend_profile');
 function updateProfileHint(){
@@ -189,6 +213,7 @@ for(const name of threadFields){
 }
 byId('cacheSize').textContent=data.cache_size==null?'':'Модели распознавания на диске · '+mb(data.cache_size);csrf=data.csrf;options('tts_model',data.choices.voices);options('stt_model',data.choices.stt_models);options('mode',data.choices.modes);
 for(const [k,v] of Object.entries(data.settings)){const el=form.elements.namedItem(k);if(!el)continue;if(el.type==='checkbox')el.checked=v;else el.value=v;}
+showReplacements(false);
 rows.replaceChildren();data.settings.stt_replacements.forEach(row);tokenField.value=data.settings.ha_token_set?tokenMask:'';
 updateProfileHint();
 updateProcessOptions();
@@ -197,7 +222,7 @@ byId('haHint').textContent=data.supervised?'Оставьте адрес и то�
 byId('login').hidden=true;form.hidden=false;byId('bootError').hidden=!data.error;byId('bootError').textContent=data.error||'';message('Настройки загружены');}
 async function load(){try{const r=await fetch('./api/settings',{headers:headers(),cache:'no-store'});if(r.status===401){byId('login').hidden=false;form.hidden=true;message('Нужен ключ администратора');return false}if(!r.ok)throw Error();show(await r.json());return true}catch(e){message('Нет связи с приложением',true);return false}}
 byId('loginForm').onsubmit=e=>{e.preventDefault();admin=byId('adminKey').value;byId('adminKey').value='';load()};
-byId('addRow').onclick=()=>row();byId('reset').onclick=()=>{if(original)show(original)};
+byId('addRow').onclick=()=>row().focus();byId('reset').onclick=()=>{if(original)show(original)};
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const mb=n=>n>0&&n<500000?'менее 1 МБ':Math.round(n/1000000).toLocaleString('ru-RU')+' МБ';
 function notice(result){
@@ -273,6 +298,7 @@ async function finish(result){
     return;
   }
   if(result.warnings?.length)await review(result);
+  else showReplacements(false);
   message('Изменений нет');
 }
 form.onsubmit=async e=>{

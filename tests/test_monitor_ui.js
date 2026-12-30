@@ -7,6 +7,9 @@ const source=fs.readFileSync(path.join(__dirname,'..','runtime','monitor.html'),
 const script=source.match(/<script>([\s\S]*)<\/script>/)[1];
 assert(!/<h1|id="updated"|Обновлено|uptime_seconds|data\.timestamp/.test(source));
 assert(source.includes('id="connectionError"'));
+assert.match(source, /<a href="\.\/" aria-current="page">Мониторинг<\/a>\s*<a href="\.\/settings">Настройки<\/a>/);
+assert.match(source,/\.model-header\{[^}]*align-items:center/);
+assert(!/\.summary-facts[^{]*\{[^}]*grid-column:span/.test(source));
 const MiB=1048576;
 class Element {
   constructor(tag){this.tagName=tag;this.children=[];this.style={};this.textContent='';}
@@ -69,7 +72,11 @@ async function checkMonitor(){
   assert.equal(calls,1);
   const summary=ids.get('summary').children[0];
   const cards=ids.get('models').children;
-  const heading=card=>card.children[0].children.map(n=>n.textContent);
+  const heading=card=>{
+    const [group,status]=card.children[0].children;
+    const [title,model]=group.children;
+    return [title.textContent,status.textContent,model.textContent];
+  };
   assert.deepEqual(cards.map(heading),[
     ['Pulsar TTS','Готов / ожидание','Alisa'],
     ['Pulsar TTS','Готов / ожидание','GigaEdge · мужской'],
@@ -78,7 +85,9 @@ async function checkMonitor(){
   assert(!/PSS|RSS|оценка|Движки/.test(summary.words()));
   assert(summary.words().includes('Рабочий набор'));
   assert(summary.words().includes('Неактивный кэш'));
-  assert.equal(summary.children.find(e=>e.className==='summary-facts').children.length,6);
+  const metrics=summary.children.find(e=>e.className==='summary-facts').children;
+  assert.deepEqual(metrics.map(m=>m.children[1].textContent),[
+    'Рабочий набор','Файловая память','Неактивный кэш','Анонимная память','Основной процесс','Рабочие процессы']);
   assert(summary.words().includes('24.0 МиБ Основной процесс'));
   assert(summary.words().includes('50.0 МиБ Рабочие процессы'));
   assert(!/Потоки CPU|Резервный род|Снимков на диске|Активный контекст|Восстановлений|Новых снимков|Текстовый конвейер|Память учтена|Кухня|Спальня|Silero/.test(ids.get('models').words()));
@@ -86,9 +95,11 @@ async function checkMonitor(){
   for(const card of cards){
     assert.deepEqual(card.children.map(n=>n.tagName),['header','dl']);
     const header=card.children[0];
-    assert.deepEqual(header.children.map(n=>n.tagName),['h2','span','div']);
+    assert.deepEqual(header.children.map(n=>n.tagName),['div','span']);
+    assert.equal(header.children[0].className,'model-heading');
+    assert.deepEqual(header.children[0].children.map(n=>n.tagName),['h2','div']);
+    assert.equal(header.children[0].children[1].className,'muted');
     assert.equal(header.children[1].className,'state');
-    assert.equal(header.children[2].className,'muted');
     assert(!/Alisa|GigaEdge|GigaAM|Память ·/.test(card.children[1].words()));
     assert.equal(card.facts()[0],'PSS');
     assert.equal(card.facts()[2],'RSS');

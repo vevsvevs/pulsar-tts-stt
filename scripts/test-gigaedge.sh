@@ -80,6 +80,8 @@ for _ in range(120):
     except OSError:
         time.sleep(1)
 else: raise TimeoutError()'
+    # Do not let a transient "Alisa + GigaEdge" row mask the selected gender.
+    docker exec "$cid" python /tests/voice_switch.py --startup --timed
     docker exec "$cid" python /tests/gigaedge_wyoming.py
     mkdir -p samples
     docker cp "$cid:/tmp/gigaedge-example.wav" "samples/gigaedge-$gender-$mode-0.wav"
@@ -114,6 +116,7 @@ for _ in range(240):
     except OSError:
         time.sleep(0.5)
 else: raise TimeoutError()'
+docker exec "$cid" python /tests/voice_switch.py --startup
 docker exec "$cid" python /tests/voice_switch.py
 docker stop -t 10 "$cid" >/dev/null
 cid=
@@ -129,6 +132,7 @@ for _ in range(240):
     except OSError:
         time.sleep(0.5)
 else: raise TimeoutError()'
+docker exec "$cid" python /tests/voice_switch.py --startup --timed
 docker exec "$cid" python /tests/voice_switch.py --timed
 docker stop -t 10 "$cid" >/dev/null
 cid=
@@ -154,6 +158,9 @@ for _ in range(120):
     except OSError:
         time.sleep(1)
 else: raise TimeoutError()'
+# Starting with TTS disabled clears the previous session without rebuilding it.
+docker exec "$cid" test ! -e /data/graph-cache/alisa/index.json
+docker exec "$cid" test ! -e /data/graph-cache/gigaedge/index.json
 docker exec "$cid" python /tests/gigaedge_conversation_wyoming.py
 docker logs "$cid" > "$state/agent.log" 2>&1
 grep -F '[Conversation #' "$state/agent.log"
@@ -171,7 +178,9 @@ cid=
 echo "GigaEdge: standalone direct Home Assistant and Wyoming peer restriction"
 rm -f "$state/pulsar-settings.json"
 echo '{"tts":false,"stt":false,"conversation":true,"ha_url":"http://127.0.0.1","ha_token":"pulsar-test","conversation_idle":1}' > "$state/options.json"
-cid=$(docker run --rm -d --memory=2g --network none  \
+# Restart with the exact same HA endpoint, fixture, settings and data volume.
+for check in --standalone --standalone-restart; do
+  cid=$(docker run --rm -d --memory=2g --network none  \
     -v "$state:/data" -v "$PWD/tests:/tests:ro" \
     -v "$fixture:/fixture:ro" --entrypoint sh "$image" -c 'python /tests/virtual_ha.py &
     python -c "import socket,time
@@ -181,7 +190,7 @@ for _ in range(100):
     except OSError: time.sleep(.1)
 else: raise TimeoutError()"
     exec python /app/boot.py')
-docker exec "$cid" python -c '
+  docker exec "$cid" python -c '
 import socket,time
 for _ in range(120):
     try:
@@ -190,9 +199,10 @@ for _ in range(120):
     except OSError:
         time.sleep(1)
 else: raise TimeoutError()'
-docker exec "$cid" python /tests/gigaedge_conversation_wyoming.py --standalone
-docker stop -t 10 "$cid" >/dev/null
-cid=
+  docker exec "$cid" python /tests/gigaedge_conversation_wyoming.py "$check"
+  docker stop -t 10 "$cid" >/dev/null
+  cid=
+done
 
 
 # Do not publish an image when the earlier shared-frontend gate failed.

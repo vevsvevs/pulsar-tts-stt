@@ -4,6 +4,7 @@ import os
 import signal
 import tempfile
 
+import model_store
 import settings
 from live import Runtime
 from monitor import serve as monitor_serve
@@ -11,6 +12,7 @@ from web_settings import SettingsControl
 
 
 async def main(token):
+    model_store.start_cache_session()
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

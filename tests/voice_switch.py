@@ -3,10 +3,12 @@ import asyncio
 import json
 import math
 import sys
+import time
 from array import array
 import urllib.request
 from pathlib import Path
 
+import graph_cache
 from memory import child_pids
 from wyoming.client import AsyncTcpClient
 from wyoming.tts import Synthesize, SynthesizeVoice, SynthesizeStart, SynthesizeChunk, SynthesizeStop
@@ -41,6 +43,49 @@ def frontend(data):
         assert set(row['consumers']) == expected, row
     assert row['idle_seconds'] == 0 and row['unload_in'] is None, row
     return row
+
+
+def graph_files():
+    files = {}
+    for family, count in (('alisa', 1), ('gigaedge', 7)):
+        folder = graph_cache.ROOT / family
+        graphs = list(folder.glob('*.onnx'))
+        assert len(graphs) == count, (family, graphs)
+        for path in [folder / 'index.json', *graphs]:
+            info = path.stat()
+            assert info.st_size > 0, path
+            files[path] = (info.st_ino, info.st_mtime_ns)
+    return files
+
+
+async def startup(unload):
+    """Wait for both real acoustic loads and the text pipeline before any speech."""
+    loaded = {}
+    while True:
+        data = snapshot()
+        voices = [model(data, name) for name in ('Alisa', 'GigaEdge')]
+        text = next(x for x in data['components'] if x['name'] == 'frontend')
+        rows = [*voices, text]
+        for row in rows:
+            assert row['requests'] == row['failures'] == 0, row
+            if row['startup_seconds'] is not None:
+                first_seen = loaded.setdefault(row.get('model_family', 'frontend'), time.monotonic())
+                # The shared frontend may still be needed by the second voice.
+                if unload and row is not text and row['state'] != 'unloaded':
+                    assert time.monotonic() - first_seen < 15, row
+        assert all(m['idle_seconds'] == (60 if unload else 0) for m in voices), voices
+        if len(loaded) == 3:
+            if unload:
+                if all(r['state'] == 'unloaded' and r['pid'] is None for r in rows):
+                    assert not text['consumers'], text
+                    break
+                assert time.monotonic() - max(loaded.values()) < 15, rows
+            elif all(r['state'] == 'idle' and r['pid'] for r in rows):
+                assert all(r['unload_in'] is None for r in rows), rows
+                frontend(data)
+                break
+        await asyncio.sleep(.2)
+    print('TTS_STARTUP_OK', 'released' if unload else 'resident', len(graph_files()), 'cache files')
 
 
 def levels(label, audio):
@@ -94,13 +139,16 @@ async def request(c, voice, rate, stream=False):
     return row, output
 
 async def main():
+    ready = snapshot()
     async with AsyncTcpClient('127.0.0.1',10200) as c:
         a, a_audio = await request(c, ALISA, 22050)
+        assert a['pid'] == model(ready, 'Alisa')['pid']
         shared = frontend(snapshot())['pid']
         native = child_pids(shared)
         assert native
         levels("Alisa", a_audio)
         f, f_audio = await request(c, FEMALE, 24000)
+        assert f['pid'] == model(ready, 'GigaEdge')['pid']
         assert frontend(snapshot())['pid'] == shared
         levels('GigaEdge female', f_audio)
         assert f['pid'] != a['pid'] and live(a['pid'])
@@ -132,6 +180,7 @@ async def timed():
             await asyncio.sleep(1)
         raise TimeoutError('Worker or SDK child still alive')
     previous_shared = None
+    graphs = graph_files()
     # Change the order so each family gets to keep the SDK after the other
     # family times out. Both must release it at the end of each cycle.
     for cycle, (first, last) in enumerate(((ALISA, FEMALE), (FEMALE, ALISA))):
@@ -181,10 +230,14 @@ async def timed():
         assert data['engines'] == {key: row[key] for key in ('pss_bytes', 'rss_bytes')}, data['engines']
         assert data['gateway']['rss_bytes'] > 0, data['gateway']
         assert all(m['display'].get('pss_bytes', m['pss_bytes']) == 0 for m in tts['models'])
+        assert graph_files() == graphs, 'idle reload rebuilt the application graph cache'
         print('SHARED_FRONTEND_UNLOADED', shared, 'cycle', cycle + 1,
               'PSS', row['pss_bytes'], 'RSS', row['rss_bytes'], flush=True)
         print('After unload cycle', cycle + 1, data['container'], 'gateway', data['gateway'], flush=True)
 
 
 if __name__ == '__main__':
-    asyncio.run(asyncio.wait_for(timed() if '--timed' in sys.argv else main(), 600))
+    if '--startup' in sys.argv:
+        asyncio.run(asyncio.wait_for(startup('--timed' in sys.argv), 240))
+    else:
+        asyncio.run(asyncio.wait_for(timed() if '--timed' in sys.argv else main(), 600))

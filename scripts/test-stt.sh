@@ -51,12 +51,36 @@ for i,(label,key) in enumerate(entries):
 ')
 test -n "$catalog"
 mapfile -t cases <<< "$catalog"
+wait_stt_unloaded() {
+  docker exec "$cid" python -c '
+import os, sys, time
+sys.path.insert(0, "/tests")
+from stt import stt_status
+startup = sys.argv[1] == "startup"
+deadline = time.monotonic() + (180 if startup else 70)
+while time.monotonic() < deadline:
+    row = stt_status()
+    assert row["label"] == os.environ["CHECK_MODEL"] and row["idle_seconds"] == 60, row
+    if startup:
+        assert row["requests"] == row["failures"] == 0, row
+    else:
+        assert row["requests"] > 0, row
+    if row["startup_seconds"] is not None:
+        if row["state"] == "unloaded" and row["pid"] is None:
+            print("STT_UNLOADED", sys.argv[1], row["startup_seconds"])
+            break
+        if startup:
+            deadline = min(deadline, time.monotonic() + 15)
+    time.sleep(.25 if startup else 1)
+else: raise TimeoutError(row)' "$1"
+}
 for entry in "${cases[@]}"; do
   IFS="|" read -r code label channel <<< "$entry"
   net=bridge
   expected="Pulsar TTS"
   if [[ $channel == dev ]]; then net=none; expected+=" Dev"; fi
-  printf '{"threads":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "$code" > "$state/options.json"
+  # Keep both acoustic families out of the 1500 MiB STT measurement.
+  printf '{"threads":1,"tts_idle":1,"stt":true,"stt_model":"%s","stt_threads":2,"stt_idle":1,"stt_replacements":[{"heard":"ДОМА","replace_with":"ДомФорма"}]}\n' "$code" > "$state/options.json"
   cid=$(docker run -d --memory=1500m --network "$net" -v "$state:/data" -v "$state/config:/config:ro" -e CHECK_REPLACEMENTS=1 -v "$PWD/tests:/tests:ro" -v "$PWD/samples:/samples:ro" \
     -e "PULSAR_CHANNEL=$channel" -e "EXPECTED_TTS=$expected" -e "CHECK_MODEL=$label" "$image")
   trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
@@ -70,7 +94,8 @@ for _ in range(360):
         time.sleep(1)
 else: raise TimeoutError()'
   rss() { docker exec "$cid" python -c 'from memory import tree; print(tree(1)["rss_bytes"] // 1048576)'; }
-  stt_state() { docker exec "$cid" python -c 'import json,urllib.request; print(next(m["state"] for m in json.load(urllib.request.urlopen("http://127.0.0.1:8099/api/status"))["components"] if m["name"]=="stt"))'; }
+  wait_stt_unloaded startup
+  docker exec "$cid" python /tests/voice_switch.py --startup --timed
   before=$(rss)
   docker exec "$cid" python /tests/stt.py
   after=$(rss)
@@ -80,15 +105,11 @@ else: raise TimeoutError()'
       -e "CHECK_MODEL=$label" --entrypoint python "$image" /tests/stt_disconnect_native.py
     docker exec "$cid" python /tests/smoke.py --timeout 60
     echo "RSS TTS + STT $(rss) MiB"
-    for _ in {1..70}; do
-      if docker logs "$cid" 2>&1 | grep -F 'модель выгружена' >/dev/null; then break; fi
-      sleep 1
-    done
-    docker logs "$cid" 2>&1 | grep -F 'модель выгружена'
+    # Startup already logged an unload. Wait for the real recording's timer.
+    wait_stt_unloaded idle
+    docker logs "$cid" 2>&1 | grep -F 'stt · модель выгружена'
     idle=$(rss)
     echo "RSS after idle $idle MiB"
-    # With a separate process, verify the recognizer is stopped (TTS is warm).
-    test "$(stt_state)" = unloaded
     docker exec "$cid" python /tests/stt.py
     bash scripts/check-logs.sh "$cid"
     # Change the active model twice with networking disabled. Both the HTTP

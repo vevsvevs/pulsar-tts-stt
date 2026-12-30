@@ -17,6 +17,7 @@ REV=$(git rev-parse HEAD)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 git archive HEAD | tar -xf - -C "$tmp"
+repo=$PWD
 cd "$tmp"
 bash scripts/check-index.sh "$PARENT_IMAGE"
 # Exercise the exact metadata path used during activation, without pushing.
@@ -27,14 +28,34 @@ docker buildx imagetools inspect --raw "$PARENT_IMAGE" |
         .os=="linux" and .config.Labels["org.opencontainers.image.revision"]==$rev and
         .config.Labels["org.opencontainers.image.version"]==$v'
   done
+# A UI-only build keeps the parent server. Use the matching pages and routes
+# even when the changes under test introduce a new HTTP contract.
+git -C "$repo" archive "$PARENT_REVISION" runtime/{settings,monitor}.html | tar -xf -
+routes=()
+if grep -Fq '<a href="./">Настройки</a>' runtime/monitor.html; then
+  routes=(--settings-at-root)
+fi
 echo '<!-- UI check -->' >> runtime/monitor.html
 MODE=ui bash scripts/build-overlay.sh
-bash scripts/test-pages.sh "$IMAGE:$VERSION"
+bash scripts/test-pages.sh "$IMAGE:$VERSION" "${routes[@]}"
+git -C "$repo" archive HEAD runtime/{settings,monitor}.html | tar -xf -
 echo '# Runtime check' >> runtime/monitor.py
 echo '<!-- UI and runtime check -->' >> runtime/settings.html
 MODE=runtime bash scripts/build-overlay.sh
 bash scripts/test-pages.sh "$IMAGE:$VERSION"
 docker run --rm --network none --entrypoint cat "$IMAGE:$VERSION" /app/monitor.py | cmp - runtime/monitor.py
+# Test the unmodified Supervisor sources, including their real revision hash.
+git -C "$repo" archive HEAD runtime/monitor.py runtime/settings.html | tar -xf -
 sed "s|^FROM .*|FROM $IMAGE:$VERSION|" Dockerfile > "$tmp/dev.Dockerfile"
 docker buildx build --builder default --pull=false --load -t pulsar-dev:check -f "$tmp/dev.Dockerfile" .
 bash scripts/test-pages.sh pulsar-dev:check
+docker run --rm --network none --entrypoint cat pulsar-dev:check /app/.dev-revision
+for suite in gateway stt_preload voice_routing integrated_agent; do
+  docker run --init --rm --network none -v "$PWD/tests:/tests:ro" --entrypoint python pulsar-dev:check "/tests/test_$suite.py"
+done
+docker run --init --rm --network none --memory=3g --tmpfs /data -e PULSAR_TEST_DISPOSABLE=1 \
+  -v "$PWD/tests:/tests:ro" --entrypoint python pulsar-dev:check /tests/test_startup_native.py
+bash scripts/boot.sh pulsar-dev:check dev
+if command -v google-chrome >/dev/null; then
+  python3 tests/test_monitor_layout.py
+fi

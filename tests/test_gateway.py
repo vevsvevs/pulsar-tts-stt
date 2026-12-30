@@ -442,7 +442,10 @@ class LiveSettings(unittest.IsolatedAsyncioTestCase):
             runtime = Runtime(d, None)
             self.addAsyncCleanup(runtime.close)
             cfg = dict(settings.DEFAULTS)
-            await runtime.switch(cfg, ({}, None), startup=True)
+            with patch.object(VoiceRouter, 'prepare_voices') as prepare:
+                await runtime.switch(cfg, ({}, None), startup=True)
+                await runtime.tts_warmup
+                prepare.assert_awaited_once()
             control = SettingsControl(cfg, True, runtime)
             self.addAsyncCleanup(control.close)
             workers = runtime.gateway.workers

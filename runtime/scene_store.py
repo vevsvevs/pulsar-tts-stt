@@ -14,7 +14,6 @@ import time
 import diagnostics
 from pathlib import Path
 
-import gigaedge_conversation as agent
 import gigaedge_models as models
 
 LOG = logging.getLogger('pulsar.conversation')
@@ -28,6 +27,7 @@ def digest(value):
 
 
 def engine_id():
+    import gigaedge_conversation as agent
     binary = Path(agent.BINARY)
     libs = Path('/usr/local/lib/pulsar-llm/SHA256SUMS')
     if not libs.exists():
@@ -73,7 +73,7 @@ class Scenes:
         return self.root / (digest((self.generation, key)) + '.kv')
 
     def _directory(self):
-        if self.root.parent.is_symlink():
+        if any(p.is_symlink() for p in reversed(self.root.parents)):
             raise OSError('Invalid cache parent')
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = self.root.lstat()
@@ -87,7 +87,7 @@ class Scenes:
         self._directory()
         if not self.engine:
             self.engine = engine_id()
-        self.generation = digest((self.engine, self.scope, layout))
+        self.generation = digest((os.getenv('PULSAR_CACHE_SESSION'), self.engine, self.scope, layout))
         names = {self.path(key).name: key for key in keys}
         sizes = {}
         for path in self.root.iterdir():

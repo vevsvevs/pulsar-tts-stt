@@ -47,6 +47,7 @@ for _ in range(240):
     except OSError:
         time.sleep(1)
 else: raise TimeoutError()'
+docker exec "$cid" python /tests/voice_switch.py --startup --timed
 docker exec "$cid" python -c '
 import json,urllib.request
 data=json.load(urllib.request.urlopen("http://127.0.0.1:8099/api/status",timeout=5))

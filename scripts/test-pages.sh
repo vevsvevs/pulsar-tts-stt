@@ -15,7 +15,7 @@ cleanup() {
 trap cleanup EXIT
 printf '{"tts":false,"stt":false,"conversation":false}\n' > "$options"
 cid=$(docker run -d --pull=never --network none -v "$options:/data/options.json:ro" "$image")
-docker exec -i "$cid" python - "$(sha256sum runtime/settings.html)" "$(sha256sum runtime/monitor.html)" <<'PY'
+docker exec -i "$cid" python - "$(sha256sum runtime/settings.html)" "$(sha256sum runtime/monitor.html)" "${2:-}" <<'PY'
 import hashlib
 import json
 import sys
@@ -35,14 +35,21 @@ def get(path, token=None):
 deadline = time.monotonic() + 30
 while True:
     try:
-        settings = get("/")
+        home = get("/")
         break
     except URLError as exc:
         if not isinstance(exc.reason, ConnectionRefusedError) or time.monotonic() >= deadline:
             raise
         time.sleep(0.2)
 
-for body, reference in ((settings, sys.argv[1]), (get("/monitor"), sys.argv[2])):
+monitor = get("/monitor")
+if sys.argv[3] == "--settings-at-root":
+    # Only for a synthetic overlay on a previously verified legacy server.
+    settings = home
+else:
+    assert home == monitor, "The default page must be the monitor"
+    settings = get("/settings")
+for body, reference in ((settings, sys.argv[1]), (monitor, sys.argv[2])):
     digest, filename = reference.split()
     assert body and hashlib.sha256(body).hexdigest() == digest, f"HTTP page differs from {filename}"
 rows = json.loads(get("/api/status"))["components"]

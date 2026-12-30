@@ -14,12 +14,11 @@ nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 0 16px}nav
 .bar{height:7px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:12px}.fill{height:100%;background:var(--accent)}
 .status-error{color:#e88e79}.status-error:empty{display:none}
 .summary-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:16px}
-@media(min-width:771px){.summary-facts .process{grid-column:span 2}}
 .metric{font-size:20px;font-weight:600}.summary-facts .muted{margin-top:3px}
 #models{grid-template-columns:repeat(2,minmax(0,1fr))}
-.model-header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:3px 10px;border-bottom:1px solid var(--line);padding-bottom:12px}
-.model-header h2{min-width:0;text-wrap:balance;overflow-wrap:anywhere}
-.model-header .muted{grid-column:1/-1;overflow-wrap:anywhere}.model-header .muted:empty{display:none}
+.model-header{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding-bottom:12px}
+.model-heading{min-width:0;overflow-wrap:anywhere}.model-heading h2{text-wrap:balance}
+.model-heading .muted{margin-top:3px}.model-heading .muted:empty{display:none}
 .state{color:var(--accent);font-size:13px;font-weight:600;text-align:right}
 .facts{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:8px;margin:12px 0 0}
 .facts dt{color:var(--muted)}.facts dd{margin:0;text-align:right;white-space:nowrap}.facts .attention{color:#ffb56e}
@@ -27,7 +26,7 @@ nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 0 16px}nav
 @media(max-width:390px){body{font-size:14px}main{padding:8px}.card{padding:12px}.facts{column-gap:4px}.metric{font-size:18px}.summary-facts{column-gap:8px}}
 @media(prefers-color-scheme:light){.facts .attention{color:#944600}.status-error{color:#ad3521}}
 </style></head><body><main>
-<nav aria-label="Разделы"><a href="./">Настройки</a><a href="./monitor" aria-current="page">Мониторинг</a></nav>
+<nav aria-label="Разделы"><a href="./" aria-current="page">Мониторинг</a><a href="./settings">Настройки</a></nav>
 <p class="status-error" id="connectionError" role="status"></p>
 <section class="grid" id="summary" aria-label="Память приложения"></section><section class="grid" id="models" aria-label="Модели"></section>
 <p class="muted">Основной процесс обслуживает интерфейс, Wyoming и связь с Home Assistant. Рабочие процессы отвечают за синтез и распознавание речи, обработку текста и диалог. Общий обработчик текста учитывается один раз. Веса на диске указаны отдельно.</p>
@@ -61,15 +60,15 @@ function summaryView(){
   const bar=el('div',null,'bar'), fill=el('div',null,'fill'), metrics=el('div',null,'summary-facts');
   bar.append(fill);
   node.append(el('h2','Память приложения'),usage,el('div','Контейнер · всего','muted'),limit,bar,metrics);
-  function metric(label,cls){
-    const wrapper=el('div',null,cls), value=el('div',null,'metric');
+  function metric(label){
+    const wrapper=el('div'), value=el('div',null,'metric');
     wrapper.append(value,el('div',label,'muted'));
     metrics.append(wrapper);
     return bytes=>text(value,units(bytes));
   }
   const working=metric('Рабочий набор'), files=metric('Файловая память');
   const inactive=metric('Неактивный кэш'), anonymous=metric('Анонимная память');
-  const main=metric('Основной процесс','process'), workers=metric('Рабочие процессы','process');
+  const main=metric('Основной процесс'), workers=metric('Рабочие процессы');
   const oom=el('div',null,'status-error');
   node.append(oom);
   document.getElementById('summary').replaceChildren(node);
@@ -96,7 +95,9 @@ function modelView(name){
   const conversation=name==='conversation';
   const node=el('article',null,'card'), header=el('header',null,'model-header');
   const model=el('div',null,'muted'), state=el('span',dash,'state'), list=el('dl',null,'facts');
-  header.append(el('h2',labels[name]),state,model);
+  const heading=el('div',null,'model-heading');
+  heading.append(el('h2',labels[name]),model);
+  header.append(heading,state);
   node.append(header,list);
   const pss=fact(list,'PSS'), rss=fact(list,'RSS');
   const anon=fact(list,'PSS · анонимная'), file=fact(list,'PSS · файловая');
