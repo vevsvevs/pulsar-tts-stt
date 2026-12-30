@@ -1,13 +1,13 @@
 # Pulsar TTS/STT
 
-Pulsar озвучивает текст, распознаёт русскую речь и выполняет голосовые команды в Home Assistant. Все три функции работают локально. Можно включить только нужные.
+Pulsar TTS/STT озвучивает текст, распознаёт русскую речь и выполняет голосовые команды в Home Assistant. Все три функции работают локально. Можно включить только нужные.
 
 ## Home Assistant OS
 
 1. В магазине приложений откройте меню **Репозитории** и добавьте `https://github.com/vevsvevs/pulsar-tts-stt`.
 2. Установите и запустите **Pulsar TTS/STT**. Откройте веб-интерфейс приложения и выберите нужные функции. Все три голоса, обработчики текста и модель разговорного агента входят в образ приложения. Выбранная модель распознавания скачивается при сохранении настроек.
 3. В **Настройки → Устройства и службы** подтвердите обнаруженную интеграцию **Wyoming Protocol**.
-4. В **Настройки → Голосовые ассистенты** выберите службы Pulsar для своего ассистента.
+4. В **Настройки → Голосовые ассистенты** выберите службы Pulsar TTS/STT для своего ассистента.
 
 [Настройка голосов, распознавания и Assist](pulsar/DOCS.md)
 
@@ -18,7 +18,7 @@ Pulsar озвучивает текст, распознаёт русскую ре
 ```bash
 docker run -d --name pulsar-tts-stt --restart unless-stopped \
   -p 127.0.0.1:10200:10200 -p 127.0.0.1:8099:8099 \
-  -v "$PWD/data:/data" ghcr.io/vevsvevs/pulsar-tts-stt@sha256:d6888c875ce00d55bdf741888dfd4de502c417099f07b2fc0a63c481b33db1da
+  -v "$PWD/data:/data" ghcr.io/vevsvevs/pulsar-tts-stt:1.1.3
 ```
 
 Для Docker Compose используйте тот же каталог и порты.
@@ -26,7 +26,7 @@ docker run -d --name pulsar-tts-stt --restart unless-stopped \
 ```yaml
 services:
   pulsar:
-    image: ghcr.io/vevsvevs/pulsar-tts-stt@sha256:d6888c875ce00d55bdf741888dfd4de502c417099f07b2fc0a63c481b33db1da
+    image: ghcr.io/vevsvevs/pulsar-tts-stt:1.1.3
     container_name: pulsar-tts-stt
     restart: unless-stopped
     volumes:
@@ -36,7 +36,7 @@ services:
       - "127.0.0.1:8099:8099"
 ```
 
-Откройте [настройки Pulsar](http://127.0.0.1:8099/). Ключ администратора покажет команда `docker exec pulsar-tts-stt cat /data/web-admin.token`. Храните ключ и каталог данных в закрытом доступе.
+Откройте [настройки Pulsar TTS/STT](http://127.0.0.1:8099/settings). Ключ администратора покажет команда `docker exec pulsar-tts-stt cat /data/web-admin.token`. Храните ключ и каталог данных в закрытом доступе.
 
 Добавьте **Wyoming Protocol** вручную. Для клиента на хосте используйте `127.0.0.1` и порт `10200`. Если Home Assistant работает в общей сети Docker, укажите имя контейнера `pulsar-tts-stt` и уберите публикацию порта 10200. Для другого устройства привяжите этот порт к локальному адресу сервера и ограничьте доступ адресом Home Assistant. Wyoming не проверяет пароль. Не открывайте порты в интернет.
 

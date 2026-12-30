@@ -9,8 +9,8 @@ GNU AGPL-3.0-only, см. LICENSE. Это не лицензия на
 
 1. Синтез, словари, фонемизация
 
-* Piper TTS 1.9.2, Michael Hansen и участники, GPL-3.0-or-later:
-  https://github.com/OHF-Voice/piper1-gpl/tree/d38c23a6bfcd8f35341a01f44136883a622402bd
+* Piper TTS 1.9.3, Michael Hansen и участники, GPL-3.0-or-later:
+  https://github.com/OHF-Voice/piper1-gpl/tree/1b1c60ceee4f1c861f1159aaae03d05050c2999c
   При наличии модуля piper_tts используется оригинальный wheel с исправлением
   владения ссылками. Для модуля piper применяется патч runtime/native/.
   Архив исходников Piper включён в образ. Контрольные суммы в lite/sources.json
@@ -20,7 +20,7 @@ GNU AGPL-3.0-only, см. LICENSE. Это не лицензия на
   Это версия движка из Piper, НЕ установленная ревизия сборки русских таблиц.
 * mitrokun — модифицированные бинарные данные eSpeak NG, правила и форк
   wyoming_piper_accent/2.0+ (включая нормализаторы, омографы и ёфикацию):
-  https://github.com/mitrokun/espeak-ng-data/tree/83aff7555db439a04ad6adbf807fcc796553ed02
+  https://github.com/mitrokun/espeak-ng-data/tree/0953d35fcc3eccafbad45027d17ee97c14400ff0
   Профиль Silero Stress использует словари и модули из отдельной ревизии
   https://github.com/mitrokun/espeak-ng-data/tree/c4f38bdb1a402ddd8bce30ad482e6c31aac682a0
   По сведениям автора проекта получено разрешение mitrokun на распространение
