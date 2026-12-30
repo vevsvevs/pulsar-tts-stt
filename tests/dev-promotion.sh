@@ -3,6 +3,7 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+unset MODE ORIGIN GIT_INDEX_FILE
 export GIT_ALLOW_PROTOCOL=file GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$tmp/gitconfig"
 export GITHUB_REPOSITORY=vevsvevs/pulsar-tts-stt GITHUB_REPOSITORY_OWNER=owner GITHUB_ACTOR=owner
 export GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1 GITHUB_STEP_SUMMARY="$tmp/summary" GH_TOKEN=fake
@@ -62,7 +63,7 @@ docker() {
       echo "$DIGEST" > "$RUNNER_TEMP/tag" ;;
     "buildx imagetools inspect --raw $image@$DIGEST")
       jq -n '{manifests:[("amd64","arm64") | {digest:.,platform:{os:"linux",architecture:.}}]}' ;;
-    inspect*revision*) echo "$REV" ;;
+    inspect*revision*) echo "${IMAGE_REVISION:-$REV}" ;;
     inspect*version*) echo "$VERSION" ;;
     *) echo "Unexpected docker $*" >&2; return 2 ;;
   esac
@@ -92,6 +93,23 @@ test "$(git --git-dir="$REMOTE" rev-parse dev)" = "$dev"
 verify_candidate "$dev" "$VERSION" manifest
 git commit -qm 'UI only' --allow-empty
 if verify_candidate HEAD "$VERSION" manifest; then exit 1; fi
+git checkout -q --detach "$dev"
+# First, simulate publishing a documentation-only revision without retagging
+# or changing the image, then return to the original candidate for the other tests.
+(
+  export ORIGIN="$dev" MODE=docs IMAGE_REVISION="$REV" PARENT_IMAGE="$image@$DIGEST"
+  echo 'New documentation' >> DOCS.md
+  git commit -qam 'Update docs'
+  SOURCE=$(git rev-parse HEAD)
+  git push -q origin HEAD:dev
+  bash scripts/prepare.sh
+  REV=$(git rev-parse HEAD)
+  bash scripts/reuse-catalog.sh
+  CHECK_ONLY=true bash scripts/publish.sh
+  if IMAGE_REVISION="$REV" CHECK_ONLY=true bash scripts/publish.sh >/dev/null 2>&1; then exit 1; fi
+  test ! -e "$tmp/writes"
+  git --git-dir="$REMOTE" update-ref refs/heads/dev "$dev" "$(git rev-parse HEAD)"
+)
 git checkout -q --detach "$dev"
 git config push.followTags true
 git tag -a local-only -m 'unrelated tag' "$BASE"

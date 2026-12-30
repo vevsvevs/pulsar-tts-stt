@@ -40,13 +40,16 @@ verify_run() {
   ' "$2" >/dev/null
 }
 # The tested source is the sole parent of the activation commit. A later
-# direct edit in dev requires another full test before it can reach main.
-verify_candidate() {
+# direct edit in dev always requires a new, successful Dev run.
+verify_activation() {
   local dev=$1 version=$2 file=$3 rev source
   valid_version "$version" || return 1
   git show "$dev:dev.json" > "$file" || return 1
   jq -e --arg v "$version" '
     .version==$v and
+    (if (.mode // "full")=="full" then .origin==null
+     else (.mode=="docs" or .mode=="ui" or .mode=="runtime") and
+       (.origin | test("^[a-f0-9]{40}$")) end) and
     ([.base,.revision,.source] | all(test("^[a-f0-9]{40}$"))) and
     ([.run,.attempt] | all(test("^[1-9][0-9]*$"))) and
     (.image|test("^ghcr[.]io/vevsvevs/pulsar-tts-stt@sha256:[0-9a-f]{64}$"))' "$file" >/dev/null || return 1
@@ -59,4 +62,32 @@ verify_candidate() {
   git show "$rev:Dockerfile" | sed "s|^FROM .*|FROM $(jq -er .image "$file")|" |
     cmp - <(git show "$dev:Dockerfile") || return 1
   [[ $(git show "$dev:Dockerfile" | pinned_image /dev/stdin) == "$(jq -er .image "$file")" ]] || return 1
+}
+
+# Check the actual parent image as well as the current run. A catalog-only
+# activation is the only mode allowed to retain a different image revision.
+verify_candidate() {
+  local dev=$1 version=$2 file=$3 mode origin rev gap parent
+  verify_activation "$dev" "$version" "$file" || return 1
+  mode=$(jq -r '.mode // "full"' "$file") || return 1
+  [[ $mode != full ]] || return 0
+  rev=$(jq -er .revision "$file") || return 1
+  origin=$(jq -er .origin "$file") || return 1
+  git merge-base --is-ancestor "$origin" "$rev" || return 1
+  verify_activation "$origin" "$version" "$file.parent" || return 1
+  [[ $(jq -er .base "$file") == "$(jq -er .base "$file.parent")" ]] || return 1
+  parent=$(jq -r '.mode // "full"' "$file.parent") || return 1
+  case "$mode/$parent" in
+    docs/full|docs/runtime|docs/ui|ui/full|ui/runtime|runtime/full) ;;
+    *) return 1 ;;
+  esac
+  gap=$(python3 scripts/changes.py "$origin" "$rev") || return 1
+  case "$mode/$gap" in
+    docs/docs)
+      [[ $(jq -er .image "$file") == "$(jq -er .image "$file.parent")" ]] || return 1
+      git diff --quiet "$origin" "$rev" -- Dockerfile || return 1 ;;
+    ui/docs|ui/ui|runtime/docs|runtime/ui|runtime/runtime)
+      [[ $(jq -er .image "$file") != "$(jq -er .image "$file.parent")" ]] || return 1 ;;
+    *) return 1 ;;
+  esac
 }

@@ -27,12 +27,21 @@ fi
 test "$(next_version "$stable" "$version")" = "$version"
 test "$(app_version config.yaml)" = "$version"
 if ! verify_candidate "$dev" "$version" "$tmp/manifest"; then
-  echo '::error::Эта ревизия dev ещё не прошла полную сборку. Запустите Dev и проверьте результат в Home Assistant.'
+  echo '::error::Эта ревизия dev ещё не прошла проверку. Запустите Dev и проверьте результат в Home Assistant.'
   exit 1
 fi
 test "$(jq -er .base "$tmp/manifest")" = "$main"
 test -z "$(git log --first-parent --format=%H --grep="^Release ${version//./[.]}$" "$main")"
 built=$(jq -er .revision "$tmp/manifest")
+image_revision=$built
+if [[ $(jq -r .mode "$tmp/manifest") == docs ]]; then
+  # The catalog changed, but the original, tested image must remain byte-identical.
+  image_revision=$(jq -er .revision "$tmp/manifest.parent")
+  previous_run=$(jq -er .run "$tmp/manifest.parent")
+  previous_attempt=$(jq -er .attempt "$tmp/manifest.parent")
+  gh api "$api/actions/runs/$previous_run/attempts/$previous_attempt" > "$tmp/original-run"
+  verify_run "$tmp/manifest.parent" "$tmp/original-run"
+fi
 run=$(jq -er .run "$tmp/manifest")
 attempt=$(jq -er .attempt "$tmp/manifest")
 ref=$(jq -er .image "$tmp/manifest")
@@ -40,7 +49,7 @@ gh api "$api/actions/runs/$run/attempts/$attempt" > "$tmp/run"
 verify_run "$tmp/manifest" "$tmp/run"
 bash scripts/check-index.sh "$ref"
 docker pull "$ref"
-test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$built"
+test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$image_revision"
 test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$ref")" = "$version"
 docker run --rm --entrypoint python "$ref" -c '
 import gigaam as g, model_store

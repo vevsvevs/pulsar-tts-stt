@@ -10,11 +10,44 @@ jobs:
   source:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      overlays: ${{ steps.paths.outputs.overlays }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: paths
+        run: |
+          if ! git diff --quiet HEAD^ HEAD -- Dockerfile .dockerignore scripts/{build-overlay.sh,overlay.Dockerfile,test-pages.sh,stage.sh} tests/overlays.sh; then
+            echo "overlays=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Check both catalogs and simulate the release pipeline
         run: |
           bash scripts/stable-config.sh > pulsar/stable.yaml
           bash scripts/test-source.sh
+  overlays:
+    needs: source
+    if: needs.source.outputs.overlays == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            hass: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            hass: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Test UI and Python overlays on the real pinned image without pushing
+        env:
+          ARCH: ${{ matrix.arch }}
+          HASS_ARCH: ${{ matrix.hass }}
+        run: bash tests/overlays.sh

@@ -14,7 +14,9 @@ sed -i "s|^FROM .*|FROM $ref|" Dockerfile
 test "$(pinned_image Dockerfile)" = "$ref"
 jq -n --arg version "$VERSION" --arg revision "$REV" --arg image "$ref" \
       --arg source "$SOURCE" --arg base "$BASE" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-      '{version:$version,revision:$revision,image:$image,source:$source,base:$base,run:$run,attempt:$attempt}' > dev.json
+      --arg mode "${MODE:-full}" --arg origin "${ORIGIN:-}" \
+      '{version:$version,revision:$revision,image:$image,source:$source,base:$base,run:$run,attempt:$attempt,mode:$mode}
+       + (if $mode=="full" then {} else {origin:$origin} end)' > dev.json
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 git add Dockerfile dev.json

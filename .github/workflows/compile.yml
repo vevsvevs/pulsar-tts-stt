@@ -80,6 +80,10 @@ jobs:
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.commit.outputs.version }}
+      mode: ${{ steps.route.outputs.mode }}
+      origin: ${{ steps.route.outputs.origin }}
+      parent_image: ${{ steps.route.outputs.parent_image }}
+      parent_revision: ${{ steps.route.outputs.parent_revision }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -128,6 +132,20 @@ jobs:
           TARGET_VERSION: ${{ needs.select.outputs.version }}
           PREVIOUS_VERSION: ${{ needs.select.outputs.stable }}
         run: bash scripts/prepare.sh
+      - id: route
+        name: Select tests against the last verified Dev image
+        if: steps.commit.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ needs.select.outputs.source }}
+          BASE_SHA: ${{ needs.select.outputs.base }}
+          TARGET_VERSION: ${{ needs.select.outputs.version }}
+        run: bash scripts/build-mode.sh
+      - name: Check documentation and both catalogs
+        if: steps.route.outputs.mode == 'docs'
+        run: |
+          bash scripts/catalog.sh "$(mktemp -d)"
+          bash scripts/test-source.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: steps.commit.outputs.sha != ''
         with:
@@ -137,7 +155,11 @@ jobs:
           if-no-files-found: error
   test:
     needs: [select, plan]
-    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.sha != ''
+    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.sha != '' && needs.plan.outputs.mode != 'docs'
+    permissions:
+      contents: read
+      actions: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -151,6 +173,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     env:
+      MODE: ${{ needs.plan.outputs.mode }}
+      REV: ${{ needs.plan.outputs.sha }}
       ARCH: ${{ matrix.arch }}
       HASS_ARCH: ${{ matrix.hass }}
       SKIP_REFERENCE: 'false'
@@ -169,16 +193,28 @@ jobs:
           SOURCE: ${{ needs.select.outputs.source }}
           REV: ${{ needs.plan.outputs.sha }}
         run: bash scripts/unpack.sh
-      - name: Fetch and verify inputs
+      - name: Check the prepared source and stable catalog
         run: |
           bash scripts/stable-config.sh > pulsar/stable.yaml
           version=$(awk '/^version:/ {print $2}' pulsar/stable.yaml | tr -d '"')
           [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          test "$version" = "${{ needs.plan.outputs.version }}"
+          bash scripts/catalog.sh "$(mktemp -d)"
           bash scripts/test-source.sh
+      - name: Reuse the verified application or model layers
+        if: env.MODE == 'ui' || env.MODE == 'runtime'
+        env:
+          PARENT_IMAGE: ${{ needs.plan.outputs.parent_image }}
+          PARENT_REVISION: ${{ needs.plan.outputs.parent_revision }}
+        run: bash scripts/build-overlay.sh
+      - name: Verify offline test assets
+        if: env.MODE != 'ui'
+        run: |
           PYTHONPATH=tools python3 lite/fetch.py
           PYTHONPATH=tools python3 lite/check_cache.py
       - id: pins
+        if: env.MODE != 'ui'
         name: Resolve verified SDK and image inputs
         run: |
           echo "sdk=$(jq -er .sdk.revision lite/update_sources.json)" >> "$GITHUB_OUTPUT"
@@ -190,18 +226,20 @@ jobs:
           deps=$( { git rev-parse HEAD:native/gigaedge/portable_cpu.py HEAD:native/gigaedge/preset.cmake HEAD:scripts/build-gigaedge.sh; jq -c '{sdk,python_base,native_cmake}' lite/update_sources.json; sha256sum lite/debian-packages.json; } | sha256sum | cut -d' ' -f1)
           echo "deps=$deps" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        if: env.MODE != 'ui'
         with:
           repository: salute-developers/giga-edge-sdk
           ref: ${{ steps.pins.outputs.sdk }}
           path: sdk
           persist-credentials: false
       - id: native-cache
+        if: env.MODE == 'full'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build/gigaedge/
           key: gigaedge-verified-${{ matrix.arch }}-${{ steps.pins.outputs.key }}
       - id: sdk-deps
-        if: steps.native-cache.outputs.cache-hit != 'true'
+        if: env.MODE == 'full' && steps.native-cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           key: gigaedge-deps-${{ matrix.arch }}-${{ steps.pins.outputs.deps }}
@@ -211,25 +249,29 @@ jobs:
             sdk/build-pulsar/v3/bin
             sdk/build-pulsar/.pulsar-deps-ok
       - name: Native GigaEdge SDK bridges
-        if: steps.native-cache.outputs.cache-hit != 'true'
+        if: env.MODE == 'full' && steps.native-cache.outputs.cache-hit != 'true'
         env:
           PULSAR_NATIVE_STAGE: ${{ steps.sdk-deps.outputs.cache-hit == 'true' && 'link' || 'all' }}
         run: bash scripts/build-gigaedge.sh sdk
       - name: Verify native binaries
+        if: env.MODE == 'full'
         run: (cd build/gigaedge && sha256sum -c SHA256SUMS && test -x pulsar-gigaedge-tts && test -x pulsar-gigaedge-conversation && cd llm && sha256sum -c SHA256SUMS)
       - name: Save verified native binaries
-        if: steps.native-cache.outputs.cache-hit != 'true'
+        if: env.MODE == 'full' && steps.native-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: build/gigaedge/
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        if: env.MODE == 'full'
       - id: layers
         name: Select unchanged model layers from the pinned Dev base
+        if: env.MODE == 'full'
         run: bash scripts/model-layers.sh
       - id: tested-image
         name: Build application with pinned voice and stress layers
+        if: env.MODE == 'full'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: .
@@ -247,21 +289,29 @@ jobs:
             APT_FINGERPRINT=${{ steps.pins.outputs.apt }}
           cache-from: type=gha,scope=pulsar-${{ matrix.arch }}
           cache-to: type=gha,scope=pulsar-${{ matrix.arch }},mode=max,ignore-error=true
-      - name: Verify unchanged model layers and cold offline voices
+      - name: Verify unchanged model layers
+        if: env.MODE == 'full'
         env:
           BASE_IMAGE: ${{ steps.pins.outputs.base }}
         run: |
           docker pull "$BASE_IMAGE"
           python3 scripts/check-model-layers.py "$MODEL_IMAGE" "$IMAGE:$VERSION" "$BASE_IMAGE"
+      - name: Test the actual stable and Dev pages with all workers disabled
+        run: |
+          bash scripts/test-pages.sh "$IMAGE:$VERSION"
           # Build the same lightweight overlay Supervisor uses on this CPU.
           sed "s|^FROM .*|FROM $IMAGE:$VERSION|" Dockerfile > "$RUNNER_TEMP/DevDockerfile"
           docker buildx build --builder default --load --pull=false -t pulsar-dev:check -f "$RUNNER_TEMP/DevDockerfile" .
-          bash scripts/boot.sh pulsar-dev:check dev
+          bash scripts/test-pages.sh pulsar-dev:check
+      - name: Verify cold offline Dev voices
+        if: env.MODE != 'ui'
+        run: bash scripts/boot.sh pulsar-dev:check dev
       - name: Check single-model cache offline
+        if: env.MODE != 'ui'
         run: PYTHONPATH=runtime python3 tests/cache_stt.py
       - id: offline-tts
         name: Offline Wyoming and memory checks
-        if: ${{ !cancelled() && steps.tested-image.outcome == 'success' }}
+        if: env.MODE != 'ui'
         run: |
           test "$(docker inspect --format '{{.Architecture}}' "$IMAGE:$VERSION")" = "$ARCH"
           test "$(docker inspect --format '{{index .Config.Labels "io.hass.arch"}}' "$IMAGE:$VERSION")" = "$HASS_ARCH"
@@ -276,14 +326,14 @@ jobs:
         if: ${{ !cancelled() && steps.offline-tts.outcome == 'success' }}
         run: bash scripts/test-gigaedge.sh "$IMAGE:$VERSION" sdk/example/offline_assistant/virtual_house
       - name: Cold boot and offline restart
-        if: ${{ !cancelled() && steps.tested-image.outcome == 'success' }}
+        if: env.MODE != 'ui'
         run: |
           bash scripts/boot.sh "$IMAGE:$VERSION"
           bash scripts/boot.sh "$IMAGE:$VERSION" dev
-      - name: Save tested image and test results
+      - name: Save speech test results
+        if: env.MODE != 'ui'
         run: |
-          mkdir release
-          docker save -o release/image.tar "$IMAGE:$VERSION"
+          mkdir -p release
           docker run --rm --network none -i --entrypoint python "$IMAGE:$VERSION" -c '
           import silero_stress, sys
           stress = silero_stress.load_accentor()
@@ -291,6 +341,12 @@ jobs:
               print(stress(line.strip()))' < tests/phrases.txt > release/stress.txt
           test -s release/stress.txt
           cp samples/memory.md samples/representations.json release/
+      - name: Push the tested image by architecture and save its digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release
+          bash scripts/push-tested.sh
           awk '/^## / && ++n==2 {exit} {print}' CHANGELOG.md > release/changes.md
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -301,7 +357,7 @@ jobs:
           if-no-files-found: error
   stage:
     needs: [select, plan, test]
-    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && needs.test.result == 'success'
+    if: always() && !cancelled() && needs.select.result == 'success' && needs.plan.result == 'success' && ((needs.plan.outputs.mode == 'docs' && needs.test.result == 'skipped') || (needs.plan.outputs.mode != 'docs' && needs.test.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -327,9 +383,15 @@ jobs:
           BASE: ${{ needs.select.outputs.base }}
           SOURCE: ${{ needs.select.outputs.source }}
           VERSION: ${{ needs.plan.outputs.version }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          ORIGIN: ${{ needs.plan.outputs.origin }}
+          PARENT_IMAGE: ${{ needs.plan.outputs.parent_image }}
         run: |
           source scripts/release-state.sh
           check_heads "$BASE" "$SOURCE"
+          if [[ $MODE == docs ]]; then
+            exec bash scripts/reuse-catalog.sh
+          fi
           for arch in amd64 arm64; do
             gh run download "$GITHUB_RUN_ID" -n "tested-$arch" -D "tested/$arch"
           done
