@@ -65,10 +65,24 @@ activate() {
 run=0
 echo 'version: "1.1.3"' > config.yaml
 echo 'FROM initial' > Dockerfile
+echo 'echo test' > scripts/boot.sh
+chmod +x scripts/boot.sh
 plan
 expect full
 activate legacy
 base=$(git rev-parse HEAD)
+echo '# only test code' >> scripts/boot.sh
+echo '# only test selection' >> scripts/changes.py
+plan
+expect runtime "$base"
+chmod -x scripts/boot.sh
+plan
+expect full
+git checkout -q --detach "$base"
+echo 'echo test' > scripts/build-gigaedge.sh
+plan
+expect full
+git checkout -q --detach "$base"
 echo code > runtime/monitor.py
 plan
 expect runtime "$base"

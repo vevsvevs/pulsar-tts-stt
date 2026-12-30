@@ -7,6 +7,17 @@ DOCS = {"CHANGELOG.md", "DOCS.md", "README.md", "pulsar/README.md",
         "pulsar/repository.md", "pulsar/next.md"}
 PAGES = {"runtime/monitor.html", "runtime/settings.html"}
 UI_TESTS = {"tests/test_monitor_ui.js", "tests/test_web_ui.js", "tests/test_monitor_http.py"}
+# Host-side checks and their selector never enter the Docker build context.
+# Keep the full functional test matrix, even if only these files changed.
+CHECKS = {
+    "scripts/changes.py", "scripts/boot.sh", "lite/test.sh",
+    "scripts/test-agent-cpu.sh", "scripts/test-components.sh",
+    "scripts/test-experiment-frontend.sh", "scripts/test-gigaedge.sh",
+    "scripts/test-pages.sh", "scripts/test-shared-frontend.sh",
+    "scripts/test-source.sh", "scripts/test-stt.sh",
+    "tests/build-mode.sh", "tests/overlays.sh", "tests/voice_switch.py",
+    "tests/gigaedge_conversation_wyoming.py",
+}
 # These modules are also inputs to the baked model layers.
 BAKED = {"runtime/frontend_contract.py", "runtime/gigaedge_models.py",
          "runtime/ruaccent_models.py"}
@@ -15,6 +26,8 @@ LEVELS = ("docs", "ui", "runtime", "full")
 
 def level(path, old, new):
     # Reject symlinks, submodules, permissions changes and unknown file types.
+    if path in CHECKS and old == new and new in {"100644", "100755"}:
+        return "runtime"
     if {old, new} - {"100644", "000000"}:
         return "full"
     if path in DOCS or re.fullmatch(r"docs/[\w.-]+\.md", path):
