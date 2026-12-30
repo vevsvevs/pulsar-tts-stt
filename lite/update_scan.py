@@ -57,6 +57,30 @@ def debian_changes(previous, current):
     return notes
 
 
+def component_note(change):
+    """Translate a scanner result for Home Assistant. The report keeps the full entry."""
+    name, _, detail = change.partition(" — ")
+    if model := re.fullmatch(r"(GigaAM v\d+)(?: INT8)?", name):
+        action = "Добавлена" if detail.startswith("новая модель →") else "Обновлена"
+        return f"{action} модель распознавания речи {model[1]}."
+    if name == "Alisa" or name.startswith("Alisa "):
+        return "Обновлена голосовая модель Alisa."
+    if name == "GigaEdge TTS":
+        return "Обновлены голоса GigaEdge."
+    if name == "GigaEdge Conversation":
+        return "Обновлена модель разговорного агента."
+    if name == "GigaEdge SDK":
+        return "Обновлены компоненты синтеза речи и разговорного агента."
+    if name == "onnx-asr":
+        return "Обновлены компоненты распознавания речи."
+    if name.startswith("Pulsar Voices · ") or name in {
+        "Mitrokun (RUAccent)", "RUAccent Small", "eSpeak NG", "piper-tts",
+        "silero-stress", "ruaccent", "num2words", "razdel", "wyoming-piper",
+    }:
+        return "Обновлены компоненты синтеза речи и обработки текста."
+    return None
+
+
 def changelog(body, version, changes, *, stable=None, pending=""):
     """Keep all unpublished changes in the first section read by HA and Publish."""
     header = re.compile(r"^## (\d+\.\d+\.\d+)(?:-rc\.\d+)?[ \t]*$", re.M)
@@ -75,25 +99,14 @@ def changelog(body, version, changes, *, stable=None, pending=""):
         if section and section not in notes:
             notes.append(section)
     lines = "\n\n".join(notes).splitlines()
-    # A Dev build can be updated repeatedly before it reaches main. Only collapse
-    # exact machine-generated chains, preserving any manually written detail.
-    component = re.compile(r"- (.+) — (\S+) → (\S+)")
+    # Keep manual notes intact. Repeated scans may update the same group.
     for item in changes:
-        bullet = "- " + item
-        if bullet in lines:
-            continue
-        new = component.fullmatch(bullet)
-        if new:
-            for i, line in enumerate(lines):
-                old = component.fullmatch(line)
-                if old and old[1] == new[1] and old[3] == new[2]:
-                    lines[i] = f"- {old[1]} — {old[2]} → {new[3]}"
-                    break
-            else:
-                lines.append(bullet)
-        else:
-            lines.append(bullet)
-    text = "\n".join(lines) or "- Обновлено приложение Pulsar TTS/STT."
+        note = component_note(item)
+        if note and "- " + note not in lines:
+            if lines and not lines[-1].startswith(("- ", "* ")):
+                lines.append("")
+            lines.append("- " + note)
+    text = "\n".join(lines) or "- Обновлены базовые компоненты приложения."
     return f"## {version}\n\n{text}\n\n{body}".rstrip() + "\n"
 
 

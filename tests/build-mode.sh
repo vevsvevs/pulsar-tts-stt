@@ -162,12 +162,37 @@ git checkout -q --detach "$stable_parent"
 mkdir -p pulsar
 git show "$ui:config.yaml" > pulsar/config.yaml
 git show "$ui:Dockerfile" > pulsar/Dockerfile
+echo '## 1.1.3' > pulsar/CHANGELOG.md
 git add pulsar
 git commit -qm 'Release 1.1.3' -m "Dev: $ui"
-BASE_SHA=$(git rev-parse HEAD)
+release=$(git rev-parse HEAD)
+echo 'First correction' >> pulsar/CHANGELOG.md
+git commit -qam 'Edit release notes'
+echo 'Second correction' >> pulsar/CHANGELOG.md
+git commit -qam 'Clarify release notes'
+notes=$(git rev-parse HEAD)
+echo '# unrelated' >> pulsar/config.yaml
+git commit -qam 'Change stable config'
+git revert --no-edit HEAD >/dev/null
+reverted=$(git rev-parse HEAD)
+git checkout -q --detach "$notes"
+chmod +x pulsar/CHANGELOG.md
+git commit -qam 'Change changelog mode'
+mode_change=$(git rev-parse HEAD)
+git checkout -q --detach "$notes"
+git rm -q pulsar/CHANGELOG.md
+git commit -qm 'Remove release notes'
+removed=$(git rev-parse HEAD)
+merge=$(git commit-tree "$notes^{tree}" -p "$release" -p "$ui" -m 'Merge notes')
 git checkout -q --detach "$ui"
 echo 'version: "1.1.4"' > config.yaml
 echo new > runtime/recognition.py
 plan
-MOCK_BASE=$stable_parent SCOPE=all GITHUB_EVENT_NAME=schedule expect full "" recognition
+export MOCK_BASE=$stable_parent SCOPE=all GITHUB_EVENT_NAME=schedule
+BASE_SHA=$release expect full "" recognition
+BASE_SHA=$notes expect full "" recognition
+BASE_SHA=$notes MOCK_RESULT=failure expect full "" all
+for invalid in "$reverted" "$mode_change" "$removed" "$merge"; do
+  BASE_SHA=$invalid expect full "" all
+done
 echo 'Verified build selection, bounded image ancestry and conservative fallbacks'

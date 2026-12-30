@@ -48,18 +48,57 @@ class Updates(unittest.TestCase):
                 self.assertEqual(len(notes), 1)
         old = "## 1.1.3\n\n- Previous\n"
         new = update_scan.changelog(old, "1.1.4", notes)
-        self.assertEqual(new, "## 1.1.4\n\n- demo — 1.0 → 1.5\n\n" + old)
+        self.assertEqual(new, "## 1.1.4\n\n- Обновлены базовые компоненты приложения.\n\n" + old)
         self.assertEqual(update_scan.changelog(new, "1.1.4", []), new)
 
-    def test_unpublished_notes_and_component_chains(self):
+    def test_grouped_notes_preserve_manual_drafts_and_published_history(self):
         release = "## 1.1.2\n\n- Stable\n"
-        draft = "## 1.1.3\n\n### После обновления\n\nСохраните настройки.\n\n- regex — 1 → 2\n\n"
-        actual = update_scan.changelog(draft + release, "1.1.4",
-                                       ["regex — 2 → 3", "CMake — 1 → 2", "CMake — 1 → 2"],
-                                       stable="1.1.2")
+        draft = "## 1.1.3\n\n### После обновления\n\nСохраните настройки.\n\n"
+        changes = ["Mitrokun (RUAccent) — 83aff7555db4 → 0953d35fcc3e",
+                   "numpy — 2.5.5 → 2.6.0", "piper-tts — 1.9.2 → 1.9.3", "CMake — 1 → 2"]
+        actual = update_scan.changelog(draft + release, "1.1.4", changes, stable="1.1.2")
         self.assertEqual(actual, "## 1.1.4\n\n### После обновления\n\nСохраните настройки.\n\n"
-                                 "- regex — 1 → 3\n- CMake — 1 → 2\n\n" + release)
-        self.assertEqual(update_scan.changelog(actual, "1.1.4", [], stable="1.1.2"), actual)
+                                 "- Обновлены компоненты синтеза речи и обработки текста.\n\n" + release)
+        self.assertEqual(update_scan.changelog(actual, "1.1.4", changes, stable="1.1.2"), actual)
+
+    def test_scheduled_scan_preserves_released_notes_and_reports_exact_changes(self):
+        root = Path.cwd()
+        published = (root / "CHANGELOG.md").read_text()
+        previous = published.splitlines()[0].removeprefix("## ")
+        major, minor, patch_number = previous.split(".")
+        target = f"{major}.{minor}.{int(patch_number) + 1}"
+        changes = []
+
+        def scan(pins, reports, applied, scope):
+            applied.extend(changes)
+            return []
+
+        with tempfile.TemporaryDirectory() as work, contextlib.chdir(work), \
+                patch.object(update_scan, "scan", side_effect=scan), \
+                patch("urllib.request.urlopen", side_effect=AssertionError("network")), \
+                patch.dict(os.environ, SCAN_UPSTREAM="true", UPDATE_SCOPE="asr", FORCE_PATCH="false",
+                           PREVIOUS_VERSION=previous, TARGET_VERSION=target,
+                           GITHUB_STEP_SUMMARY="summary", GITHUB_OUTPUT="output"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            Path("lite").mkdir()
+            Path("pulsar").mkdir()
+            for name in ("lite/sources.json", "pulsar/repository.md", "config.yaml", "CHANGELOG.md"):
+                shutil.copyfile(root / name, name)
+            runpy.run_path(str(root / "lite/watch.py"))
+            self.assertIn("changed=false", Path("output").read_text())
+            self.assertEqual(Path("CHANGELOG.md").read_text(), published)
+            self.assertEqual(Path("config.yaml").read_bytes(), (root / "config.yaml").read_bytes())
+
+            changes.extend(["onnx-asr — 0.13.0 → 0.14.0", "GigaAM v5 INT8 — новая модель → 123456abcdef"])
+            Path("output").write_text("")
+            runpy.run_path(str(root / "lite/watch.py"))
+            self.assertIn("changed=true", Path("output").read_text())
+            self.assertIn("errors=false", Path("output").read_text())
+            self.assertEqual(Path("CHANGELOG.md").read_text(),
+                             f"## {target}\n\n- Обновлены компоненты распознавания речи.\n"
+                             "- Добавлена модель распознавания речи GigaAM v5.\n\n" + published)
+            for change in changes:
+                self.assertIn(change, Path("report.md").read_text())
 
     def test_manual_candidate_without_network(self):
         root = Path.cwd()

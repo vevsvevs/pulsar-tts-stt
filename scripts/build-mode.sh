@@ -19,22 +19,38 @@ verified() {
   verify_run "$tmp/candidate" "$tmp/run"
 }
 
+# Release notes can be corrected after publication. Walk only ordinary
+# edits of that one file. Keep BASE_SHA at the actual tip for all writes.
+published_release() {
+  local tip=$BASE_SHA parent change
+  local note_edit=$'^:100644 100644 [0-9a-f]{40} [0-9a-f]{40} M\tpulsar/CHANGELOG[.]md$'
+  while [[ $(git show -s --format=%s "$tip") != "Release $1" ]]; do
+    parent=$(git show -s --format=%P "$tip") || return 1
+    [[ $parent =~ ^[a-f0-9]{40}$ ]] || return 1
+    change=$(git diff --raw --no-renames --no-abbrev "$parent" "$tip" --) || return 1
+    [[ $change =~ $note_edit ]] || return 1
+    tip=$parent
+  done
+  echo "$tip"
+}
+
 # Choose tests against the most recent *activation*, not the older image
 # underlying a chain of overlays. After Publish, require proof that main
 # contains this very activation before using it as a cross-version baseline.
 test_baseline() {
-  local commit=$1 version parent
+  local commit=$1 version release parent
   git diff --quiet "$commit" HEAD -- dev.json Dockerfile || return 1
   version=$(git show "$commit:dev.json" | jq -er .version) || return 1
   if [[ $version == "$TARGET_VERSION" ]]; then
     verified "$commit" || return 1
   else
-    parent=$(git show -s --format=%P "$BASE_SHA") || return 1
+    release=$(published_release "$version") || return 1
+    parent=$(git show -s --format=%P "$release") || return 1
     [[ $parent =~ ^[a-f0-9]{40}$ ]] || return 1
     verified "$commit" "$version" "$parent" || return 1
     [[ $(git show "$BASE_SHA:pulsar/config.yaml" | app_version /dev/stdin) == "$version" ]] || return 1
     [[ $(git show "$BASE_SHA:pulsar/Dockerfile" | pinned_image /dev/stdin) == "$(jq -er .image "$tmp/candidate")" ]] || return 1
-    git show -s --format=%B "$BASE_SHA" | grep -Fxq "Dev: $commit" || return 1
+    git show -s --format=%B "$release" | grep -Fxq "Dev: $commit" || return 1
   fi
 }
 
