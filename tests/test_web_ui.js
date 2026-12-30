@@ -6,6 +6,14 @@ const vm = require('node:vm');
 const source = name => fs.readFileSync(path.join(__dirname, '..', 'runtime', name), 'utf8');
 const script = html => html.match(/<script>([\s\S]*)<\/script>/)[1];
 const settings = source('settings.html');
+assert(!/<header\b|<h1\b|id="status"/.test(settings));
+assert(settings.includes('id="reset">Отменить</button>'));
+assert(settings.includes('<h3>Замены в распознанном тексте</h3>'));
+assert(settings.includes('<h3>Подключение к Home Assistant</h3>'));
+for(const name of ['ha_url','ha_token']) assert(settings.includes('<div class="row detail"><label for="'+name+'">'));
+assert(settings.includes('<div class="row"><label for="ha_allowed_ip">'));
+// The only operation status must also be visible while the settings form is hidden.
+assert.match(settings, /id="save">Сохранить<\/button><\/div>\s*<\/form>\s*<p id="saveStatus"[^>]*role="status"/);
 const expected = ['frontend_profile'];
 const selectors = [...settings.matchAll(/<select name="(frontend_[^"]+)"[^>]*>(.*?)<\/select>/g)].filter(m=>m[1]!=='frontend_threads');
 assert.deepEqual(selectors.map(m=>m[1]), expected);
@@ -49,7 +57,7 @@ class Element {
 }
 const checkMonitor=require('./test_monitor_ui.js');
 async function checkToken() {
-  const ids=new Map(['form','conversation','conversation_area_id','areaHint','profileHint','textThreadsHint','frontend_profile','reloadAreas','status','saveStatus','cacheSize','progress','rows','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
+  const ids=new Map(['form','conversation','conversation_area_id','areaHint','profileHint','textThreadsHint','frontend_profile','reloadAreas','saveStatus','cacheSize','progress','rows','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
   const token=ids.get('ha_token'), url=ids.get('ha_url'), form=ids.get('form');
   token.name='ha_token'; token.type='password'; token.select=()=>{};
   url.name='ha_url';url.type='url';
@@ -98,6 +106,8 @@ async function checkToken() {
   assert(settings.includes('name="keep_models" type="checkbox" checked'));
   assert(!settings.includes('перезапуст'));
   await new Promise(resolve=>setImmediate(resolve));
+  const status=ids.get('saveStatus');
+  assert.equal(status.textContent,'Настройки загружены');
   assert.equal(token.value,'••••••••');
   async function submit(){await form.onsubmit({preventDefault(){}});return responses.at(-1).settings}
   const [ttsTimer,ttsKeep,sttTimer,sttKeep]=idleControls;
@@ -110,6 +120,7 @@ async function checkToken() {
   sttTimer.value='0';sttTimer.oninput();
   assert(sttKeep.disabled && sttKeep.checked && !ttsKeep.disabled);
   const values=await submit();
+  assert.equal(status.textContent,'Изменений нет');
   assert.equal(values.stt_idle,0);
   assert.equal(values.stt_keep_processes,true);
   assert.equal(values.tts_keep_processes,false);
@@ -150,5 +161,16 @@ async function checkToken() {
   ids.get('reset').onclick();assert.equal(token.value,'••••••••');
   token.value='•••replacement';token.oninput();payload=await submit();assert.equal(payload.ha_token,'replacement');
   assert(responses.every(x=>!('clear_token' in x)));
+  context.fetch=async()=>({status:401});
+  await context.load();
+  assert(form.hidden && !ids.get('login').hidden);
+  assert.equal(status.textContent,'Нужен ключ администратора');
+  context.fetch=async()=>({ok:false});
+  await context.load();
+  assert.equal(status.textContent,'Нет связи с приложением');
+  assert.equal(status.className,'err');
+  context.show(view);
+  assert.equal(status.className,'muted');
+  assert.equal(status.textContent,'Настройки загружены');
 }
 (async()=>{await checkMonitor();await checkToken();console.log('WEB_UI_PROFILES_OK');})().catch(err=>{console.error(err);process.exit(1);});

@@ -5,22 +5,24 @@
 :root{color-scheme:light dark;--bg:#101820;--card:#1b2731;--text:#e3edf3;--muted:#9bb0c0;--accent:#68d5cd;--line:#354754}
 @media(prefers-color-scheme:light){:root{--bg:#edf3f5;--card:#fff;--text:#172c39;--muted:#506775;--accent:#126e67;--line:#cbd9df}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif}
-main{max-width:980px;margin:auto;padding:24px}header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
-h1{font-size:25px;margin:0}h2{font-size:17px;margin:0}h3{font-size:14px;margin:0 0 8px}#haHint{margin:0 0 10px}.heading input[type=checkbox]{margin:0}p{line-height:1.55}.muted{color:var(--muted);font-size:13px}
-nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:18px 0}nav a{padding:10px 15px;text-decoration:none;color:var(--muted);font-weight:600}nav a[aria-current]{color:var(--accent);border-bottom:2px solid var(--accent)}
+main{max-width:980px;margin:auto;padding:24px}
+h2{font-size:17px;margin:0}h3{font-size:inherit;margin:0;padding:10px 0 0;border-top:1px solid var(--line)}#haHint{margin:0}#rows{margin-top:10px}#cacheSize{margin:0 0 10px}#cacheSize:empty{display:none}.heading input[type=checkbox]{margin:0}p{line-height:1.55}.muted{color:var(--muted);font-size:13px}
+nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 0 16px}nav a{padding:10px 15px;text-decoration:none;color:var(--muted);font-weight:600}nav a[aria-current]{color:var(--accent);border-bottom:2px solid var(--accent)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:17px;margin-bottom:12px}
-.row{display:grid;grid-template-columns: minmax(180px,1fr) minmax(180px,1fr);align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}.row:first-child{border-top:none}
+.row{display:grid;grid-template-columns: minmax(180px,1fr) minmax(180px,1fr);align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}.row:first-child,.row.detail{border-top:none}.row.detail label{font-size:14px}
 .area-picker{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}.area-picker button{font-size:13px;padding:7px 10px}#areaHint:not(:empty){margin-top:5px}
 .heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
-label strong{display:block;font-weight:600} input,select,button{font:inherit;color:var(--text)} input:not([type=checkbox]),select{background:var(--bg);border:1px solid var(--line);border-radius:7px;min-width:0;width:100%;padding:9px 10px}
+label strong,h3{display:block;font-weight:600} input,select,button{font:inherit;color:var(--text)} input:not([type=checkbox]),select{background:var(--bg);border:1px solid var(--line);border-radius:7px;min-width:0;width:100%;padding:9px 10px}
 input[type=checkbox]{accent-color:var(--accent);height:18px;width:18px;vertical-align:middle}
 button{border:1px solid var(--line);border-radius:7px;padding:9px 15px;cursor:pointer;background:var(--bg)}button.primary{color:var(--bg);background:var(--accent);border-color:var(--accent);font-weight:650}button[disabled]{opacity:.5;cursor:default}
 .actions{display:flex;align-items:center;gap:10px;justify-content:flex-end;flex-wrap:wrap}.err{color:#e88e79;font-weight:600}.pair{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-bottom:8px}.pair button{padding:7px 10px}.hidden,[hidden]{display:none!important}.warning{border-left:3px solid var(--accent);padding-left:12px}
-@media(max-width:540px){main{padding:16px}.row{grid-template-columns:1fr}.pair{grid-template-columns:1fr auto}.pair input:first-child{grid-column:1/-1}.actions{justify-content:stretch}.actions button{flex:1}}
+@media(max-width:770px){main{padding:12px}.card{padding:14px}}
+@media(max-width:540px){.row{grid-template-columns:1fr}.pair{grid-template-columns:1fr auto}.pair input:first-child{grid-column:1/-1}.actions{justify-content:stretch}.actions button{flex:1}}
+@media(max-width:390px){main{padding:8px}.card{padding:12px}}
 dialog{border:1px solid var(--line);border-radius:14px;color:var(--text);background:var(--card);max-width:min(470px,85vw);padding:22px}
 dialog::backdrop{background:#07141cb3}dialog p{white-space:pre-line;overflow-wrap:anywhere}
 </style></head>
-<body><main><header><h1>Pulsar TTS/STT · настройки</h1><span id="status" class="muted" role="status">Загрузка…</span></header>
+<body><main>
 <nav aria-label="Разделы"><a href="./" aria-current="page">Настройки</a><a href="./monitor">Мониторинг</a></nav>
 <section id="login" class="card" hidden><h2>Доступ администратора Docker</h2><p class="muted">Ключ создаётся автоматически в защищённом файле данных. На хосте Docker выполните <code>docker exec pulsar-tts-stt cat /data/web-admin.token</code> (замените имя на имя вашего контейнера).</p>
 <form id="loginForm"><label for="adminKey">Ключ администратора</label><input id="adminKey" type="password" required autocomplete="off"><p><button class="primary">Открыть настройки</button></p></form></section>
@@ -42,7 +44,7 @@ dialog::backdrop{background:#07141cb3}dialog p{white-space:pre-line;overflow-wra
 <div class="row"><label for="stt_prepack"><strong>Разрешить упаковку весов</strong><span class="muted">Может несколько ускорить распознавание речи, но увеличивает потребление оперативной памяти.</span></label><input name="stt_prepack" id="stt_prepack" type="checkbox"></div>
 <div class="row"><label for="keep_models"><strong>Сохранять модели на диске</strong><span class="muted">Сохранять скачанные модели распознавания при переключении между ними и отключении распознавания речи.</span></label><input id="keep_models" name="keep_models" type="checkbox" checked></div>
 <p class="muted" id="cacheSize"></p>
-<h3 style="margin-top:16px">Замены в распознанном тексте</h3><div id="rows"></div><button id="addRow" type="button">Добавить замену</button></section>
+<h3>Замены в распознанном тексте</h3><div id="rows"></div><button id="addRow" type="button">Добавить замену</button></section>
 <section class="card"><div class="heading"><h2>Разговорный агент</h2><input type="checkbox" name="conversation" aria-label="Включить разговорный агент"></div>
 <div class="row"><label for="conversation_area_id"><strong>Помещение по умолчанию</strong><span class="muted">Используется для запросов без известного помещения, например с телефона. Приложение заранее готовит кэш для этого помещения и комнат с голосовыми спутниками.</span></label>
 <div><div class="area-picker"><select id="conversation_area_id" name="conversation_area_id" aria-describedby="areaHint"><option disabled selected value="">Необходимо выбрать</option></select><button type="button" id="reloadAreas" aria-label="Обновить список помещений">Обновить</button></div><div class="muted" id="areaHint" role="status"></div></div></div>
@@ -50,24 +52,24 @@ dialog::backdrop{background:#07141cb3}dialog p{white-space:pre-line;overflow-wra
 <div class="row"><label for="conversation_pronoun"><strong>Обращение к пользователю</strong></label><select name="conversation_pronoun" id="conversation_pronoun"><option value="formal">На «вы»</option><option value="informal">На «ты»</option></select></div>
 <div class="row"><label for="conversation_threads"><strong>Потоки CPU</strong></label><select name="conversation_threads" id="conversation_threads" required></select></div>
 <div class="row"><label for="conversation_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="conversation_idle" id="conversation_idle" type="number" min="0" max="1440" required></div>
-<h3 style="margin-top:16px;margin-bottom:0">Подключение к Home Assistant</h3><p class="muted" id="haHint"></p>
-<div class="row"><label for="ha_url"><strong>Адрес Home Assistant</strong></label><input name="ha_url" id="ha_url" type="url" placeholder="http://homeassistant.local:8123"></div>
-<div class="row"><label for="ha_token"><strong>Долгосрочный токен</strong></label><input name="ha_token" id="ha_token" type="password" autocomplete="new-password"></div>
+<h3>Подключение к Home Assistant</h3><p class="muted" id="haHint"></p>
+<div class="row detail"><label for="ha_url"><strong>Адрес Home Assistant</strong></label><input name="ha_url" id="ha_url" type="url" placeholder="http://homeassistant.local:8123"></div>
+<div class="row detail"><label for="ha_token"><strong>Долгосрочный токен</strong></label><input name="ha_token" id="ha_token" type="password" autocomplete="new-password"></div>
 <div class="row"><label for="ha_allowed_ip"><strong>Разрешённый IPv4 клиента Wyoming</strong><span class="muted">Необязательно: используется в режиме Docker-контейнера.</span></label><input name="ha_allowed_ip" id="ha_allowed_ip" placeholder="192.168.1.10" autocomplete="off"></div></section>
 <section class="card"><h2>Диагностика</h2>
 <div class="row"><label for="diagnostics"><strong>Расширенная диагностика</strong><span class="muted">Записывать время обработки каждого запроса, работу моделей и Home Assistant, задержки и возможные повторы звука. Ошибки и заметные задержки видны всегда.</span></label><input id="diagnostics" name="diagnostics" type="checkbox"></div>
 <div class="row"><label for="log_tts_text"><strong>Записывать текст синтеза</strong><span class="muted">Показывать исходную фразу и текст, переданный голосовому движку. Сюда попадут и уведомления. Включайте только для проверки. Старые записи останутся в журнале.</span></label><input id="log_tts_text" name="log_tts_text" type="checkbox"></div>
 <div class="row"><label for="log_dialogues"><strong>Записывать содержимое диалогов</strong><span class="muted">В журнал попадут тексты запросов к разговорному агенту и его ответов. Они могут содержать личные данные. После проверки выключите запись. Старые строки сохранятся. Удалите личные данные из копии журнала перед отправкой.</span></label><input id="log_dialogues" name="log_dialogues" type="checkbox"></div>
 </section>
-<div class="actions"><button type="button" id="reset">Отменить изменения</button><button type="submit" class="primary" id="save">Сохранить</button></div>
-<p id="saveStatus" class="muted"></p><progress id="progress" aria-label="Загрузка моделей" style="width:100%;accent-color:var(--accent)" hidden></progress>
+<div class="actions"><button type="button" id="reset">Отменить</button><button type="submit" class="primary" id="save">Сохранить</button></div>
 </form>
+<p id="saveStatus" class="muted" role="status">Загрузка…</p><progress id="progress" aria-label="Загрузка моделей" style="width:100%;accent-color:var(--accent)" hidden></progress>
 <dialog id="review" aria-labelledby="reviewTitle">
 <h2 id="reviewTitle"></h2><p id="reviewBody"></p>
 <form method="dialog" class="actions"><button value="cancel" autofocus>Отмена</button><button class="primary" value="apply" id="approve"></button></form>
 </dialog>
 </main><script>
-const byId=id=>document.getElementById(id), form=byId('form'), status=byId('status'), rows=byId('rows');
+const byId=id=>document.getElementById(id), form=byId('form'), saveStatus=byId('saveStatus'), rows=byId('rows');
 let original=null, csrf='', admin='', waiting=false;
 const tokenField=byId('ha_token'), tokenMask='••••••••';
 // The mask is a local sentinel, not the credential or its real length.
@@ -156,7 +158,7 @@ areaButton.onclick=()=>loadAreas();
 haUrl.oninput=clearAreas;
 tokenField.oninput=()=>{tokenField.value=tokenField.value.replaceAll('•','');clearAreas()};
 
-function message(s,bad=false){byId('saveStatus').textContent=s;byId('saveStatus').className=bad?'err':'muted';status.textContent=s;status.className=bad?'err':'muted'}
+function message(s,bad=false){saveStatus.textContent=s;saveStatus.className=bad?'err':'muted'}
 function headers(extra={}){return {...extra,...(admin?{Authorization:'Bearer '+admin}:{})}}
 function options(id,values){const e=byId(id);e.replaceChildren(...values.map(v=>{const x=document.createElement('option');x.value=v;x.textContent=v;return x}))}
 function row(item={heard:'',replace_with:''}){const div=document.createElement('div');div.className='pair';const a=document.createElement('input'),b=document.createElement('input'),remove=document.createElement('button');a.placeholder='Распознано';b.placeholder='Заменить на';a.setAttribute('aria-label','Распознанная фраза');b.setAttribute('aria-label','Замена');a.value=item.heard;b.value=item.replace_with;a.required=b.required=true;a.maxLength=b.maxLength=1024;remove.type='button';remove.textContent='Удалить';remove.onclick=()=>div.remove();div.append(a,b,remove);rows.append(div)}
