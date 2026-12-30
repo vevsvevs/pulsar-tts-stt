@@ -89,7 +89,7 @@ def frontend(socket):
 
 
 async def stt(socket, argv):
-    from recognition import Engine, with_stt
+    from recognition import Engine, prepack_enabled, with_stt
     from worker_memory import with_unload
     from settings import CONFIG, load
     import replacements
@@ -117,8 +117,9 @@ async def stt(socket, argv):
             if started is not None and self.model is not None:
                 mark_model_ready(socket, started)
 
+    # The gateway owns the idle timer. The worker's local timer is always zero.
     engine = MeasuredEngine(label, Path(folder), int(count), 0, cfg.get('stt_replacements', []),
-                            prepack=cfg.get('stt_prepack', False))
+                            prepack=prepack_enabled(cfg))
 
     class Base(AsyncEventHandler):
         async def handle_event(self, event):

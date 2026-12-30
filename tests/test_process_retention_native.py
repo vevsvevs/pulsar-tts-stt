@@ -74,7 +74,7 @@ async def startup_retention(service, label):
     before = running()
     cfg = dict(settings.DEFAULTS, threads=2, frontend_threads=1, mode=settings.MODES[1],
                tts_idle=1, tts_keep_processes=True, stt=True, stt_model=label,
-               stt_idle=1, stt_keep_processes=True)
+               stt_idle=1, stt_keep_processes=True, stt_prepack=True)
     settings.save(cfg)
     await service.switch(cfg, ({}, None), startup=True)
     assert service.stt_warmup is None
@@ -187,15 +187,20 @@ async def main():
                 label = os.environ['CHECK_MODEL']
                 assert (gigaam.CACHE / gigaam.MODELS[label]).is_dir()
                 await startup_retention(service, label)
-                if '--check-startup' in sys.argv:
-                    # Disabling the timer must now load the same worker without a recording.
-                    worker = service.gateway.workers['stt']
+                if '--check-stt-timer' in sys.argv:
+                    # The saved packing preference takes effect only at zero.
+                    timed = service.gateway.workers['stt']
                     await service.switch(dict(service.config, stt_idle=0), ({}, None))
                     await service.stt_warmup
-                    assert worker is service.gateway.workers['stt']
+                    worker = service.gateway.workers['stt']
+                    assert timed.closing and worker is not timed
                     assert worker.model_loaded and worker.last_load > 0 and not worker.requests
                     assert worker.timer is None and not worker.suspended
-                    print('STT_LAZY_TO_RESIDENT_OK', label, flush=True)
+                    await service.switch(dict(service.config, stt_idle=1), ({}, None))
+                    assert not worker.pid and worker.closing
+                    assert not service.gateway.workers['stt'].pid and service.stt_warmup is None
+                    assert settings.load()['stt_prepack']
+                    print('STT_PREPACK_TIMER_OK', label, flush=True)
                     return
                 # Exercise the original workers directly, without turning
                 # retention off and back on between startup and first use.

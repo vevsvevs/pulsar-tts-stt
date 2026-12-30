@@ -45,7 +45,7 @@ dialog::backdrop{background:#07141cb3}dialog p{white-space:pre-line;overflow-wra
 <div class="row"><label for="stt_threads"><strong>Потоки CPU</strong></label><select name="stt_threads" id="stt_threads" required></select></div>
 <div class="row"><label for="stt_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — не выгружать</span></label><input name="stt_idle" id="stt_idle" type="number" min="0" max="1440" required></div>
 <div class="row"><label for="stt_keep_processes"><strong>Не выгружать рабочие процессы</strong><span class="muted">Ускоряет повторную загрузку модели, но требует больше памяти.</span></label><input name="stt_keep_processes" id="stt_keep_processes" type="checkbox" disabled></div>
-<div class="row"><label for="stt_prepack"><strong>Разрешить упаковку весов</strong><span class="muted">Может несколько ускорить распознавание речи, но увеличивает потребление оперативной памяти.</span></label><input name="stt_prepack" id="stt_prepack" type="checkbox"></div>
+<div class="row"><label for="stt_prepack"><strong>Разрешить упаковку весов</strong><span class="muted">Может ускорить распознавание, но требует больше памяти. Доступно при отключённой выгрузке.</span></label><input name="stt_prepack" id="stt_prepack" type="checkbox" disabled></div>
 <div class="row"><label for="keep_models"><strong>Сохранять модели на диске</strong><span class="muted">Сохранять скачанные модели распознавания при переключении между ними и отключении распознавания речи.</span></label><input id="keep_models" name="keep_models" type="checkbox" checked></div>
 <p class="muted" id="cacheSize"></p>
 </section>
@@ -204,6 +204,8 @@ function updateProcessOptions(){
   for(const name of ['tts','stt']){
     byId(name+'_keep_processes').disabled=!(Number(byId(name+'_idle').value)>0);
   }
+  const idle=byId('stt_idle').value;
+  byId('stt_prepack').disabled=idle==='' || Number(idle)!==0;
 }
 byId('tts_idle').oninput=byId('stt_idle').oninput=updateProcessOptions;
 function show(data){original=data;

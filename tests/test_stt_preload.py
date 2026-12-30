@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from wyoming.event import Event
 
+import component_worker
 import live
 import recognition
 
@@ -64,10 +65,45 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
     async def test_timed_prepacking_and_retention_wait_for_recording(self):
         await self.switch(startup=True, stt=True, stt_idle=1, stt_prepack=True, stt_keep_processes=True)
         self.assertIsNone(self.runtime.stt_warmup)
-        self.assertTrue(self.runtime.gateway.workers['stt'].keep_process)
+        worker = self.runtime.gateway.workers['stt']
+        self.assertTrue(worker.keep_process)
         await self.switch(stt_prepack=False)
+        self.assertIs(worker, self.runtime.gateway.workers['stt'])
         self.assertIsNone(self.runtime.stt_warmup)
         self.prepare.assert_not_awaited()
+
+    async def test_timer_replaces_worker_when_active_packing_changes(self):
+        with patch('live.diagnostics.block') as log:
+            await self.switch(startup=True, stt=True, stt_idle=0, stt_prepack=True)
+            await self.runtime.stt_warmup
+            packed = self.runtime.gateway.workers['stt']
+            self.assertIn('Упаковка весов  да', log.call_args.args[1])
+            await self.switch(stt_idle=1)
+            self.assertTrue(packed.closing)
+            self.assertIsNone(self.runtime.stt_warmup)
+            self.assertIn('Упаковка весов  нет', log.call_args.args[1])
+            timed = self.runtime.gateway.workers['stt']
+            await self.switch(stt_idle=1440)
+            self.assertIs(timed, self.runtime.gateway.workers['stt'])
+            self.assertTrue(self.runtime.config['stt_prepack'])
+            await self.switch(stt_idle=0)
+            await self.runtime.stt_warmup
+            self.assertTrue(timed.closing)
+            self.assertEqual(self.prepare.await_count, 2)
+            self.assertIn('Упаковка весов  да', log.call_args.args[1])
+
+    async def test_worker_and_startup_use_saved_timer_even_when_local_timer_is_zero(self):
+        for idle, requested, enabled in ((0, True, True), (0, False, False), (1, True, False), (1440, True, False)):
+            with self.subTest(idle=idle, requested=requested):
+                cfg = live.settings.validate(dict(stt=True, stt_idle=idle, stt_prepack=requested,
+                                                  stt_keep_processes=True), legacy=True)
+                with patch('gigaam.prepare'):
+                    self.assertIs(recognition.configure(cfg).prepack, enabled)
+                with (patch('settings.load', return_value=cfg),
+                      patch.object(recognition.Engine, '__init__', return_value=None) as init,
+                      patch('wyoming.server.AsyncServer.from_uri', return_value=Mock(run=AsyncMock()))):
+                    await component_worker.stt('probe.sock', (cfg['stt_model'], '.', '2'))
+                self.assertIs(init.call_args.kwargs['prepack'], enabled)
 
     async def test_timer_enabled_while_waiting_for_other_models(self):
         async with self.runtime.startup_load:

@@ -201,7 +201,8 @@ class Runtime:
         # a logical GigaEdge voice referring to a retired SDK worker.
         if 'gigaedge' in (old['frontend_profile'], cfg['frontend_profile']):
             update_tts = update_frontend = update_tts or update_frontend
-        update_stt = changed('stt', 'stt_model', 'stt_threads', 'stt_prepack')
+        prepack = recognition.prepack_enabled(cfg)
+        update_stt = changed('stt', 'stt_model', 'stt_threads') or prepack != recognition.prepack_enabled(old)
         update_agent = (changed('conversation', 'conversation_threads', 'conversation_gender',
                                 'conversation_area_id', *ACCESS) or
                         settings.agent_persona(cfg) != settings.agent_persona(old))
@@ -232,7 +233,7 @@ class Runtime:
             label = cfg['stt_model']
             folder = gigaam.CACHE / gigaam.MODELS[label]
             recognizer = recognition.Engine(label, folder, cfg['stt_threads'], cfg['stt_idle'] * 60,
-                                            prepack=cfg['stt_prepack'])
+                                            prepack=prepack)
         if update_stt:
             new.pop('stt', None)
             if recognizer:
@@ -306,7 +307,7 @@ class Runtime:
                 diagnostics.block('Службы', [
                     f"TTS  {cfg['tts_model'].replace(' · ', ' ') if cfg['tts'] else 'выкл'}",
                     f"STT  {cfg['stt_model'] if cfg['stt'] else 'выкл'}",
-                    f"Упаковка весов  {'да' if cfg['stt_prepack'] else 'нет'}",
+                    f"Упаковка весов  {'да' if prepack else 'нет'}",
                     f"LLM  {'GigaEdge' if cfg['conversation'] else 'выкл'}",
                     f"Потоки  TTS {cfg['threads']}  текст {cfg['frontend_threads']}"
                     f"  STT {cfg['stt_threads']}  LLM {cfg['conversation_threads']}"])

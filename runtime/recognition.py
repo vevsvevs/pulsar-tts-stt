@@ -185,6 +185,11 @@ class Engine:
         return text
 
 
+def prepack_enabled(cfg):
+    """Keep the saved preference, but pack only a permanently resident model."""
+    return cfg.get("stt", False) and cfg.get("stt_idle", 0) == 0 and cfg.get("stt_prepack", False)
+
+
 def configure(settings):
     enabled = settings.get("stt", False)
     label = settings.get("stt_model", gigaam.DEFAULT)
@@ -222,7 +227,7 @@ def configure(settings):
         f"· выгрузка через {mins} мин" if mins else "· выгрузка отключена",
     )
     return Engine(label, folder, threads, mins * 60, settings.get("stt_replacements", []),
-                  prepack=settings.get("stt_prepack", False))
+                  prepack=prepack_enabled(settings))
 
 
 def with_stt(base, engine):

@@ -53,7 +53,8 @@ for(const name of ['GigaEdge','Mitrokun · Silero Stress','Mitrokun · RUAccent 
 for(const field of ['frontend_normalizer','frontend_foreign','frontend_accent']) assert(!settings.includes(field),field);
 assert(settings.slice(settings.indexOf('<h2>Синтез речи</h2>')).split('</section>')[0].includes('name="frontend_profile"'));
 const recognition=settings.split('<h2>Распознавание речи</h2>')[1].split('</section>')[0];
-assert(recognition.indexOf('id="stt_prepack"')>=0);
+assert(recognition.includes('id="stt_prepack" type="checkbox" disabled'));
+assert(recognition.includes('Доступно при отключённой выгрузке.'));
 assert(recognition.indexOf('id="keep_models"')>recognition.indexOf('id="stt_prepack"'));
 assert.equal(settings.split('id="keep_models"').length,2);
 assert(recognition.includes('Сохранять модели на диске'));
@@ -93,9 +94,11 @@ async function checkToken() {
     ids.set(keep,Object.assign(new Element('input'),{name:keep,type:'checkbox'}));
     idleControls.push(ids.get(timer),ids.get(keep));
   }
-  form.elements=[token,url,enabled,profile,...controls,...idleControls];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
+  const prepack=Object.assign(new Element('input'),{name:'stt_prepack',type:'checkbox'});
+  ids.set(prepack.name,prepack);
+  form.elements=[token,url,enabled,profile,...controls,...idleControls,prepack];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
   const responses=[],view={csrf:'test',choices:{voices:[],stt_models:[],modes:[],threads:[1,2]},settings:{...Object.fromEntries(keys.map(name=>[name,2])),frontend_profile:'gigaedge',ha_token_set:true,ha_url:'https://ha.example',stt_replacements:[]},supervised:true};
-  Object.assign(view.settings,{tts_idle:0,stt_idle:2,tts_keep_processes:true,stt_keep_processes:false});
+  Object.assign(view.settings,{tts_idle:0,stt_idle:2,tts_keep_processes:true,stt_keep_processes:false,stt_prepack:false});
   const context={
     document:{createElement:tag=>new Element(tag),getElementById:id=>ids.get(id)},
     fetch:async(path,init)=>init.method==='POST'?(responses.push(JSON.parse(init.body)),{ok:true,json:async()=>({state:'unchanged'})}):{ok:true,json:async()=>view},
@@ -127,20 +130,35 @@ async function checkToken() {
   const [ttsTimer,ttsKeep,sttTimer,sttKeep]=idleControls;
   assert(ttsKeep.disabled && ttsKeep.checked);
   assert(!sttKeep.disabled && !sttKeep.checked);
+  assert(prepack.disabled && !prepack.checked);
   ttsTimer.value='3';ttsTimer.oninput();
-  assert(!ttsKeep.disabled && ttsKeep.checked);
+  assert(!ttsKeep.disabled && ttsKeep.checked && prepack.disabled);
   ttsKeep.checked=false;
   sttKeep.checked=true;
   sttTimer.value='0';sttTimer.oninput();
   assert(sttKeep.disabled && sttKeep.checked && !ttsKeep.disabled);
+  assert(!prepack.disabled && !prepack.checked);
+  prepack.checked=true;
+  sttTimer.value='';sttTimer.oninput();
+  assert(prepack.disabled && prepack.checked);
+  sttTimer.value='4';sttTimer.oninput();
+  assert(prepack.disabled && prepack.checked && !sttKeep.disabled);
+  assert.equal((await submit()).stt_prepack,true);
+  sttTimer.value='0';sttTimer.oninput();
+  assert(!prepack.disabled && prepack.checked);
   const values=await submit();
   assert.equal(status.textContent,'Изменений нет');
   assert.equal(values.stt_idle,0);
   assert.equal(values.stt_keep_processes,true);
+  assert.equal(values.stt_prepack,true);
   assert.equal(values.tts_keep_processes,false);
   ids.get('reset').onclick();
   assert(ttsKeep.disabled && ttsKeep.checked);
   assert(!sttKeep.disabled && !sttKeep.checked);
+  assert(prepack.disabled && !prepack.checked);
+  context.show({...view,settings:{...view.settings,stt_idle:0}});
+  assert(!prepack.disabled && !prepack.checked);
+  context.show(view);
   for(const field of controls){
     assert.deepEqual(field.children.map(o=>o.value),[1,2]);
     assert.equal(field.disabled,false);
