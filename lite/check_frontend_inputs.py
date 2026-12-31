@@ -87,7 +87,7 @@ def catalog_report(pins=None):
     sdk=json.loads((ROOT/'lite/update_sources.json').read_text())['sdk']['revision']
     n=validate_dictionary((ROOT/'voices/alisa/user.txt').read_bytes())
     return (f'GigaEdge SDK {sdk[:12]}, TTS {giga["revision"][:12]}, Conversation {llm["revision"][:12]}. '
-            f'Alisa — GigaEdge, Mitrokun {pins["normalizer"]["rev"][:12]} с RUAccent Small {small[:12]}, '
+            f'Конвейеры Alisa и GigaEdge — GigaEdge, Mitrokun {pins["normalizer"]["rev"][:12]} с RUAccent Small {small[:12]}, '
             f'Mitrokun {SILERO_REV[:12]} с Silero Stress. Словарь Pulsar Voices — {n} записей.')
 
 

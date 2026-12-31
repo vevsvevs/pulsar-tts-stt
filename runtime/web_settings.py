@@ -53,7 +53,7 @@ class SettingsControl:
                     operation=self.result,
                     supervised=self.supervised, error=self.error,
                     choices=dict(voices=settings.VOICES, stt_models=settings.STT_MODELS, modes=settings.MODES,
-                                 threads=list(range(1, limit + 1))))
+                                 frontend_profiles=settings.FRONTEND_CHOICES, threads=list(range(1, limit + 1))))
 
     def check_origin(self, headers):
         if not hmac.compare_digest(headers.get('x-pulsar-csrf', '').encode(), self.csrf.encode()):

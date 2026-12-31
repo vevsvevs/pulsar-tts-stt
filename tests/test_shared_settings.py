@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import settings
-from frontend_pipeline import SentenceBuffer, resolve
+from frontend_pipeline import SentenceBuffer
 from web_settings import SettingsControl
 
 class TestSettings(unittest.TestCase):
@@ -39,6 +39,7 @@ class TestSettings(unittest.TestCase):
         for cfg in ({}, {'threads': 5}, {'frontend_accent':'gigaedge'}, {'frontend_profile':'auto'}):
             value = settings.validate(cfg, legacy=True)
             self.assertEqual(value['frontend_profile'], 'gigaedge')
+            self.assertEqual(value['gigaedge_frontend_profile'], 'gigaedge')
             self.assertNotIn('frontend_threads', value)
             self.assertEqual(value['tts_idle'], 0)
             self.assertEqual(value['conversation_idle'], 1)
@@ -50,6 +51,7 @@ class TestSettings(unittest.TestCase):
                 with self.subTest(profile=profile,flag=flag):
                     value = settings.validate(legacy,legacy=True)
                     self.assertEqual(value['frontend_profile'], 'gigaedge' if profile=='auto' else profile)
+                    self.assertEqual(value['gigaedge_frontend_profile'], 'gigaedge')
                     self.assertEqual(value['threads'], 2)
                     self.assertNotIn('frontend_threads', value)
                     self.assertEqual(value['tts_idle'], 7)
@@ -75,6 +77,7 @@ class TestSettings(unittest.TestCase):
                     self.assertEqual((cfg['threads'], cfg['stt_threads'], cfg['conversation_threads']),
                                      (3, 2, 4))
                     self.assertEqual(cfg['frontend_profile'], 'silero')
+                    self.assertEqual(cfg['gigaedge_frontend_profile'], 'gigaedge')
                     self.assertNotIn('frontend_threads', cfg)
                     settings.save(cfg)
                     self.assertNotIn('frontend_threads', settings.read(settings.CONFIG))
@@ -200,18 +203,40 @@ class TestSettings(unittest.TestCase):
                 conn.assert_not_called()
 
     def test_profile_choices_and_retired_controls(self):
-        self.assertEqual(settings.validate({})['frontend_profile'], 'gigaedge')
         control = SettingsControl(settings.validate({}), True, None)
-        for profile in ('gigaedge', 'silero', 'ruaccent'):
-            self.assertEqual(control.validate({'settings': {'frontend_profile': profile}})['frontend_profile'], profile)
-        for bad in ('auto', 'automatic', 'pulsar', 'medium', None, [], {}, 1, True):
-            with self.assertRaises(settings.SettingsError):
-                control.validate({'settings': {'frontend_profile': bad}})
+        profiles = control.view()['choices']['frontend_profiles']
+        self.assertEqual(tuple(profiles), ('gigaedge', 'ruaccent', 'silero'))
+        self.assertEqual([v['label'] for v in profiles.values()],
+                         ['GigaEdge', 'Mitrokun · RUAccent Small', 'Mitrokun · Silero Stress'])
+        self.assertTrue(all(v['hint'] for v in profiles.values()))
+        for field in ('frontend_profile', 'gigaedge_frontend_profile'):
+            self.assertEqual(control.value[field], 'gigaedge')
+            for bad in ('auto', 'automatic', 'pulsar', 'medium', None, [], {}, 1, True):
+                with self.assertRaises(settings.SettingsError):
+                    control.validate({'settings': {field: bad}})
         for value in ({'frontend_stress':'gigaedge'}, {'frontend_accent':'silero'},
                       {'frontend_accent':'medium'}, {'frontend_normalizer':'pulsar'},
                       {'frontend_foreign':'gigaedge'}, {'ruaccent_size':'small'}):
             with self.assertRaises(settings.SettingsError):
                 control.validate({'settings': value})
+
+    def test_independent_profiles_round_trip(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(settings, 'CONFIG', Path(d)/'app.json'):
+            settings.CONFIG.write_text('{"frontend_profile":"ruaccent"}')
+            cfg = settings.load()
+            self.assertEqual(cfg['frontend_profile'], 'ruaccent')
+            self.assertEqual(cfg['gigaedge_frontend_profile'], 'gigaedge')
+            for alisa in settings.FRONTEND_PROFILES:
+                for giga in settings.FRONTEND_PROFILES:
+                    with self.subTest(alisa=alisa, giga=giga):
+                        # A partial API update or an older open settings page may
+                        # submit only the Alisa profile. Keep the GigaEdge choice.
+                        for k, v in [('gigaedge_frontend_profile', giga), ('frontend_profile', alisa)]:
+                            control = SettingsControl(cfg, True, None)
+                            settings.save(control.validate({'settings': {k: v}}))
+                            cfg = settings.load()
+                        self.assertEqual(cfg['frontend_profile'], alisa)
+                        self.assertEqual(cfg['gigaedge_frontend_profile'], giga)
 
     def test_all_legacy_frontend_combinations(self):
         from itertools import product
@@ -228,6 +253,7 @@ class TestSettings(unittest.TestCase):
                     cfg = settings.load()
                     self.assertEqual(cfg, settings.validate(legacy, legacy=True))
                     self.assertEqual(cfg['frontend_profile'], profiles.get(combo, 'gigaedge'))
+                    self.assertEqual(cfg['gigaedge_frontend_profile'], 'gigaedge')
                     self.assertEqual(cfg['threads'], 2)
                     self.assertNotIn('frontend_threads', cfg)
                     self.assertNotIn('frontend_unload_with_tts', cfg)
@@ -257,23 +283,22 @@ class TestSettings(unittest.TestCase):
             self.assertEqual(settings.load()['frontend_profile'], 'gigaedge')
 
     def test_stage_assets(self):
-        from frontend_contract import GIGA_FILES,verify_giga_catalog,ALL_STAGES
+        from frontend_contract import GIGA_FILES,VOICE_FILES,verify_giga_catalog,ALL_STAGES
         self.assertEqual(ALL_STAGES,'nfs')
         self.assertNotIn('r',GIGA_FILES)
         self.assertIn('homographs.tsv',GIGA_FILES['s'])
         self.assertIn('homographs.onnx',GIGA_FILES['s'])
         self.assertIn('homographs_variants.tsv',GIGA_FILES['s'])
         catalog={'tts/model/text/ru/'+name for names in GIGA_FILES.values() for name in names}
+        self.assertNotIn('e_to_eh.tsv', GIGA_FILES['s'])
+        catalog.update('tts/model/text/ru/' + name for name in VOICE_FILES)
         self.assertTrue(verify_giga_catalog(catalog))
+        with self.assertRaises(ValueError):
+            verify_giga_catalog(catalog-{'tts/model/text/ru/no_pause_words.txt'})
         with self.assertRaises(ValueError):
             verify_giga_catalog(catalog-{'tts/model/text/ru/homographs.tsv'})
         with self.assertRaises(ValueError):
             verify_giga_catalog(catalog|{'tts/model/text/ru/new-resource'})
-
-    def test_resolve_by_requested_voice(self):
-        for profile in settings.FRONTEND_PROFILES:
-            self.assertEqual(resolve(profile, True), 'gigaedge')
-            self.assertEqual(resolve(profile, False), profile)
 
     def test_stream(self):
         # This suite runs before the image is built. Exercise framing with

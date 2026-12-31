@@ -116,7 +116,8 @@ function modelView(name){
   let deadline=null;
   function update(m,now){
     if(m.name){
-      const parts=[m.label||m.model_family,m.frontend_only && 'Обработка текста'];
+      const parts=[m.label||m.model_family,m.frontend_only && 'Обработка текста',
+        m.frontend_accounted_in && 'Память общего конвейера учтена в карточке '+m.frontend_accounted_in];
       text(model,parts.filter(Boolean).join(' · '));
     }
     text(state,states[m.state]||m.state);

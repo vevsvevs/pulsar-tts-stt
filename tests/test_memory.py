@@ -70,7 +70,8 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(data['model_engines'], {'pss_bytes':30,'rss_bytes':40})
         self.assertNotIn('auxiliary', data)
         frontend=Mock()
-        frontend.status.return_value=dict(name='frontend',pid=3,state='idle',idle_seconds=0)
+        frontend.status.return_value=dict(name='frontend',pid=3,state='idle',idle_seconds=0,
+                                          profile='silero',families=['Alisa'])
         with patch.object(memory,'tree',side_effect=[
             dict(pss_bytes=10,rss_bytes=15,process_count=1),
             dict(pss_bytes=20,rss_bytes=25,process_count=2),

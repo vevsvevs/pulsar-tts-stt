@@ -61,6 +61,12 @@ async def main():
             if os.environ.get("CHECK_VITS_POOL") == "1":
                 assert actual == threads, (threads, actual)
             for speaker in [1, 2]:
+                if threads == 2 and speaker == 2:
+                    # Resume the same acoustic worker before changing speaker.
+                    async with asyncio.timeout(90):
+                        await model.acoustic_control(5)
+                        await model.acoustic_control(6)
+                    assert model.bridge.process.pid == pid
                 chunks = []
                 async def collect(e):
                     chunks.append(e.payload)

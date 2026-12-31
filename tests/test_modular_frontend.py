@@ -58,9 +58,9 @@ class ProfileDispatch(unittest.TestCase):
         for profile in ('ruaccent', 'silero'):
             with self.subTest(profile=profile):
                 self.mitrokun.reset_mock()
-                pipe = self.pipeline(profile, route='full')
+                pipe = self.pipeline(profile)
                 self.assertEqual(pipe.prepare('18.5 градусов', giga=True), 'весь профиль')
-                self.external.prepare.assert_called_once_with('18.5 градусов')
+                self.external.prepare.assert_called_once_with('18.5 градусов', for_vits=True)
                 self.external.accent.assert_not_called()
                 self.frontend.assert_not_called()
 
@@ -90,11 +90,12 @@ class DurationAlerts(unittest.TestCase):
         for profile in ('ruaccent', 'silero', 'gigaedge'):
             with self.subTest(profile=profile):
                 trace = diagnostics.Trace('tts')
-                trace.frontend = profile
+                trace.frontend = ('silero', profile)
                 trace.prepared('02:58', '', '02:58')
                 lines = trace.speech_lines({'голос': 'GigaEdge · мужской'}, {})
-                self.assertIn('Профиль  GigaEdge SDK', lines)
-                self.assertFalse(any('Mitrokun' in line for line in lines))
+                label = {'gigaedge': 'GigaEdge SDK', 'ruaccent': 'Mitrokun · RUAccent',
+                         'silero': 'Mitrokun · Silero'}[profile]
+                self.assertIn('Профиль  ' + label, lines)
 
     def test_native_digits_skip_only_letter_count_warning(self):
         for text, expected in (('173 в третьей степени — 5 177 717.', False),

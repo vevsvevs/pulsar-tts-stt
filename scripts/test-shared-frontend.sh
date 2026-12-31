@@ -107,49 +107,65 @@ def pid():
 def voice_pid(family):
     return next(x['pid'] for x in component('tts')['models'] if x['model_family']==family)
 
-def check_cards(shared):
+def check_cards(profile, edge_profile):
     snapshot=get('/api/status')
     rows={x['name']:x for x in snapshot['components']}
     text=rows['frontend']
     voices={x['model_family']:x for x in rows['tts']['models']}
     alisa,giga=voices['Alisa'],voices['GigaEdge']
+    same=profile==edge_profile
+    extra=rows.get('frontend_gigaedge')
+    assert bool(extra)==(not same and edge_profile!='gigaedge')
+    assert (alisa['frontend_profile'],giga['frontend_profile'])==(profile,edge_profile)
     assert text['weights_bytes']>0 and all(v['weights_bytes']>0 for v in voices.values())
     assert alisa['display']['weights_bytes']==alisa['weights_bytes']+text['weights_bytes']
-    if shared:
-        assert giga['display']['weights_bytes']==giga['weights_bytes']+text['weights_bytes']
+    edge_text=text if same else extra
+    if edge_text:
+        assert edge_text['profile']==edge_profile and edge_text['pid']
+        assert giga['display']['weights_bytes']==giga['weights_bytes']+edge_text['weights_bytes']
+    if extra:
+        assert extra['pid']!=text['pid'] and extra['consumers']==['GigaEdge']
+    if same:
+        assert alisa['display']['frontend_accounted_in']=='GigaEdge'
     for metric in ('pss_bytes','rss_bytes'):
-        # With both voices active, the shared process is already charged to
-        # GigaEdge. A separate Mitrokun process belongs only to Alisa.
-        extra=0 if shared else text[metric]
-        assert alisa['display'].get(metric,alisa[metric])==alisa[metric]+extra
+        a=alisa['display'].get(metric,alisa[metric])
+        b=giga.get('display',{}).get(metric,giga[metric])
+        assert a==alisa[metric]+(0 if same else text[metric])
+        assert b==giga[metric]+((edge_text[metric] or 0) if edge_text else 0)
         assert rows['tts'][metric]==alisa[metric]+giga[metric]
-        assert snapshot['engines'][metric]==rows['tts'][metric]+extra
+        assert snapshot['engines'][metric]==a+b
 
 key,view=wait_settings()
 resample=os.getenv('PROBE_48K')=='1'
 assert set(FRONTEND_PROFILES)=={'gigaedge','ruaccent','silero'}
-assert view['settings']['frontend_profile']=='gigaedge'
+assert view['settings']['frontend_profile']==view['settings']['gigaedge_frontend_profile']=='gigaedge'
 assert view['settings']['tts_idle']==0
 assert 'frontend_threads' not in view['settings']
 assert 'frontend_unload_with_tts' not in view['settings']
 previous_alisa=None
-for profile in FRONTEND_PROFILES:
+# Same number of syntheses as before. Rotate the second selection at
+# 48 kHz so every profile runs both shared and dedicated on both voices.
+edges=FRONTEND_PROFILES
+if resample:
+    edges=edges[1:]+edges[:1]
+for profile,edge_profile in zip(FRONTEND_PROFILES,edges,strict=True):
     # Cycle the thread count at native rates and keep it fixed at 48 kHz.
-    patch = dict(tts=True, frontend_profile=profile, diagnostics=True, log_tts_text=True, mode=MODES[int(resample)],
+    patch = dict(tts=True, frontend_profile=profile, gigaedge_frontend_profile=edge_profile, diagnostics=True, log_tts_text=True, mode=MODES[int(resample)],
                  threads=min(2,thread_limit()) if resample or profile=='ruaccent' else 1)
     if any(view['settings'][k]!=v for k,v in patch.items()):
         view=apply(key,view,patch)
     assert all(view['settings'][k]==v for k,v in patch.items()),view['settings']
-    shared_sdk = profile=='gigaedge'
+    same = profile==edge_profile
+    shared_sdk = same and profile=='gigaedge'
     row=component('frontend')
-    assert row['profile']==profile and row['shared']==shared_sdk,row
+    assert row['profile']==profile and row['shared']==same,row
     assert row['pid'] is None and not row['consumers'],row
     b=asyncio.run(audio(FEMALE))
     giga=voice_pid('GigaEdge')
     assert giga is not None
     row=component('frontend')
-    if shared_sdk:
-        assert row['pid']==giga and row['consumers']==['GigaEdge'],row
+    if same:
+        assert row['pid'] and (row['pid']==giga)==shared_sdk and row['consumers']==['GigaEdge'],row
     else:
         assert row['pid'] is None and not row['consumers'],row
     a=asyncio.run(audio(ALISA))
@@ -176,12 +192,12 @@ for profile in FRONTEND_PROFILES:
         assert row['rss_bytes'] is None and row['pss_bytes'] is None,row
         metrics=next(x for x in component('tts')['models'] if x['model_family']=='GigaEdge')
     else:
-        assert row['consumers']==['Alisa'],row
+        assert set(row['consumers'])==({'Alisa','GigaEdge'} if same else {'Alisa'}),row
         assert 'memory_accounted_in' not in row,row
         metrics=row
     assert metrics['rss_bytes']>0 and metrics['pss_bytes']>0,metrics
-    check_cards(shared_sdk)
-    print('SHARED_FRONTEND_OK',profile,a,b,c,shared,'PSS',metrics['pss_bytes'],'RSS',metrics['rss_bytes'],flush=True)
+    check_cards(profile,edge_profile)
+    print('SHARED_FRONTEND_OK',profile,edge_profile,a,b,c,shared,'PSS',metrics['pss_bytes'],'RSS',metrics['rss_bytes'],flush=True)
 async def describe():
     async with AsyncTcpClient('127.0.0.1',10200) as c:
         await c.write_event(Describe().event())
@@ -216,10 +232,10 @@ stream = [b for b in blocks if any(row.startswith('Вход 1 ') for row in b)]
 assert len(full) == len(stream) == 9, (len(full),len(stream))
 for group in (full, stream):
     profiles = [line for block in group for line in block if line.startswith('Профиль ')]
-    # All six GigaEdge requests use the SDK. Alisa uses each profile once.
-    assert profiles.count('Профиль  GigaEdge SDK') == 7, profiles
-    assert profiles.count('Профиль  Mitrokun · RUAccent') == 1, profiles
-    assert profiles.count('Профиль  Mitrokun · Silero') == 1, profiles
+    # Each voice exercises each profile once.
+    assert profiles.count('Профиль  GigaEdge SDK') == 3, profiles
+    assert profiles.count('Профиль  Mitrokun · RUAccent') == 3, profiles
+    assert profiles.count('Профиль  Mitrokun · Silero') == 3, profiles
 for i, block in enumerate(full + stream,1):
     for key in ('Первый звук, всего  ', 'До начала синтеза после отправки  ',
                 'Синтез до первого PCM  '):

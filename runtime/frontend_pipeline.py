@@ -1,4 +1,4 @@
-"""Framed local text API. Only the lab can override GigaEdge's SDK route."""
+"""Framed local text API. One instance per selected text profile."""
 import asyncio
 import struct
 import time
@@ -20,13 +20,9 @@ SUSPEND = ATTACH + 2
 RESUME = ATTACH + 3
 
 
-def resolve(profile, giga):
-    return 'gigaedge' if giga or profile == 'auto' else profile
-
-
 class Pipeline:
     def __init__(self, cfg, *, route=None):
-        self.profile = resolve(cfg['frontend_profile'], False)
+        self.profile = cfg['frontend_profile']
         self.threads = cfg['threads']
         self.route = route
         if route not in (None, 'structured', 'full'):
@@ -77,7 +73,7 @@ class Pipeline:
         text = raw.replace('\x00', '')
         mid = start
         normalized = ''
-        if self.profile == 'gigaedge' or (giga and self.route is None):
+        if self.profile == 'gigaedge':
             # Alisa accepts Unicode stresses. GigaEdge already has the whole SDK.
             result = text if giga else self._convert(text)
         elif giga and self.route == 'structured':
@@ -85,6 +81,8 @@ class Pipeline:
             normalized = self._convert(text, normalize_only=True)
             mid = time.monotonic()
             result = self.external.accent(normalized)
+        elif giga:
+            result = self.external.prepare(text, for_vits=True)
         else:
             result = self.external.prepare(text)
         if preview is not None and normalized:

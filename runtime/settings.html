@@ -38,7 +38,8 @@ dialog::backdrop{background:#07141cb3}dialog p{white-space:pre-line;overflow-wra
 <section class="card"><div class="heading"><h2>Синтез речи</h2><input type="checkbox" name="tts" aria-label="Включить синтез речи"></div>
 <div class="row"><label for="tts_model"><strong>Голос по умолчанию</strong><span class="muted">Если Wyoming явно не запросил голос.</span></label><select name="tts_model" id="tts_model"></select></div>
 <div class="row"><label for="mode"><strong>Частота звука</strong></label><select name="mode" id="mode"></select></div>
-<div class="row"><label for="frontend_profile"><strong>Текстовый конвейер Alisa</strong><span class="muted" id="profileHint" aria-live="polite"></span></label><select name="frontend_profile" id="frontend_profile" required><option value="gigaedge">GigaEdge</option><option value="ruaccent">Mitrokun · RUAccent Small</option><option value="silero">Mitrokun · Silero Stress</option></select></div>
+<div class="row"><label for="frontend_profile"><strong>Текстовый конвейер Alisa</strong><span class="muted" id="profileHint" aria-live="polite"></span></label><select name="frontend_profile" id="frontend_profile" required></select></div>
+<div class="row"><label for="gigaedge_frontend_profile"><strong>Текстовый конвейер GigaEdge</strong><span class="muted" id="gigaProfileHint" aria-live="polite"></span></label><select name="gigaedge_frontend_profile" id="gigaedge_frontend_profile" required></select></div>
 <div class="row"><label for="threads"><strong>Потоки CPU</strong></label><select name="threads" id="threads" required></select></div>
 <div class="row"><label for="tts_idle"><strong>Выгрузка при простое, мин</strong><span class="muted">0 — оставлять модель в памяти после первого синтеза. У Alisa и GigaEdge отдельные таймеры. Общий конвейер выгружается вместе с последней моделью.</span></label><input name="tts_idle" id="tts_idle" type="number" min="0" max="1440" required></div>
 <div class="row"><label for="tts_keep_processes"><strong>Не выгружать рабочие процессы</strong><span class="muted">Ускоряет повторную загрузку модели, но требует больше памяти.</span></label><input name="tts_keep_processes" id="tts_keep_processes" type="checkbox" disabled></div>
@@ -171,7 +172,7 @@ tokenField.oninput=()=>{tokenField.value=tokenField.value.replaceAll('•','');c
 
 function message(s,bad=false){saveStatus.textContent=s;saveStatus.className=bad?'err':'muted'}
 function headers(extra={}){return {...extra,...(admin?{Authorization:'Bearer '+admin}:{})}}
-function options(id,values){const e=byId(id);e.replaceChildren(...values.map(v=>{const x=document.createElement('option');x.value=v;x.textContent=v;return x}))}
+function options(id,values,label=v=>v){const e=byId(id);e.replaceChildren(...values.map(v=>{const x=document.createElement('option');x.value=v;x.textContent=label(v);return x}))}
 const editor=byId('replacements'), toggleEditor=byId('toggleReplacements');
 function showReplacements(open){
   editor.hidden=!open;
@@ -193,16 +194,15 @@ function row(item={heard:'',replace_with:''}){
   return a;
 }
 const threadFields=new Set(['threads','stt_threads','conversation_threads']);
-const profileField=byId('frontend_profile');
+const profileField=byId('frontend_profile'), gigaProfileField=byId('gigaedge_frontend_profile');
 function updateProfileHint(){
-  const hints={
-    gigaedge:'Минимальный расход памяти при использовании обоих движков. Alisa и голоса GigaEdge используют один конвейер.',
-    ruaccent:'Ударения по контексту. Требуется больше памяти, чем для Silero Stress. Голоса GigaEdge используют свой конвейер.',
-    silero:'Более лёгкий вариант Mitrokun. Для Alisa загружается отдельный обработчик. Голоса GigaEdge используют свой конвейер.'
-  };
-  byId('profileHint').textContent=hints[profileField.value]||'';
+  const profiles=original.choices.frontend_profiles;
+  byId('profileHint').textContent=profiles[profileField.value].hint;
+  byId('gigaProfileHint').textContent='Для обоих голосов. '+(profileField.value===gigaProfileField.value
+    ? 'Общий с Alisa конвейер загружается один раз.'
+    : profiles[gigaProfileField.value].hint+' При одновременной работе с Alisa в памяти будут два конвейера.');
 }
-profileField.onchange=updateProfileHint;
+profileField.onchange=gigaProfileField.onchange=updateProfileHint;
 function updateProcessOptions(){
   for(const name of ['tts','stt']){
     byId(name+'_keep_processes').disabled=!(Number(byId(name+'_idle').value)>0);
@@ -212,6 +212,10 @@ function updateProcessOptions(){
 }
 byId('tts_idle').oninput=byId('stt_idle').oninput=updateProcessOptions;
 function show(data){original=data;
+const profiles=data.choices.frontend_profiles;
+for(const name of ['frontend_profile','gigaedge_frontend_profile']){
+  options(name,Object.keys(profiles),key=>profiles[key].label);
+}
 for(const name of threadFields){
   options(name,data.choices.threads);
   byId(name).disabled=data.choices.threads.length===1;

@@ -15,9 +15,10 @@ import memory
 START = time.monotonic()
 HTML = Path(__file__).with_name('monitor.html')
 SETTINGS_HTML = Path(__file__).with_name('settings.html')
+FRONTENDS = ('frontend', 'frontend_gigaedge')
 
 
-def _weight_source(worker, row):
+def _weight_source(worker, row, *, separate_text=False):
     """Describe the configured model without doing any filesystem I/O."""
     name = row['name']
     exclude = None
@@ -27,8 +28,8 @@ def _weight_source(worker, row):
             root = Path('/opt/gigaedge/tts/model')
             # GigaEdge text includes homographs.data as an external tensor.
             suffixes = ('.onnx', '.data', '.npy')
-            if getattr(getattr(worker, 'frontend', None), 'profile', None) == 'gigaedge':
-                # Raw API measurements account for shared text weights separately.
+            if separate_text:
+                # Only standalone GigaEdge includes its own text weights.
                 exclude = root / 'text'
         else:
             root = Path('/voice')
@@ -36,7 +37,7 @@ def _weight_source(worker, row):
         root = Path(worker.args[1])
     elif name == 'conversation' and getattr(worker, 'args', ()):
         root = Path(worker.args[0]) / 'model'
-    elif name == 'frontend':
+    elif name in FRONTENDS:
         profile = getattr(worker, 'profile', 'gigaedge')
         root = {'silero': Path('/opt/stress'), 'gigaedge': Path('/opt/gigaedge/tts/model/text')}.get(
             profile, Path('/opt/ruaccent/small'))
@@ -62,20 +63,28 @@ def weights_bytes(source):
 def _capture(workers):
     """Worker state belongs to the event loop. Only immutable keys go to the thread."""
     components, entries, sources = [], [], []
-    for name in ('tts', 'frontend', 'stt', 'conversation'):
+    # Keep one row per physical text worker, even when both families use it.
+    frontends = {name: dict(workers[name].status(), name=name)
+                 for name in FRONTENDS if workers.get(name) is not None}
+    profiles = {family: row['profile'] for row in frontends.values() for family in row['families']}
+    for name in ('tts', *FRONTENDS, 'stt', 'conversation'):
         worker = workers.get(name)
         if worker is None:
-            if name != 'frontend':
+            if name not in FRONTENDS:
                 components.append(dict(name=name, state='disabled', pid=None,
                                        **memory.process(None), process_count=0, weights_bytes=None))
             continue
-        row = dict(worker.status())
+        row = frontends[name] if name in frontends else dict(worker.status())
         if 'models' in row:
             row['models'] = [dict(m) for m in row['models']]
         for entry in row.get('models', [row]):
             entries.append(entry)
+            family = entry.get('model_family')
+            if name == 'tts' and family:
+                entry['frontend_profile'] = profiles.get(family, 'gigaedge')
+            source = _weight_source(worker, entry, separate_text=family in profiles)
             # A weight release or reload can change PSS without changing the PID.
-            sources.append((entry['pid'], _weight_source(worker, entry), entry.get('state') == 'unloaded'))
+            sources.append((entry['pid'], source, entry.get('state') == 'unloaded'))
         components.append(row)
     return components, entries, tuple(sources)
 
@@ -112,31 +121,35 @@ def _total(rows, field):
 
 def _voice_cards(models, frontend):
     """Preserve raw process metrics for API clients, fold text into voice cards."""
-    if frontend is None:
+    voices = {m['model_family']: m for m in models if m['model_family'] in frontend['families']}
+    for model in voices.values():
+        # Disk size per voice includes every file needed by this voice, even when idle.
+        model['display'] = {'weights_bytes': _total((model, frontend), 'weights_bytes')}
+    if not frontend['pid'] or not voices:
         return
-    shared = frontend.get('shared')
-    for model in models:
-        if model['model_family'] == 'Alisa' or shared:
-            # Both voices need the same files on disk. They exist only once.
-            model['display'] = {'weights_bytes': _total((model, frontend), 'weights_bytes')}
-    if not frontend['pid'] or frontend.get('memory_accounted_in'):
-        # An attached SDK is already counted in the GigaEdge process tree.
-        return
-    # Text can start before the acoustic worker or outlive it briefly. Keep
-    # its actual footprint visible until the last process exits.
-    voices = {m['model_family']: m for m in models}
-    alisa = voices.get('Alisa')
-    if shared and (frontend.get('retained_gigaedge') or
-                   (not (alisa and alisa['pid']) and 'Alisa' not in frontend.get('consumers', ()))):
-        owner = voices.get('GigaEdge')
-    else:
-        owner = alisa
+    live = {k: m for k, m in voices.items() if k in frontend.get('consumers', ())
+            or (m['pid'] and m.get('state') != 'unloaded')}
+    owner = next((m for m in voices.values() if m['pid'] == frontend['pid']), None)
     if owner is not None:
+        # Only the attached SDK has one process tree for text and synthesis.
+        frontend.update(dict.fromkeys(memory.PROCESS_FIELDS))
+        frontend.update(memory_accounted_in=owner['model_family'], process_count=0)
+    else:
+        # An external processor outlives either voice. Prefer a live consumer
+        # over a suspended process and retain the footprint even during detach.
+        candidates = live or {k: m for k, m in voices.items() if m['pid']} or voices
+        if frontend.get('retained_gigaedge') and 'GigaEdge' in voices:
+            owner = voices['GigaEdge']
+        else:
+            owner = candidates.get('GigaEdge') or candidates['Alisa']
         display = owner['display']
-        for field in memory.PROCESS_FIELDS:
+        for field in (*memory.PROCESS_FIELDS, 'process_count'):
             display[field] = _total((owner, frontend), field)
-        if not owner['pid'] and frontend.get('state') != 'unloaded':
+        if (not owner['pid'] or owner.get('state') == 'unloaded') and frontend.get('state') != 'unloaded':
             display['frontend_only'] = True
+    for model in live.values():
+        if model is not owner:
+            model['display']['frontend_accounted_in'] = owner['model_family']
 
 
 def _assemble(components, entries, readings, gateway, container):
@@ -149,18 +162,15 @@ def _assemble(components, entries, readings, gateway, container):
             tts[field] = _total(models, field)
         sizes = [m['weights_bytes'] for m in models if m['weights_bytes'] is not None]
         tts['weights_bytes'] = sum(sizes) if sizes else None
-        frontend = next((c for c in components if c['name'] == 'frontend'), None)
-        if frontend and frontend.get('shared') and frontend['pid'] and any(
-                m['model_family'] == 'GigaEdge' and m['pid'] == frontend['pid'] for m in models):
-            frontend.update(dict.fromkeys(memory.PROCESS_FIELDS))
-            frontend.update(memory_accounted_in='GigaEdge', process_count=0)
-        _voice_cards(models, frontend)
+        for row in components:
+            if row['name'] in FRONTENDS:
+                _voice_cards(models, row)
     # The TTS row already aggregates both worker trees. Never sum them again.
     counted = [row for row in components if not row.get('memory_accounted_in')]
     engines = {field: sum(row[field] for row in counted)
                if all(row[field] is not None for row in counted) else None
                for field in ('pss_bytes', 'rss_bytes')}
-    model_rows = [row for row in components if row['name'] != 'frontend']
+    model_rows = [row for row in components if row['name'] not in FRONTENDS]
     model_engines = {field: sum(row[field] for row in model_rows)
                      if all(row[field] is not None for row in model_rows) else None
                      for field in ('pss_bytes', 'rss_bytes')}

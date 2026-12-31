@@ -53,7 +53,8 @@ class VoiceRouter:
     Global request lease still prevents interrupting a stream and respects
     the selected total TTS CPU thread budget. No model loads during discovery.
     """
-    def __init__(self, directory, idle, default='Alisa', worker_factory=Worker, prepared=False, frontend=None):
+    def __init__(self, directory, idle, default='Alisa', worker_factory=Worker, prepared=False, frontend=None,
+                 giga_frontend=None):
         self.directory, self.idle, self.default = directory, idle, default
         self.factory = worker_factory
         self.prepared = prepared
@@ -61,21 +62,33 @@ class VoiceRouter:
         self.label = default
         self.family = self._family(default)
         self.frontend = frontend
+        self.giga_frontend = giga_frontend
         self.workers = {family: self._worker(family) for family in ('Alisa', 'GigaEdge')}
         self.labels = {'Alisa': 'Alisa', 'GigaEdge': 'GigaEdge'}
         self.labels[self.family] = default
         self.frontend_changed = asyncio.Event()
-        self.starting_text = False
+        self.starting_text = set()
         self.preparing = set()
-        self.bind(frontend)
+        self.bind(frontend, giga_frontend)
 
-    def bind(self, frontend):
+    def bind(self, frontend, giga_frontend=None):
+        # Native VITS consumes its own structured tokens. Only an external
+        # profile crosses the text socket before a GigaEdge voice request.
         self.frontend = frontend
-        if frontend is not None:
-            frontend.users = {k: w for k, w in self.workers.items()
-                              if k == 'Alisa' or frontend.shared}
-            for w in frontend.users.values():
-                w.on_stopped = self.frontend_changed.set
+        self.giga_frontend = giga_frontend
+        self.frontends = tuple(dict.fromkeys(t for t in (frontend, giga_frontend) if t))
+        for text in self.frontends:
+            text.users = {}
+        for family, voice in self.workers.items():
+            text = self.text_for(family)
+            if isinstance(voice, SharedVoice):
+                text = voice.owner
+            if text:
+                text.users[family] = voice
+            voice.on_stopped = self.frontend_changed.set
+
+    def text_for(self, family):
+        return self.frontend if family == 'Alisa' else self.giga_frontend
 
     async def reconcile_frontend(self):
         """Last-model release wakes us; the periodic check also catches crashes.
@@ -97,11 +110,11 @@ class VoiceRouter:
 
     async def _release_unused_frontend(self):
         """Called under the route lock, including before startup hands off to the LLM."""
-        text = self.frontend
-        if (text and text.resident and not text.active and not self.starting_text
-                and self.preparing.isdisjoint(text.users)
-                and not any(w.resident or w.active or w.stopping for w in text.users.values())):
-            await text.release_unused()
+        for text in self.frontends:
+            if (text.resident and not text.active and text not in self.starting_text
+                    and self.preparing.isdisjoint(text.users)
+                    and not any(w.resident or w.active or w.stopping for w in text.users.values())):
+                await text.release_unused()
 
     async def prepare_voices(self):
         """Warm each family once, sharing the frontend and respecting live requests."""
@@ -115,8 +128,9 @@ class VoiceRouter:
                         if worker.requests or worker.active or worker.closing:
                             self.preparing.discard(family)
                             continue
-                        if family == 'Alisa' and self.frontend:
-                            await self.frontend.warmup()
+                        text = self.text_for(family)
+                        if text:
+                            await text.warmup()
                         await worker.preload_model()
                 except Exception as exc:
                     diagnostics.emit(f'TTS · подготовка {family} · ' + diagnostics.code(exc)
@@ -137,9 +151,12 @@ class VoiceRouter:
 
     def _worker(self, family):
         if (family == 'GigaEdge' and self.factory is Worker and
-                self.frontend is not None and self.frontend.shared):
+                self.giga_frontend is None and self.frontend is not None and
+                self.frontend.profile == 'gigaedge'):
             return SharedVoice(self.frontend, self.directory, self.idle)
-        return self.factory('tts', family, self.directory, self.idle, (family, '--prepared') if self.prepared and family == 'Alisa' else (family,),
+        prepared = self.prepared if family == 'Alisa' else self.giga_frontend is not None
+        return self.factory('tts', family, self.directory, self.idle,
+                            (family, '--prepared') if prepared else (family,),
                             startup_timeout=600, socket_id='tts-' + family.lower())
 
     async def prefetch(self, voice, *, recording=None):
@@ -164,26 +181,27 @@ class VoiceRouter:
             return
         started = time.monotonic()
         text = None
-        if family == 'Alisa' and self.frontend:
-            if self.starting_text:
+        owner = self.text_for(family)
+        if owner:
+            if owner in self.starting_text:
                 _voice_log(stage, 'текстовый конвейер уже запускается')
                 return
-            self.starting_text = True
-            text = asyncio.create_task(self.frontend.warmup())
+            self.starting_text.add(owner)
+            text = asyncio.create_task(owner.warmup())
         try:
-            if text and recording and not self.frontend.resident:
+            if text and recording and not owner.resident:
                 from cpu_limits import thread_limit
                 # Limit cold startup to two concurrent model loaders on small
                 # CPUs. Real TTS requests never have to wait for this gate.
                 if thread_limit() <= 2:
-                    _voice_log(stage, 'Alisa ждёт загрузки STT или обработки текста')
+                    _voice_log(stage, f'{family} ждёт загрузки STT или обработки текста')
                     while recording.active and not text.done():
                         recording._capture_model_ready()
                         if recording.model_measured or recording.closing:
                             break
                         await asyncio.sleep(.035)
                     if worker.model_loaded or worker.active or worker.stopping or worker.closing or self.lock.locked():
-                        _voice_log(stage, 'Alisa уже загружена или занята')
+                        _voice_log(stage, f'{family} уже загружена или занята')
                         return
             _voice_log(stage, f'начало загрузки {family}')
             async with worker.connection(count_request=False, prefetch=True) as (reader, writer):
@@ -199,7 +217,7 @@ class VoiceRouter:
             diagnostics.emit(f'TTS · подготовка {family} · {diagnostics.duration(time.monotonic()-started)}')
         finally:
             if text:
-                self.starting_text = False
+                self.starting_text.discard(owner)
                 text.cancel()
                 await asyncio.gather(text, return_exceptions=True)
             self.frontend_changed.set()
@@ -258,13 +276,16 @@ class VoiceRouter:
 
 class FrontendWorker(Worker):
     def __init__(self, directory, threads, profile='gigaedge'):
-        super().__init__('frontend', 'Общий текстовый конвейер', directory, 0,
-                         startup_timeout=600)
+        super().__init__('frontend', 'Текстовый конвейер', directory, 0, (profile,),
+                         startup_timeout=600, socket_id='frontend-' + profile)
         self.profile = profile
-        self.shared = profile == 'gigaedge'
         self.threads = threads
         self.users = {}
         self.hosted_voice = False
+
+    @property
+    def shared(self):
+        return len(self.users) > 1
 
     @property
     def used_by_client(self):
@@ -284,7 +305,7 @@ class FrontendWorker(Worker):
     def status(self):
         consumers = [key for key, w in self.users.items() if w.resident or w.active or w.stopping]
         return dict(super().status(), threads=self.threads, profile=self.profile,
-                    shared=self.shared, consumers=consumers if self.pid else [],
+                    families=list(self.users), shared=self.shared, consumers=consumers if self.pid else [],
                     retained_gigaedge=self.suspended and self.hosted_voice)
 
 
@@ -417,8 +438,6 @@ async def proxy(worker, first, client_reader, client_writer, frontend=None):
         roll = PreRoll(worker.playback.setdefault(voice, History()))
     if synthesis and (giga or frontend is not None):
         from frontend_pipeline import prepare, SentenceBuffer
-    if giga:
-        frontend = None
     trace = diagnostics.current()
     if trace:
         trace.stage = 'подготовка'
@@ -752,7 +771,7 @@ class Gateway:
                             start = time.monotonic()
                             async with worker.route(label) as selected:
                                 diagnostics.current().add('очередь', time.monotonic()-start)
-                                await proxy(selected, event, reader, writer, self.workers.get('frontend'))
+                                await proxy(selected, event, reader, writer, worker.text_for(worker.family))
                         else:
                             await proxy(worker, event, reader, writer)
                     except ClientDisconnected:

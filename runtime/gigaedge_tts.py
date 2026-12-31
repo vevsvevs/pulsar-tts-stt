@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import re
 import struct
 import time
@@ -60,9 +61,11 @@ class SpeechBridge(Bridge):
         value = await self.read_u32(180)
         check_status(value)
         # A pre-upgrade native bridge returns only the sample rate.
-        self.supports_suspend = (self.args[:1] == ('--shared',)
+        self.supports_suspend = (self.args[:1] in (('--shared',), ('--acoustic',))
                                  and value == (self.expected_ready | (1 << 30)))
-        if not self.supports_suspend and value != self.expected_ready:
+        if not self.supports_suspend and (value != self.expected_ready or self.args[:1] == ('--acoustic',)):
+            # An old --acoustic executable uses the incomplete experimental
+            # formatter. Never mix that executable with a new prepared profile.
             raise SynthesisFailure("HANDSHAKE")
 
 
@@ -73,7 +76,24 @@ class Engine:
         self.segmented = segmented
         self.threads = int(threads)
         args = ("--acoustic", model, threads) if prepared else (model, threads)
-        self.bridge = SpeechBridge("/usr/local/bin/pulsar-gigaedge-tts", args, 24000)
+        env = dict(os.environ, PULSAR_SDK_IDLE='1') if prepared else None
+        self.bridge = SpeechBridge("/usr/local/bin/pulsar-gigaedge-tts", args, 24000, env=env)
+
+    async def acoustic_control(self, op):
+        async with self.bridge.lock:
+            if self.bridge.process is None or self.bridge.process.returncode is not None:
+                if op == 6:
+                    await self.bridge.open()
+                return
+            try:
+                await self.bridge.send(struct.pack("<II", 0, op))
+                value = await self.bridge.read_u32(180)
+                check_status(value)
+                if value:
+                    raise SynthesisFailure("RESET")
+            except BaseException:
+                await self.bridge.close()
+                raise
 
     async def speak(self, data, send, speaker=None):
         from wyoming.audio import AudioStart, AudioStop
@@ -96,70 +116,52 @@ class Engine:
                 # only this representation, including in the full SDK path.
                 from experiment_frontend import sdk_spelling
                 marked = sdk_spelling(data.decode('utf-8'))
-                utterances = [marked.encode('utf-8')]
-                if self.prepared:
-                    # Split on sentence boundaries before encoding, without
-                    # replaying the complete fallback text in streaming mode.
-                    utterances = []
-                    for sentence in re.split(r"(?<=[.!?…])\s+", marked):
-                        # A streamed punctuation-only sentence (e.g. an ellipsis)
-                        # has no VITS words. Let the following sentence continue.
-                        if not any(char.isalnum() for char in sentence):
-                            continue
-                        part = ""
-                        for word in sentence.split():
-                            if len(part) + len(word) + 1 > 260 and part:
-                                utterances.append(part.encode())
-                                part = ""
-                            if len(word) > 260:
-                                raise SynthesisFailure("WORD_LIMIT")
-                            part = (part + " " + word).strip()
-                        if part:
-                            utterances.append(part.encode())
-                if not utterances:
-                    return
+                # The SDK now owns sentence limits and inter-sentence pauses
+                # for both raw and externally prepared text.
+                utterance = marked.encode('utf-8')
+                if len(utterance) > MAX_TEXT:
+                    raise ValueError('Text too long')
                 # The output writer owns one accumulator per audio stream,
                 # including segmented requests. No text crosses in statistics.
                 stats = getattr(getattr(send, '__self__', None), '_pulsar_audio', None)
                 async with asyncio.timeout(240):
-                    for utterance in utterances:
-                        started = time.monotonic()
-                        if isinstance(stats, dict) and not stats.get('first'):
-                            stats['synth_started'] = started
-                        before_segment = total
-                        sending = 0.
-                        stage = "send"
-                        await self.bridge.send(struct.pack("<II", len(utterance), self.speaker if speaker is None else speaker) + utterance)
-                        while True:
-                            stage = "header"
-                            n = await self.bridge.read_u32()
-                            check_status(n)
-                            if not n:
-                                break
-                            if n > 480000 or n % 2:
-                                raise SynthesisFailure("INVALID_SIZE")
-                            if total + n > 24000 * 2 * 600:
-                                raise SynthesisFailure("DURATION_LIMIT")
-                            stage = "payload"
-                            pcm = await self.bridge.read_exact(n)
-                            stage = "output"
-                            before = time.monotonic()
-                            await send(AudioChunk(rate=24000, width=2, channels=1, audio=pcm).event())
-                            sending += time.monotonic() - before
-                            total += n
-                        if isinstance(stats, dict):
-                            seconds = time.monotonic() - started - sending
-                            duration = (total - before_segment) / 48000
-                            stats['segments'] += 1
-                            stats['synth'] += seconds
-                            rtf = seconds / duration if duration else 0
-                            if rtf > stats['slowest']:
-                                stats['slowest'], stats['slowest_id'] = rtf, stats['segments']
-                            letters = sum(c.isalpha() for c in utterance.decode('utf-8'))
-                            ratio = duration / max(1.8, .25 * letters)
-                            if ratio > stats['stretch']:
-                                stats['stretch'], stats['stretch_id'] = ratio, stats['segments']
-                                stats['raw_seconds'] = duration
+                    started = time.monotonic()
+                    if isinstance(stats, dict) and not stats.get('first'):
+                        stats['synth_started'] = started
+                    before_segment = total
+                    sending = 0.
+                    stage = "send"
+                    await self.bridge.send(struct.pack("<II", len(utterance), self.speaker if speaker is None else speaker) + utterance)
+                    while True:
+                        stage = "header"
+                        n = await self.bridge.read_u32()
+                        check_status(n)
+                        if not n:
+                            break
+                        if n > 480000 or n % 2:
+                            raise SynthesisFailure("INVALID_SIZE")
+                        if total + n > 24000 * 2 * 600:
+                            raise SynthesisFailure("DURATION_LIMIT")
+                        stage = "payload"
+                        pcm = await self.bridge.read_exact(n)
+                        stage = "output"
+                        before = time.monotonic()
+                        await send(AudioChunk(rate=24000, width=2, channels=1, audio=pcm).event())
+                        sending += time.monotonic() - before
+                        total += n
+                    if isinstance(stats, dict):
+                        seconds = time.monotonic() - started - sending
+                        duration = (total - before_segment) / 48000
+                        stats['segments'] += 1
+                        stats['synth'] += seconds
+                        rtf = seconds / duration if duration else 0
+                        if rtf > stats['slowest']:
+                            stats['slowest'], stats['slowest_id'] = rtf, stats['segments']
+                        letters = sum(c.isalpha() for c in utterance.decode('utf-8'))
+                        ratio = duration / max(1.8, .25 * letters)
+                        if ratio > stats['stretch']:
+                            stats['stretch'], stats['stretch_id'] = ratio, stats['segments']
+                            stats['raw_seconds'] = duration
                 if not total:
                     raise SynthesisFailure("NO_AUDIO")
             except BaseException as exc:
@@ -282,6 +284,11 @@ async def serve(socket, model, threads, label, prepared=False, *, segmented=Fals
         LOG.error("GigaEdge TTS · этап=open · код=%s · потоков=%d", classify(exc), engine.threads)
         raise SystemExit(StartupReported.exit_code) from None
     try:
-        await AsyncServer.from_uri("unix://" + socket).run(handler_factory(engine))
+        handler = handler_factory(engine)
+        if prepared:
+            from worker_memory import with_unload
+            handler = with_unload(handler, socket, lambda: engine.acoustic_control(5),
+                                  resume=lambda: engine.acoustic_control(6))
+        await AsyncServer.from_uri("unix://" + socket).run(handler)
     finally:
         await engine.bridge.close()

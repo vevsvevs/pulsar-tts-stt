@@ -1,90 +1,80 @@
 #pragma once
-// Model-specific representation only: no normalizer, dictionaries or stress
-// inference. The shared frontend has already selected all pronunciation marks.
-#include "giga_edge/modules/tts/interpreter/backends/vits/prepared_sentence.h"
+// Convert already spoken Russian text to the SDK's sentence splitter input.
+// Keep "+" before the stressed vowel. The SDK owns the sentence budget,
+// silence, hyphen groups, voice alphabet, pronunciation rules and prosody.
+#include "giga_edge/modules/tts/interpreter/backends/vits/encoding.h"
+#include "giga_edge/modules/tts/interpreter/backends/vits/text/letters.h"
+#include "giga_edge/modules/tts/interpreter/backends/vits/text/sentence_splitter.h"
 #include "giga_edge/modules/tts/interpreter/backends/vits/utf8.h"
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace pulsar {
-inline void AppendPreparedUtf8(std::string& out,char32_t c) {
-  if(c<0x80) out.push_back(static_cast<char>(c));
-  else if(c<0x800) {
-    out.push_back(static_cast<char>(0xc0|(c>>6)));
-    out.push_back(static_cast<char>(0x80|(c&63)));
-  } else if(c<0x10000) {
-    out.push_back(static_cast<char>(0xe0|(c>>12)));
-    out.push_back(static_cast<char>(0x80|((c>>6)&63)));
-    out.push_back(static_cast<char>(0x80|(c&63)));
-  } else throw std::runtime_error("unexpected acoustic symbol");
-}
-inline auto Prepared(std::string_view input, std::u32string_view alphabet) {
+inline auto PreparedPieces(std::string_view input) {
   using namespace giga_edge::vits;
-  PreparedSentence result;
-  bool accent = false, in_word = false;
-  size_t pb = 0, mb = 0;
-  auto finish = [&]() {
-    if (in_word) {
-      result.words.push_back({{pb, result.plain.size()-pb}, {mb, result.marked.size()-mb}});
-      in_word = false;
+  std::vector<Piece> pieces;
+  std::string word;
+  bool space = false;
+  const auto flush = [&]() {
+    if (!word.empty()) {
+      pieces.push_back({std::move(word), PieceKind::WORD, space});
+      word.clear();
+      space = false;
     }
   };
-  auto append_mark = [&](char32_t c) {
-    if (alphabet.find(c) != std::u32string_view::npos) AppendPreparedUtf8(result.marked, c);
+  const auto lower = [](char32_t c) -> char32_t {
+    if (c >= U'А' && c <= U'Я') return c + (U'а' - U'А');
+    return c == U'Ё' ? U'ё' : c;
   };
-  auto space = [&]() {
-    if (!result.plain.empty() && result.plain.back() != ' ') {
-      result.plain += ' ';
-      result.marked += ' ';
+  for (size_t pos = 0; pos < input.size();) {
+    const auto symbol = DecodeUtf8(input, pos);
+    pos += symbol.size;
+    auto c = lower(symbol.value);
+    if (IsRussianLower(c)) {
+      AppendUtf8(word, c);
+      continue;
     }
-  };
-  const auto vowels = std::u32string_view(U"аеёиоуыэюя");
-  for (size_t pos=0; pos<input.size();) {
-    auto sym = DecodeUtf8(input,pos); pos += sym.size;
-    char32_t c=sym.value;
-    if (c==U'+') { accent=true; continue; }
-    if (c>=U'А' && c<=U'Я') c += U'а'-U'А';
-    if (c==U'Ё') c=U'ё';
-    if ((c>=U'а' && c<=U'я') || c==U'ё') {
-      if (!in_word) { pb=result.plain.size(); mb=result.marked.size(); in_word=true; }
-      AppendPreparedUtf8(result.plain,c);
-      const bool stressed=(accent && vowels.find(c)!=std::u32string_view::npos) || c==U'ё';
-      char32_t spoken = stressed ? (c==U'ё' ? U'Ё' : c-(U'а'-U'А')) : c;
-      if (alphabet.find(spoken)==std::u32string_view::npos) spoken=c;
-      if (alphabet.find(spoken)==std::u32string_view::npos) throw std::runtime_error("unsupported Russian letter");
-      AppendPreparedUtf8(result.marked,spoken);
-      accent=false; continue;
+    if (c == U'+') {
+      if (pos == input.size() || !IsVowel(lower(DecodeUtf8(input, pos).value)))
+        throw std::invalid_argument("invalid stress mark");
+      word += '+';
+      continue;
     }
-    accent=false;
-    // Keep hyphenated word ranges aligned; standalone dashes become marks.
-    if (c==U'-' && in_word && pos<input.size()) {
-      auto next=DecodeUtf8(input,pos).value;
-      if ((next>=U'а'&&next<=U'я') || next==U'ё' || next==U'+'
-          || (next>=U'А'&&next<=U'Я') || next==U'Ё') {
-        result.plain+='-'; append_mark(U'-'); continue;
+    if (c == U'-' && !word.empty() && pos < input.size()) {
+      const auto next = lower(DecodeUtf8(input, pos).value);
+      if (IsRussianLower(next) || next == U'+') {
+        word += '-';
+        continue;
       }
     }
-    finish();
-    if (c==U'—' || c==U'–') c=U'-';
-    if (c==U'«'||c==U'»'||c==U'“'||c==U'”') c=U'"';
-    if (c==U'…') c=U'.';
-    if (std::u32string_view(U".,;:?!-()\"").find(c)!=std::u32string_view::npos) {
-      if (std::u32string_view(U".,;:?!").find(c)!=std::u32string_view::npos
-          && !result.plain.empty() && result.plain.back()==' ') {
-        result.plain.pop_back();
-        if (!result.marked.empty() && result.marked.back()==' ') result.marked.pop_back();
+    flush();
+    if (IsLetter(c) || (c >= U'0' && c <= U'9'))
+      throw std::invalid_argument("unexpanded word in prepared text");
+    if (c == U'—' || c == U'–') c = U'-';
+    if (c == U'«' || c == U'»' || c == U'“' || c == U'”') c = U'"';
+    if (c == U'…' || c == U';') c = U'.';
+    if (std::u32string_view(U".?!").find(c) != std::u32string_view::npos) {
+      // As in the SDK, a run such as "?!.." has one question ending.
+      if (!pieces.empty() && pieces.back().kind == PieceKind::END) {
+        if (c == U'?' || (c == U'!' && pieces.back().text == "."))
+          pieces.back().text = static_cast<char>(c);
+      } else {
+        pieces.push_back({std::string(1, static_cast<char>(c)), PieceKind::END, space});
       }
-      if (std::u32string_view(U",;:").find(c)!=std::u32string_view::npos) append_mark(U'^');
-      AppendPreparedUtf8(result.plain,c); append_mark(c);
-      if (std::u32string_view(U".?!").find(c)!=std::u32string_view::npos && pos<input.size())
-        append_mark(U'^');
+    } else if (c == U',' || c == U':' || c == U'-') {
+      pieces.push_back({std::string(1, static_cast<char>(c)), PieceKind::CLAUSE, space});
+    } else if (c == U'(' || c == U')' || c == U'"') {
+      pieces.push_back({std::string(1, static_cast<char>(c)), PieceKind::MARK, space});
     } else {
-      space();
+      space = true;
+      continue;
     }
+    space = false;
   }
-  finish();
-  CheckWords(result);
-  return result;
+  flush();
+  return pieces;
 }
 } // namespace pulsar

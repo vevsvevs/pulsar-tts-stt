@@ -19,9 +19,12 @@ GIGA_FILES = {
     's': {'yo.dict', 'yo_extra.tsv', 'homographs.tsv', 'homographs_priors.tsv', 'homographs.onnx', 'homographs.data',
           'homographs.dict', 'homographs_variants.tsv', 'homographs_vocab.txt',
           'homographs2.onnx', 'homographs2_vocab.txt',
-          'stress.dict', 'stress_overrides.tsv', 'hyphen.tsv', 'e_to_eh.tsv',
+          'stress.dict', 'stress_overrides.tsv', 'hyphen.tsv',
           'stress.onnx', 'stress_vocab.txt'},
 }
+# Speech-specific tables live in the same pinned package, with no second
+# copy of the hyphen rules when text and voice use them together.
+VOICE_FILES = {'e_to_eh.tsv', 'no_pause_words.txt', 'hyphen.tsv'}
 ALL_STAGES = ''.join(code for _, code in STAGES)
 
 
@@ -40,12 +43,12 @@ def needs_pulsar(cfg):
 
 def verify_giga_catalog(catalog):
     names = {path.rsplit('/',1)[1] for path in catalog if path.startswith('tts/model/text/')}
-    need = set().union(*GIGA_FILES.values())
+    need = VOICE_FILES.union(*GIGA_FILES.values())
     missing=need-names
     if missing:
         raise ValueError('Missing GigaEdge frontend resources: '+', '.join(sorted(missing)))
     # New resources need an explicit stage assignment; never drop them silently.
-    unknown=names-need-{'no_pause_words.txt'}
+    unknown=names-need
     if unknown:
         raise ValueError('Unclassified GigaEdge frontend resources: '+', '.join(sorted(unknown)))
     return need

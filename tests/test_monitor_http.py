@@ -19,9 +19,10 @@ class SharedProcessMemory(unittest.TestCase):
         tts.status.return_value = dict(name='tts', models=[
             dict(name='tts', model_family='Alisa', pid=alisa_pid),
             dict(name='tts', model_family='GigaEdge', pid=giga_pid)])
-        frontend.status.return_value = dict(name='frontend', pid=text_pid, shared=shared,
+        frontend.profile = 'gigaedge' if shared else 'silero'
+        frontend.status.return_value = dict(name='frontend', pid=text_pid, shared=shared, profile=frontend.profile,
+                                            families=['Alisa', 'GigaEdge'] if shared else ['Alisa'],
                                             consumers=consumers)
-        frontend.profile = tts.frontend.profile = 'gigaedge' if shared else 'silero'
 
         def tree(pid, index):
             size = 10 * (pid or 0)
@@ -38,7 +39,7 @@ class SharedProcessMemory(unittest.TestCase):
         tts, frontend = data['components'][:2]
         self.assertEqual(tts['models'][1]['pss_bytes'], 20)
         alisa, giga = tts['models']
-        self.assertEqual(alisa['display'], dict(weights_bytes=21))
+        self.assertEqual(alisa['display'], dict(weights_bytes=21, frontend_accounted_in='GigaEdge'))
         self.assertEqual(giga['display'], dict(weights_bytes=31))
         self.assertEqual(tts['weights_bytes'] + frontend['weights_bytes'], 42)
         self.assertEqual(frontend['memory_accounted_in'], 'GigaEdge')
@@ -102,6 +103,40 @@ class SharedProcessMemory(unittest.TestCase):
         self.assertEqual(alisa['display']['weights_bytes'], 21)
         self.assertEqual(giga['weights_bytes'], 31)
         self.assertEqual(giga['pss_bytes'], 20)
+        self.assertEqual(giga['frontend_profile'], 'gigaedge')
+
+    def test_external_text_processes_follow_their_active_voices(self):
+        tts, first, second = Mock(), Mock(), Mock()
+        alisa = dict(name='tts', model_family='Alisa', pid=1, state='idle')
+        giga = dict(name='tts', model_family='GigaEdge', pid=2, state='idle')
+        tts.status.return_value = dict(name='tts', models=[alisa, giga])
+        first.profile, second.profile = 'ruaccent', 'silero'
+        first.status.return_value = dict(pid=3, profile=first.profile, families=['Alisa'])
+        second.status.return_value = dict(pid=4, profile=second.profile, families=['GigaEdge'])
+        workers = dict(tts=tts, frontend=first, frontend_gigaedge=second)
+
+        def tree(pid, index):
+            return dict(pss_bytes=pid, rss_bytes=2*pid, process_count=1)
+
+        def check(pss, weights):
+            with patch.object(monitor.memory, 'tree', side_effect=tree), \
+                    patch.object(monitor, 'weights_bytes', side_effect=[11, 21, 31, 41]):
+                data = monitor.snapshot(workers)
+            self.assertEqual(data['engines'], dict(pss_bytes=sum(pss), rss_bytes=2*sum(pss)))
+            self.assertEqual(data['model_engines'], dict(pss_bytes=3, rss_bytes=6))
+            models = data['components'][0]['models']
+            self.assertEqual([m['display'].get('pss_bytes', m['pss_bytes']) for m in models], pss)
+            self.assertEqual([m['display']['weights_bytes'] for m in models], weights)
+            return models
+
+        separate = check([4, 6], [42, 62])
+        self.assertEqual([m['frontend_profile'] for m in separate], ['ruaccent', 'silero'])
+        del workers['frontend_gigaedge']
+        first.status.return_value.update(families=['Alisa', 'GigaEdge'])
+        both = check([1, 5], [42, 52])
+        self.assertEqual(both[0]['display']['frontend_accounted_in'], 'GigaEdge')
+        giga['state'] = 'unloaded'  # Process retention keeps its PID but releases text to Alisa.
+        self.assertNotIn('frontend_accounted_in', check([4, 2], [42, 52])[0]['display'])
 
     def test_shared_text_weights_listed_once(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -120,9 +155,8 @@ class SharedProcessMemory(unittest.TestCase):
                 return root / path.removeprefix('/opt/gigaedge/tts/model').lstrip('/')
 
             with patch.object(monitor, 'Path', side_effect=file_path):
-                self.assertEqual(monitor.weights_bytes(monitor._weight_source(tts, voice)), 3)
+                self.assertEqual(monitor.weights_bytes(monitor._weight_source(tts, voice, separate_text=True)), 3)
                 self.assertEqual(monitor.weights_bytes(monitor._weight_source(tts.frontend, text)), 8)
-                tts.frontend.profile = 'silero'
                 self.assertEqual(monitor.weights_bytes(monitor._weight_source(tts, voice)), 11)
 
     def test_no_memory_alias_for_unloaded_models(self):
@@ -410,15 +444,18 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(b'400 Bad Request', header)
 
     async def test_all_voices_and_profiles_are_local(self):
+        from itertools import product
         with patch.object(model_store, 'probe') as probe:
             for voice in (*settings.VOICES[1:], settings.VOICES[0]):
-                for profile in settings.FRONTEND_PROFILES:
-                    result = await self.submit({'settings': dict(tts_model=voice, frontend_profile=profile)})
+                for alisa, giga in product(settings.FRONTEND_PROFILES, repeat=2):
+                    change = dict(tts_model=voice, frontend_profile=alisa, gigaedge_frontend_profile=giga)
+                    result = await self.submit({'settings': change})
                     self.assertEqual(result['state'], 'done', result)
                     _, data = await self.request('/api/settings', headers=self.credentials())
-                    saved = json.loads(data)['settings']
-                    self.assertEqual(saved['frontend_profile'], profile)
-                    self.assertEqual(saved['tts_model'], voice)
+                    view = json.loads(data)
+                    self.assertEqual(view['choices']['frontend_profiles'], settings.FRONTEND_CHOICES)
+                    saved = view['settings']
+                    self.assertEqual({k: saved[k] for k in change}, change)
                     self.assertTrue({'frontend_normalizer','frontend_accent','frontend_foreign'}.isdisjoint(saved))
             probe.assert_not_called()
 
@@ -426,7 +463,8 @@ class MonitorHttpTests(unittest.IsolatedAsyncioTestCase):
         for change in (dict(frontend_normalizer='pulsar'), dict(frontend_accent='gigaedge'),
                        dict(frontend_foreign='gigaedge'), dict(frontend_profile='pulsar'),
                        dict(frontend_threads=2), dict(threads=3, frontend_threads=2),
-                       dict(frontend_profile='auto'), dict(frontend_unload_with_tts=True)):
+                       dict(frontend_profile='auto'), dict(gigaedge_frontend_profile='auto'),
+                       dict(gigaedge_frontend_profile='pulsar'), dict(frontend_unload_with_tts=True)):
             header, _ = await self.request('/api/settings', 'POST', headers=self.credentials(), body={'settings':change})
             self.assertIn(b'400 Bad Request', header)
         self.assertFalse(self.config.exists())

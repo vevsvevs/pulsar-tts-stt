@@ -265,7 +265,7 @@ class Diagnostics(unittest.IsolatedAsyncioTestCase):
         import gigaedge_tts as tts
         import output_mode
         from wyoming.server import AsyncEventHandler
-        from wyoming.tts import Synthesize
+        from wyoming.tts import Synthesize, SynthesizeStart, SynthesizeChunk, SynthesizeStop
         from wyoming.event import async_write_event
 
         for mode, rate in ((output_mode.ORIGINAL, 24000), (output_mode.RESAMPLE, 48000)):
@@ -279,8 +279,13 @@ class Diagnostics(unittest.IsolatedAsyncioTestCase):
             with patch.object(AsyncEventHandler, 'write_event', collect):
                 output_mode.activate(mode, private=True)
                 handler = tts.handler_factory(engine)(None, None)
+                # Segments are gateway chunks. The native SDK deals with all
+                # sentence boundaries within each of those chunks itself.
+                for part in (SynthesizeStart(), SynthesizeChunk(text='Мама. '),
+                             SynthesizeChunk(text='Рама.'), SynthesizeStop()):
+                    await handler.handle_event(part.event())
+                self.assertEqual(events.pop().type, 'synthesize-stopped')
                 request = Synthesize(text='Мама. Рама.').event()
-                await handler.handle_event(request)
             self.assertEqual(events[-1].type, 'audio-stop')
             stats = events[-1].data['_pulsar_stats']
             self.assertEqual((stats['samples'], stats['segments']), (9600, 2))

@@ -67,7 +67,7 @@ def configure(cfg, startup=False, supervisor_token=None):
     global DETAIL, DIALOGUE, TTS_TEXT, FRONTEND, _SECRETS
     old = DETAIL, DIALOGUE, TTS_TEXT
     TTS_TEXT = cfg.get('log_tts_text') is True
-    FRONTEND = cfg.get('frontend_profile', 'gigaedge')
+    FRONTEND = (cfg.get('frontend_profile', 'gigaedge'), cfg.get('gigaedge_frontend_profile', 'gigaedge'))
     DETAIL = cfg.get('diagnostics') is True
     DIALOGUE = cfg.get('log_dialogues') is True
     _SECRETS = tuple(token for token in (cfg.get('ha_token'), supervisor_token, os.getenv('SUPERVISOR_TOKEN'),
@@ -410,9 +410,7 @@ class Trace:
                 if value > .6:
                     self.warnings.append('долгое подключение к ' + ('обработчику текста' if key == 'frontend' else 'TTS'))
         if self.frontend and self.pieces:
-            from frontend_pipeline import resolve
-            giga = 'GigaEdge' in voice
-            profile = resolve(self.frontend, giga)
+            profile = self.frontend[1 if 'GigaEdge' in voice else 0]
             name = {'ruaccent':'Mitrokun · RUAccent', 'silero':'Mitrokun · Silero',
                     'gigaedge':'GigaEdge SDK'}.get(profile, '—')
             lines.append('Профиль  ' + name)

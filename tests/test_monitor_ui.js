@@ -134,11 +134,13 @@ async function checkMonitor(){
   data.gateway.pss_bytes=null;
   stt.startup_seconds=2.43;
   giga.label='GigaEdge · женский';
+  alisa.display.frontend_accounted_in='GigaEdge';
   stt.label='GigaAM v3 CTC';
   await poll();
   assert.equal(ids.get('models').children,cards);
   assert.equal(ids.get('summary').children[0],summary);
   assert.deepEqual(heading(cards[1]),['Pulsar TTS','Готов / ожидание','GigaEdge · женский']);
+  assert(heading(cards[0])[2].includes('Память общего конвейера учтена в карточке GigaEdge'));
   assert.deepEqual(heading(cards[2]),['Pulsar STT','Выгружен','GigaAM v3 CTC']);
   assert.equal(heading(cards[3])[1],'Обработка');
   assert.deepEqual(cards[0].facts().slice(0,4),['PSS','нет данных','RSS','45.0 МиБ']);

@@ -194,12 +194,11 @@ class Runtime:
         workers = gateway.workers
         diff = {k for k in cfg if old[k] != cfg[k]}
         changed = lambda *keys: bool(diff.intersection(keys))
-        update_tts = changed('tts', 'threads', 'mode')
-        update_frontend = changed('tts', 'threads', 'frontend_profile')
-        # Shared SDK owns the resampler and the text and voice sessions. Never leave
-        # a logical GigaEdge voice referring to a retired SDK worker.
-        if 'gigaedge' in (old['frontend_profile'], cfg['frontend_profile']):
-            update_tts = update_frontend = update_tts or update_frontend
+        update_frontend = changed('tts', 'threads', 'mode', 'frontend_profile', 'gigaedge_frontend_profile')
+        # A native shared voice belongs to the SDK process. Changing its
+        # ownership or changing between native and prepared requires a new worker.
+        update_tts = changed('tts', 'threads', 'mode', 'gigaedge_frontend_profile') or (
+            changed('frontend_profile') and 'gigaedge' in (old['frontend_profile'], cfg['frontend_profile']))
         prepack = recognition.prepack_enabled(cfg)
         update_stt = changed('stt', 'stt_model', 'stt_threads') or prepack != recognition.prepack_enabled(old)
         update_agent = (changed('conversation', 'conversation_threads', 'conversation_gender',
@@ -217,16 +216,32 @@ class Runtime:
         new = dict(workers)
         if update_frontend:
             new.pop('frontend', None)
+            new.pop('frontend_gigaedge', None)
             if cfg['tts'] and 'PULSAR_EXPERIMENT_FRONTEND' not in os.environ:
-                new['frontend'] = FrontendWorker(self.directory, cfg['threads'],
-                                                 cfg['frontend_profile'])
+                alisa = cfg['frontend_profile']
+                giga = cfg['gigaedge_frontend_profile']
+                # An unchanged external profile may move between the dedicated
+                # and the shared slot. Rebind its users only after draining.
+                reusable = {} if update_tts else {w.profile: w for w in workers['tts'].frontends}
+
+                def processor(profile):
+                    return reusable.get(profile) or FrontendWorker(self.directory, cfg['threads'], profile)
+
+                new['frontend'] = processor(alisa)
+                # With a native GigaEdge profile the SDK handles text internally,
+                # in Alisa's SDK if shared, or directly in the voice worker.
+                if giga not in ('gigaedge', alisa):
+                    new['frontend_gigaedge'] = processor(giga)
+        frontend = new.get('frontend')
+        giga_frontend = new.get('frontend_gigaedge')
+        if frontend and cfg['gigaedge_frontend_profile'] == frontend.profile != 'gigaedge':
+            giga_frontend = frontend
         if update_tts:
             new.pop('tts', None)
             if cfg['tts']:
                 new['tts'] = VoiceRouter(self.directory, cfg['tts_idle'] * 60, cfg['tts_model'],
-                                         prepared='frontend' in new,
-                                         # Rebind a retained Mitrokun frontend only after save.
-                                         frontend=new.get('frontend') if update_frontend else None)
+                                         prepared=frontend is not None, frontend=frontend,
+                                         giga_frontend=giga_frontend)
         recognizer = None
         if cfg['stt']:
             label = cfg['stt_model']
@@ -270,7 +285,7 @@ class Runtime:
             if update_stt:
                 await self.cancel(self.stt_warmup)
                 self.stt_warmup = None
-            retired = [w for k, w in workers.items() if new.get(k) is not w]
+            retired = [w for w in workers.values() if w not in new.values()]
             if retired:
                 await asyncio.gather(*(w.close() for w in retired), return_exceptions=True)
             if cfg['tts']:
@@ -280,10 +295,10 @@ class Runtime:
                     await router.workers['Alisa'].unload()
                 router.default = cfg['tts_model']
                 router.idle = cfg['tts_idle'] * 60
-                router.bind(new.get('frontend'))
+                router.bind(frontend, giga_frontend)
                 retain = cfg['tts_keep_processes'] and router.idle > 0
-                if router.frontend:
-                    await router.frontend.set_retention(retain)
+                for text in router.frontends:
+                    await text.set_retention(retain)
                 for family, worker in router.workers.items():
                     worker.set_idle(router.idle)
                     await worker.set_retention(retain)

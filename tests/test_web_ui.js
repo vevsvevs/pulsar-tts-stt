@@ -20,7 +20,7 @@ function fieldOrder(title,expected){
   const fields=[...card.matchAll(/<label for="([^"]+)"|id="(toggleReplacements)"/g)];
   assert.deepEqual(fields.map(m=>m[1]||m[2]),expected);
 }
-fieldOrder('Синтез речи',['tts_model','mode','frontend_profile','threads','tts_idle','tts_keep_processes']);
+fieldOrder('Синтез речи',['tts_model','mode','frontend_profile','gigaedge_frontend_profile','threads','tts_idle','tts_keep_processes']);
 fieldOrder('Распознавание речи',['stt_model','toggleReplacements','stt_threads','stt_idle','stt_keep_processes','stt_prepack','keep_models']);
 fieldOrder('Разговорный агент',['conversation_area_id','conversation_gender','conversation_pronoun','ha_url','ha_token','ha_allowed_ip','conversation_threads','conversation_idle']);
 assert(settings.includes('<h3>Подключение к Home Assistant</h3>'));
@@ -28,12 +28,8 @@ for(const name of ['ha_url','ha_token']) assert(settings.includes('<div class="r
 assert(settings.includes('<div class="row"><label for="ha_allowed_ip">'));
 // The only operation status must also be visible while the settings form is hidden.
 assert.match(settings, /id="save">Сохранить<\/button><\/div>\s*<\/form>\s*<p id="saveStatus"[^>]*role="status"/);
-const expected = ['frontend_profile'];
-const selectors = [...settings.matchAll(/<select name="(frontend_[^"]+)"[^>]*>(.*?)<\/select>/g)];
-assert.deepEqual(selectors.map(m=>m[1]), expected);
-for (const [,name,html] of selectors) {
-  assert.deepEqual([...html.matchAll(/<option value="([^"]+)"/g)].map(m=>m[1]), ['gigaedge','ruaccent','silero'], name);
-}
+const profileNames = ['frontend_profile','gigaedge_frontend_profile'];
+for(const name of profileNames) assert(settings.includes('<select name="'+name+'" id="'+name+'" required></select>'));
 for (const name of ['diagnostics', 'log_dialogues', 'log_tts_text']) {
   assert(settings.includes('<input id="'+name+'" name="'+name+'" type="checkbox">'));
 }
@@ -53,8 +49,8 @@ assert(!settings.includes('textThreadsHint'));
 assert.equal([...settings.matchAll(/<strong>Потоки CPU<\/strong>/g)].length,3);
 assert(!settings.includes('frontend_unload_with_tts'));
 assert(settings.includes('Текстовый конвейер Alisa'));
+assert(settings.includes('Текстовый конвейер GigaEdge'));
 assert(!settings.includes('Включён</label>'));
-for(const name of ['GigaEdge','Mitrokun · Silero Stress','Mitrokun · RUAccent Small']) assert(settings.includes(name),name);
 for(const field of ['frontend_normalizer','frontend_foreign','frontend_accent']) assert(!settings.includes(field),field);
 assert(settings.slice(settings.indexOf('<h2>Синтез речи</h2>')).split('</section>')[0].includes('name="frontend_profile"'));
 const recognition=settings.split('<h2>Распознавание речи</h2>')[1].split('</section>')[0];
@@ -77,7 +73,7 @@ class Element {
 }
 const checkMonitor=require('./test_monitor_ui.js');
 async function checkToken() {
-  const ids=new Map(['form','conversation','conversation_area_id','areaHint','profileHint','frontend_profile','reloadAreas','saveStatus','cacheSize','progress','rows','replacements','toggleReplacements','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
+  const ids=new Map(['form','conversation','conversation_area_id','areaHint','profileHint','gigaProfileHint',...profileNames,'reloadAreas','saveStatus','cacheSize','progress','rows','replacements','toggleReplacements','ha_token','ha_url','login','bootError','haHint','loginForm','adminKey','addRow','reset','save','tts_model','stt_model','mode'].map(id=>[id,new Element('input')]));
   const token=ids.get('ha_token'), url=ids.get('ha_url'), form=ids.get('form');
   token.name='ha_token'; token.type='password'; token.select=()=>{};
   url.name='ha_url';url.type='url';
@@ -89,7 +85,12 @@ async function checkToken() {
     return field;
   });
   const enabled=Object.assign(ids.get('conversation'),{name:'conversation',type:'checkbox',checked:false});
-  const profile=Object.assign(ids.get('frontend_profile'),{name:'frontend_profile',type:'select-one'});
+  const [profile,gigaProfile]=profileNames.map(name=>Object.assign(ids.get(name),{name,type:'select-one'}));
+  const profiles={
+    gigaedge:{label:'GigaEdge',hint:'Штатная обработка.'},
+    ruaccent:{label:'Mitrokun · RUAccent Small',hint:'Ударения по контексту.'},
+    silero:{label:'Mitrokun · Silero Stress',hint:'Лёгкий вариант.'}
+  };
   const idleControls=[];
   for (const service of ['tts','stt']){
     const timer=service+'_idle', keep=service+'_keep_processes';
@@ -101,8 +102,8 @@ async function checkToken() {
   }
   const prepack=Object.assign(new Element('input'),{name:'stt_prepack',type:'checkbox'});
   ids.set(prepack.name,prepack);
-  form.elements=[token,url,enabled,profile,...controls,...idleControls,prepack];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
-  const responses=[],view={csrf:'test',choices:{voices:[],stt_models:[],modes:[],threads:[1,2]},settings:{...Object.fromEntries(keys.map(name=>[name,2])),frontend_profile:'gigaedge',ha_token_set:true,ha_url:'https://ha.example',stt_replacements:[]},supervised:true};
+  form.elements=[token,url,enabled,profile,gigaProfile,...controls,...idleControls,prepack];form.elements.namedItem=k=>form.elements.find(e=>e.name===k);
+  const responses=[],view={csrf:'test',choices:{voices:[],stt_models:[],modes:[],threads:[1,2],frontend_profiles:profiles},settings:{...Object.fromEntries(keys.map(name=>[name,2])),frontend_profile:'gigaedge',gigaedge_frontend_profile:'gigaedge',ha_token_set:true,ha_url:'https://ha.example',stt_replacements:[]},supervised:true};
   Object.assign(view.settings,{tts_idle:0,stt_idle:2,tts_keep_processes:true,stt_keep_processes:false,stt_prepack:false});
   const context={
     document:{createElement:tag=>new Element(tag),getElementById:id=>ids.get(id)},
@@ -169,19 +170,35 @@ async function checkToken() {
     assert.equal(field.disabled,false);
     field.value='2';
   }
-  assert.equal(profile.value,'gigaedge');
-  assert(ids.get('profileHint').textContent.includes('Минимальный расход памяти'));
-  profile.value='ruaccent';profile.onchange();
-  assert(ids.get('profileHint').textContent.includes('больше памяти'));
-  profile.value='silero';profile.onchange();
-  assert(ids.get('profileHint').textContent.includes('отдельный обработчик'));
-  let payload=await submit();assert(!('ha_token' in payload));
-  assert.equal(payload.frontend_profile,'silero');
+  for(const field of [profile,gigaProfile]){
+    assert.equal(field.value,'gigaedge');
+    assert.deepEqual(field.children.map(o=>o.value),Object.keys(profiles));
+    assert.deepEqual(field.children.map(o=>o.textContent),Object.values(profiles).map(p=>p.label));
+  }
+  const gigaHint=ids.get('gigaProfileHint');
+  assert(gigaHint.textContent.includes('один раз'));
+  let payload;
+  for(const alisa of Object.keys(profiles)){
+    profile.value=alisa;profile.onchange();
+    assert.equal(ids.get('profileHint').textContent,profiles[alisa].hint);
+    assert(gigaHint.textContent.includes(alisa===gigaProfile.value?'один раз':'два конвейера'));
+    for(const giga of Object.keys(profiles)){
+      gigaProfile.value=giga;gigaProfile.onchange();
+      assert(gigaHint.textContent.includes('обоих голосов'));
+      assert(gigaHint.textContent.includes(alisa===giga?'один раз':'два конвейера'));
+      if(alisa!==giga)assert(gigaHint.textContent.includes(profiles[giga].hint));
+      payload=await submit();
+      assert.equal(payload.frontend_profile,alisa);
+      assert.equal(payload.gigaedge_frontend_profile,giga);
+    }
+  }
+  assert(!('ha_token' in payload));
   assert.deepEqual(Object.keys(payload).filter(name=>name.endsWith('threads')),keys);
   assert(!('frontend_accent' in payload));
   ids.get('reset').onclick();
   assert.equal(profile.value,'gigaedge');
-  assert(ids.get('profileHint').textContent.includes('Минимальный расход памяти'));
+  assert.equal(gigaProfile.value,'gigaedge');
+  assert(gigaHint.textContent.includes('один раз'));
   for(const field of controls)assert.equal(payload[field.name],2);
   view.choices.threads=[1];
   for(const key of keys)view.settings[key]=1;

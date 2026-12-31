@@ -13,7 +13,7 @@ async def gigaedge(socket, cfg, prepared):
         from shared_speech import serve
         return await serve(socket, cfg, standalone=True)
 
-    # Acoustic-only adapter for preprocessed laboratory input.
+    # VITS consumes marked Russian text from the selected external profile.
     from gigaedge_models import prepare
     from graph_cache import edge_view, NATIVE
 
@@ -31,7 +31,7 @@ async def gigaedge(socket, cfg, prepared):
                 process = await asyncio.create_subprocess_exec(
                     str(NATIVE), '--acoustic', str(folder), str(threads),
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL)
+                    stderr=asyncio.subprocess.DEVNULL, env=dict(os.environ, PULSAR_SDK_IDLE='1'))
             except OSError:
                 # The normal bridge path reports the appropriate failure code.
                 pass
@@ -65,10 +65,14 @@ def tts(socket, argv):
         run.main(uri='unix://' + socket, prepared=shared)
 
 
-def frontend(socket):
+def frontend(socket, profile):
     import settings
     from frontend_pipeline import Pipeline, serve
     cfg = settings.load()
+    # Workers are keyed by profile, independent of which voice starts first.
+    if profile not in settings.FRONTEND_PROFILES:
+        raise ValueError('Unknown text profile')
+    cfg['frontend_profile'] = profile
     import diagnostics
     if cfg['frontend_profile'] == 'gigaedge':
         import shared_speech
@@ -145,7 +149,7 @@ if __name__ == '__main__':
     if kind == 'tts':
         tts(socket, args)
     elif kind == 'frontend':
-        frontend(socket)
+        frontend(socket, *args)
     elif kind == 'stt':
         asyncio.run(stt(socket, args))
     elif kind == 'conversation':

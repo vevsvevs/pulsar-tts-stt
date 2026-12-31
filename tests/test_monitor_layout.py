@@ -33,7 +33,25 @@ window.addEventListener('load', () => {
               'no standalone back button');
       }
       if (page === 'settings') {
+        // The form starts hidden. Render it before checking its width.
+        const profiles = {
+          gigaedge: {label:'GigaEdge',hint:'Штатная обработка текста GigaEdge.'},
+          ruaccent: {label:'Mitrokun · RUAccent Small',hint:'Выбирает ударения по контексту.'},
+          silero: {label:'Mitrokun · Silero Stress',hint:'Требует меньше памяти, чем RUAccent Small.'}
+        };
+        frame.contentWindow.show({
+          choices:{frontend_profiles:profiles,threads:[1],voices:['Alisa'],modes:[],stt_models:[]},
+          settings:{frontend_profile:'silero',gigaedge_frontend_profile:'ruaccent',stt_replacements:[]}
+        });
+        const alisa = doc.getElementById('frontend_profile');
+        const giga = doc.getElementById('gigaedge_frontend_profile');
+        check(alisa.value === 'silero' && giga.value === 'ruaccent', 'separate text profiles');
+        check(box(alisa).width > 0 && box(giga).top >= box(alisa).bottom, 'stacked text profiles');
+        check(doc.getElementById('gigaProfileHint').textContent.includes('два конвейера'), 'separate workers');
         check(doc.documentElement.scrollWidth <= width, 'horizontal overflow');
+        alisa.value = giga.value;
+        alisa.onchange();
+        check(doc.getElementById('gigaProfileHint').textContent.includes('один раз'), 'shared worker');
         continue;
       }
       frame.contentWindow.render({components:[
