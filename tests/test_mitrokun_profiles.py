@@ -75,10 +75,11 @@ async def main():
                 assert pipe.accent(raw) == pipe.handler.preprocess_text_for_stress(raw, pipe.accentor)
             assert "за́мок" in pipe.prepare("Открой з+амок.")
             assert "замо́к" in pipe.prepare("Открой замо́к.")
-            spoken = pipe.prepare("В 02:57 включи OpenAI. Сейчас 21 °C.", for_vits=True)
+            spoken = pipe.prepare("В 02:57 включи OpenAI. Сейчас 21 °C. Дата 15.02.2026.", for_vits=True)
             plain = spoken.lower().replace("+", "").replace("ё", "е")
             assert not any(c.isdigit() or (c.isascii() and c.isalpha()) for c in spoken), spoken
             assert "семь" in plain and "градус" in plain and "опен" in plain, spoken
+            assert "февраля" in plain, spoken
             assert "з+амок" in pipe.prepare("Открой з+амок.", for_vits=True).lower()
             assert "зам+ок" in pipe.prepare("Открой замо́к.", for_vits=True).lower()
             assert "torch" not in sys.modules

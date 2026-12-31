@@ -57,36 +57,53 @@ def _silero(threads):
     return model
 
 
+_FEMININE_TIME = re.compile(r'\s+(?:минут[ауые]?|секунд[ауые]?|недел[яюьи])\b', re.I)
+_MONTHS = ('января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+           'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря')
+
+
+def _calendar_date(match):
+    """Let Mitrokun decline the day and year before its decimal-number rule."""
+    from datetime import date
+    day, month, year = map(int, match.group(1, 2, 3))
+    try:
+        date(year, month, day)
+    except ValueError:
+        return match[0]
+    return f'{day} {_MONTHS[month - 1]} {year} {match[4] or "года"}'
+
+
 def _vits_words(text):
     """Finish the conversions which the Piper profiles delegate to eSpeak."""
     from num2words import num2words
     from latin_ru import to_cyrillic
 
-    def cardinal(n):
-        return num2words(n, lang='ru')
+    def cardinal(n, gender='m'):
+        return num2words(n, lang='ru', gender=gender)
 
     def clock(m):
-        def unit(n, one, few, many):
+        def unit(n, one, few, many, gender):
             form = many if 11 <= n % 100 <= 14 else (
                 one if n % 10 == 1 else few if 2 <= n % 10 <= 4 else many)
-            return cardinal(n) + ' ' + form
+            return cardinal(n, gender) + ' ' + form
         hour, minute = map(int, m.groups())
-        a = unit(hour, 'час', 'часа', 'часов')
-        b = unit(minute, 'минута', 'минуты', 'минут')
-        b = re.sub(r'\bодин\b', 'одна', b)
-        b = re.sub(r'\bдва\b', 'две', b)
+        a = unit(hour, 'час', 'часа', 'часов', 'm')
+        b = unit(minute, 'минута', 'минуты', 'минут', 'f')
         return a + ' ' + b
 
     def digits(m):
         value = m[0]
         if len(value) > 15 or (value.startswith('0') and len(value) > 1):
             return ' '.join(cardinal(int(d)) for d in value)
-        return cardinal(int(value))
+        feminine = _FEMININE_TIME.match(m.string, m.end())
+        return cardinal(int(value), 'f' if feminine else 'm')
 
     text = re.sub(r'(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])', clock, text)
     text = re.sub(r'(?<!\w)[−-](?=\d)', 'минус ', text)
     text = re.sub(r'(?<=[а-яёa-z])(?=\d)|(?<=\d)(?=[а-яёa-z])', ' ', text, flags=re.I)
     text = re.sub(r'\d+', digits, text)
+    # Both pinned user dictionaries contain one post-vowel stress mark.
+    text = re.sub(r'\b(о)\+(?=рдена\b)', r'+\1', text, flags=re.I)
     text = re.sub(r'\+(?![аеёиоуыэюя])', ' плюс ', text, flags=re.I)
     return to_cyrillic(text)
 
@@ -110,8 +127,12 @@ class Mitrokun:
 
     def sentence(self, text, *, for_vits=False):
         if for_vits:
+            from experiment_frontend import sdk_spelling
             from units_ru import expand_units
-            text = expand_units(text)
+            # The fork protects explicit + marks during dictionary lookup.
+            text = expand_units(sdk_spelling(text))
+            text = re.sub(r'\b(\d{1,2})\.(\d{2})\.(\d{4})\b(?:\s+(год[а-яё]{0,3})\b)?',
+                          _calendar_date, text, flags=re.I)
         if self.handler._LATIN_CHECK_PATTERN.search(text):
             text = self.english.normalize(text)
         text = self.russian.normalize(text)
@@ -119,7 +140,6 @@ class Mitrokun:
             return self.accent(text)
         # Piper's handler only needs selected homographs. VITS needs all
         # stresses, computed once by the same already resident accentor.
-        from experiment_frontend import sdk_spelling
         words = _vits_words(sdk_spelling(text))
         marked = (self.accentor.process_all(words) if self.profile == 'ruaccent'
                   else self.accentor(words))
