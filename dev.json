@@ -1,11 +1,10 @@
 {
-  "version": "1.1.3",
-  "revision": "b9540f5c9a693732c4b2da686727766120cb9373",
-  "image": "ghcr.io/vevsvevs/pulsar-tts-stt@sha256:3bf6e9c4513d0a97d52ac5f3b4d6623f06b6a69275ebde9c155657b9b94dd434",
-  "source": "207018af65c937e59e26376610aee538d49c6079",
-  "base": "6f319df6f8173b3a04f3132189e7aeb50ef4049e",
-  "run": "52679871593",
+  "version": "1.1.4",
+  "revision": "bfbf45ad8419e41da8515afb7bb1579702be11df",
+  "image": "ghcr.io/vevsvevs/pulsar-tts-stt@sha256:14cfcbbe37b7008260512101b6be83141588eca4539845aefeed8611fd4e14f5",
+  "source": "7ac1f004851d1a6eaa049f556351be75f458d456",
+  "base": "faaa1268de2765808e661b478c6ca97907e2b3c0",
+  "run": "52874664993",
   "attempt": "1",
-  "mode": "runtime",
-  "origin": "d62efbc46839f877ea3347092952e269ccd150d6"
+  "mode": "full"
 }
